@@ -181,7 +181,8 @@ function checkHooks({ home, run, env, dir }) {
   const installed = file => hookCmds.find(c => c.includes(`hooks/${file}`));
   const runHook = (file, input, extraEnv = {}) => {
     const c = installed(file);
-    const opts = { input: JSON.stringify(input), env: extraEnv };
+    // 钩子的状态目录跟体检用同一个：平时就是本机默认目录，测试里是假 home 下的临时目录，不碰真实状态（#162 审查 P2-02）
+    const opts = { input: JSON.stringify(input), env: { AGENT_KIT_STATE_DIR: dir, ...extraEnv } };
     return c ? run('/bin/sh', ['-c', c], opts) : run(process.execPath, [path.join(KIT, 'hooks', file)], opts);
   };
   const g = runHook('guard-git.mjs', { tool_name: 'Bash', tool_input: { command: 'git push -f origin main' } });
