@@ -26,15 +26,25 @@ const CODEX_BIN = process.env.CODEX_WORKER_BIN || 'codex';
 //   不靠它：系统级和项目级配置由 foreignCodexConfigs 事前拒绝。代理变量不进 Codex 跑的命令。
 // - 文件系统：根目录全部不可读，只放开系统运行必需的 :minimal 和工具链里装程序的子目录（readRoots）；工作树可写（继承 :workspace，
 //   它也让 $TMPDIR 和 /tmp 可写，测试和构建常要用，有意保留：断网，写到这里也带不出去）；网络关。
+// - git 数据：只放开 git status、log、diff 要用的部分，原仓库配置和钩子读不到，见 gitView。
 // 2026-11-27 实测（Codex 0.166.0，macOS）：~/.zshrc、~/.ssh 读不到（Operation not permitted），curl 连不出，工作树外写入被拒，
 // 工具里没有用户 MCP、apps、子代理。
 export const PROFILE = 'codex-worker';
-export function readRoots(execPath = process.execPath) {
-  // node 自己的前缀；Homebrew；Xcode 命令行工具（/usr/bin/git 要用）；系统 OpenSSL 配置（node 启动要读 openssl.cnf）
-  // 只放开装程序的子目录（bin、lib、Cellar 这些），不放开整个前缀：etc、var、Library 里可能有本机配置和数据
-  const prefixes = [path.dirname(path.dirname(execPath)), '/opt/homebrew', '/usr/local'];
-  const subdirs = ['bin', 'sbin', 'lib', 'libexec', 'include', 'share', 'opt', 'Cellar', 'Frameworks'];
-  const candidates = [...prefixes.flatMap(p => subdirs.map(d => path.join(p, d))), '/Library/Developer/CommandLineTools', '/System/Library/OpenSSL'];
+// 装程序的子目录：前缀下和 Homebrew 每个包每个版本（Cellar/<包>/<版本>/）下都只放开这些，etc、var、.bottle 等一律不放开
+const PROGRAM_DIRS = ['bin', 'sbin', 'lib', 'libexec', 'include', 'share', 'Frameworks'];
+const listDir = d => {
+  try {
+    return fs.readdirSync(d);
+  } catch {
+    return [];
+  }
+};
+export function readRoots(execPath = process.execPath, { prefixes = [path.dirname(path.dirname(execPath)), '/opt/homebrew', '/usr/local'], extra = ['/Library/Developer/CommandLineTools', '/System/Library/OpenSSL'] } = {}) {
+  // node 自己的前缀；Homebrew；Xcode 命令行工具（/usr/bin/git 要用）；系统 OpenSSL 配置（node 启动要读 openssl.cnf）。
+  // 不放开整个前缀，也不放开整个 Cellar：只到每个包版本下装程序的子目录。opt 下全是指向 Cellar 的链接，放开它只是让
+  // opt/<包>/bin 这类路径能解析；沙箱按链接解析后的真实路径判权限，opt/<包>/etc 照样读不到（2026-11-28 实测）。
+  const cellar = p => listDir(path.join(p, 'Cellar')).flatMap(pkg => listDir(path.join(p, 'Cellar', pkg)).flatMap(ver => PROGRAM_DIRS.map(d => path.join(p, 'Cellar', pkg, ver, d))));
+  const candidates = [...prefixes.flatMap(p => [...PROGRAM_DIRS.map(d => path.join(p, d)), path.join(p, 'opt'), ...cellar(p)]), ...extra];
   return [...new Set(candidates)].filter(p => fs.existsSync(p));
 }
 export function profileToml(roots) {
@@ -67,7 +77,7 @@ export function safetyArgs(roots = readRoots()) {
 export const SYSTEM_DIRS = ['/etc/codex'];
 export const MANAGED_PREFS = ['/Library/Managed Preferences/com.openai.codex.plist'];
 export const userConfig = (env = process.env) => path.join(env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'config.toml');
-const CODEX_KEYS = /^\s*\[*\s*"?(sandbox_mode|sandbox_workspace_write|default_permissions|permissions|mcp_servers|shell_environment_policy|profiles?|approval_policy|model_providers|features|plugins|agents|apps)\b/m;
+const CODEX_KEYS = /^\s*\[*\s*"?(sandbox_mode|sandbox_workspace_write|default_permissions|permissions|mcp_servers|shell_environment_policy|profiles?|approval_policy|model_providers|features|plugins|agents|apps|hooks)\b/m;
 const isLink = f => {
   try {
     return fs.lstatSync(f).isSymbolicLink();
@@ -85,11 +95,13 @@ export function foreignCodexConfigs(root, { systemDirs = SYSTEM_DIRS, managedPre
   for (const f of managedPrefs) if (fs.existsSync(f)) hits.push(f);
   // 只认「这个位置就是用户配置」：比的是配置文件所在的位置（上级目录规范化后），不是它最终指向哪里。
   // 项目里的 .codex/config.toml 或 .codex 目录做成指向用户配置的符号链接，Codex 照样当项目配置加载，要拒。
+  // 用户配置目录本身可能是链接（~/.codex → ~/dotfiles/codex，或 CODEX_HOME 指向链接）：链接名和它的真实目录两个位置都认。
+  // 认真实目录不会放过项目链接：比较的是 <上层真实路径>/.codex，只有它本身就是那个真实目录时才相等。
   const home = path.dirname(user);
-  const userAt = path.join(real(path.dirname(home)), path.basename(home), path.basename(user));
+  const userAt = new Set([path.join(real(path.dirname(home)), path.basename(home), path.basename(user)), path.join(real(home), path.basename(user))]);
   for (let d = root; ; d = path.dirname(d)) {
     const f = path.join(d, '.codex', 'config.toml');
-    if ((fs.existsSync(f) || isLink(f) || isLink(path.dirname(f))) && path.join(real(d), '.codex', 'config.toml') !== userAt) hits.push(f);
+    if ((fs.existsSync(f) || isLink(f) || isLink(path.dirname(f))) && !userAt.has(path.join(real(d), '.codex', 'config.toml'))) hits.push(f);
     if (path.dirname(d) === d) break;
   }
   try {
@@ -132,10 +144,10 @@ export function parseArgs(argv) {
 }
 
 // 所有选项都放在 exec 这一级、resume 之前：实测 `codex exec -C <B> ... resume <A 的会话>` 会在 B 里续接
-// gitDir：仓库的 git 数据目录（独立工作树的在主仓库 .git 里、不在工作树内），只读放开，git status、diff 才能用；不可写，所以提交不了
-export function buildArgs({ task, resume, lastFile, dir, gitDir }) {
+// gitRoots：gitView 给出的 git 数据只读路径（不含原仓库配置和钩子），git status、diff 才能用；不可写，所以提交不了
+export function buildArgs({ task, resume, lastFile, dir, gitRoots = [] }) {
   return [
-    'exec', ...safetyArgs(gitDir ? [...readRoots(), gitDir] : readRoots()),
+    'exec', ...safetyArgs([...readRoots(), ...gitRoots]),
     '-C', dir,
     '-m', MODEL, '-c', `model_reasoning_effort="${EFFORT}"`,
     '--json', '-o', lastFile,
@@ -148,10 +160,11 @@ export function buildArgs({ task, resume, lastFile, dir, gitDir }) {
 export const cleanEnv = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('GIT_')));
 
 // 给 Codex 的环境只留白名单：Codex 跑的命令继承它，派活会话的环境里有令牌（如 CLAUDE_CODE_MESSAGING_TOKEN）和 SSH_AUTH_SOCK，
-// 模型跑一下 env 就能读到。留下的是运行和登录要用的（代理、证书给 Codex 自己连服务端用）。GIT_* 一个不留，再让 git 不读用户的
-// ~/.gitconfig（沙箱里读不到会直接报错退出，那里也可能有凭据配置）。
+// 模型跑一下 env 就能读到。留下的是运行和登录要用的（代理、证书给 Codex 自己连服务端用）。继承来的 GIT_* 一个不留，再让 git 不读用户的
+// ~/.gitconfig 和系统 gitconfig（沙箱里读不到会直接报错退出，那里也可能有凭据配置）。
 const ENV_KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|LANG|LC_(?:ALL|CTYPE|COLLATE|MESSAGES|MONETARY|NUMERIC|TIME)|TERM|TZ|CODEX_HOME|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|CODEX_CA_CERTIFICATE|(HTTPS?|ALL|NO)_PROXY)$/i;
-export const codexEnv = (env = process.env) => ({ ...Object.fromEntries(Object.entries(env).filter(([k]) => ENV_KEEP.test(k))), GIT_CONFIG_GLOBAL: '/dev/null' });
+// extra：脚本自己定的变量（GIT_COMMON_DIR 指向净化过的 git 数据副本），不受白名单限制
+export const codexEnv = (env = process.env, extra = {}) => ({ ...Object.fromEntries(Object.entries(env).filter(([k]) => ENV_KEEP.test(k))), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...extra });
 
 const gitIn = (dir, args) => {
   const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: cleanEnv() });
@@ -166,18 +179,79 @@ const real = p => {
   }
 };
 
-// 必须是独立工作树（不是仓库主目录）、在独立分支上；子目录规范化到工作树根
+// git 给出的路径：命令失败、输出为空、路径不存在都返回 null（不能用 real 的兜底，空串会变成当前目录、被当成授权路径）
+export const gitPath = (dir, args) => {
+  const r = gitIn(dir, args);
+  if (!r.ok || !r.out) return null;
+  try {
+    return fs.realpathSync(r.out);
+  } catch {
+    return null;
+  }
+};
+const readText = f => {
+  try {
+    return fs.readFileSync(f, 'utf8').trim();
+  } catch {
+    return null;
+  }
+};
+
+// 必须是独立工作树（不是仓库主目录）、在独立分支上；子目录规范化到工作树根。
+// 还要核实 git 数据目录确实属于这个工作树：git 报的路径来自 .git 文件和 commondir 文件，后者能被改成指向别的仓库，
+// 而这些路径要放进 Codex 的可读范围，所以不信 git 一面之词，交叉核对：
+// 本工作树的管理目录（--git-dir）必须是 <主仓库数据目录>/worktrees/<名字>，它的 gitdir 文件必须指回本工作树的 .git，
+// 主仓库数据目录（--git-common-dir）必须是列表第一项（主工作树）的 .git（裸仓库就是它自己），本工作树也必须在列表里。
 export function checkWorktree(dir) {
   if (gitIn(dir, ['rev-parse', '--is-inside-work-tree']).out !== 'true') return { error: `不是 git 工作树：${dir}` };
-  const root = real(gitIn(dir, ['rev-parse', '--show-toplevel']).out);
+  const root = gitPath(dir, ['rev-parse', '--show-toplevel']);
+  if (!root) return { error: `读不到工作树根目录：${dir}` };
   const branch = gitIn(root, ['branch', '--show-current']).out;
   if (!branch) return { error: '工作树处于分离头指针状态，先切到一个独立分支' };
   if (PROTECTED.has(branch)) return { error: `工作树在 ${branch} 分支上，拒绝派活：先开独立分支的工作树` };
-  const first = /^worktree (.+)$/m.exec(gitIn(root, ['worktree', 'list', '--porcelain']).out)?.[1];
-  if (!first) return { error: '读不到 git worktree 列表' };
-  if (real(first) === root) return { error: '这是仓库主目录，不是独立工作树：先 git worktree add 一个再派活' };
-  const gitDir = real(gitIn(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']).out);
-  return { root, branch, gitDir };
+  const listed = [...gitIn(root, ['worktree', 'list', '--porcelain']).out.matchAll(/^worktree (.+)$/gm)].map(m => real(m[1]));
+  if (!listed.length) return { error: '读不到 git worktree 列表' };
+  if (listed[0] === root) return { error: '这是仓库主目录，不是独立工作树：先 git worktree add 一个再派活' };
+  const common = gitPath(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const admin = gitPath(root, ['rev-parse', '--path-format=absolute', '--git-dir']);
+  const bad = why => ({ error: `这个工作树的 git 数据目录对不上（${why}），可能被改过，拒绝派活` });
+  if (!common || !admin) return bad('git 没给出数据目录');
+  if (!listed.includes(root)) return bad('工作树不在 git worktree 列表里');
+  if (common !== path.join(listed[0], '.git') && common !== listed[0]) return bad(`数据目录 ${common} 不是主工作树 ${listed[0]} 的`);
+  if (path.dirname(admin) !== path.join(common, 'worktrees')) return bad(`管理目录 ${admin} 不在 ${common}/worktrees 下`);
+  const back = readText(path.join(admin, 'gitdir'));
+  if (!back || real(back) !== path.join(root, '.git')) return bad(`${admin}/gitdir 没有指回本工作树`);
+  return { root, branch, git: { common, admin } };
+}
+
+// 给 Codex 看的 git 数据（只读）。不放开整个主仓库 .git：里面的 config 可能存着凭据（如 http.extraHeader 带的令牌），
+// hooks 是可执行的脚本，还有别的工作树和子模块的数据。git 又必须读得到仓库配置才肯运行，所以：
+// - 只放开对象库、引用、HEAD、info 和本工作树自己的管理目录；
+// - 仓库配置换成一份净化副本：只抄格式相关的几个键，钩子路径指向 /dev/null、关 fsmonitor，用 GIT_COMMON_DIR 指过去，
+//   副本里的对象库、引用是指向原处的链接（沙箱按链接解析后的真实路径判权限，原 config、hooks 照样读不到）。
+// 带别的 extensions（如 worktreeConfig、partialClone）或本工作树有 config.worktree 的，抄不全就拒绝，不猜。
+const GIT_SHARED = ['HEAD', 'objects', 'refs', 'packed-refs', 'info', 'shallow', 'reftable'];
+const GIT_CORE_KEYS = ['repositoryformatversion', 'filemode', 'ignorecase', 'precomposeunicode', 'symlinks', 'logallrefupdates'];
+const GIT_EXT_KEYS = ['objectformat', 'refstorage'];
+export function gitView({ common, admin }, into) {
+  const conf = path.join(common, 'config');
+  const all = gitIn(common, ['config', '--file', conf, '--list']).out.split('\n').filter(Boolean).map(l => l.split('=')[0].toLowerCase());
+  const odd = all.filter(k => k.startsWith('extensions.') && !GIT_EXT_KEYS.includes(k.slice(11)));
+  if (odd.length) return { error: `仓库配置里有抄不了的 git 扩展（${[...new Set(odd)].join('、')}），拒绝派活` };
+  if (fs.existsSync(path.join(admin, 'config.worktree'))) return { error: `${admin}/config.worktree 存在（工作树单独的 git 配置），拒绝派活` };
+  const get = key => {
+    const v = gitIn(common, ['config', '--file', conf, '--get', key]).out;
+    return /^[\w.-]+$/.test(v) ? v : null;
+  };
+  const core = GIT_CORE_KEYS.map(k => [k, get(`core.${k}`)]).filter(([, v]) => v);
+  const ext = GIT_EXT_KEYS.map(k => [k, get(`extensions.${k}`)]).filter(([, v]) => v);
+  const lines = ['[core]', ...core.map(([k, v]) => `\t${k} = ${v}`), '\tbare = false', '\thooksPath = /dev/null', '\tfsmonitor = false', '\texcludesFile = /dev/null'];
+  if (ext.length) lines.push('[extensions]', ...ext.map(([k, v]) => `\t${k} = ${v}`));
+  fs.mkdirSync(into, { recursive: true });
+  fs.writeFileSync(path.join(into, 'config'), `${lines.join('\n')}\n`);
+  const shared = GIT_SHARED.map(x => path.join(common, x)).filter(p => fs.existsSync(p));
+  for (const p of shared) fs.symlinkSync(p, path.join(into, path.basename(p)));
+  return { roots: [...shared, admin, into], env: { GIT_COMMON_DIR: into } };
 }
 
 export function snapshot(root) {
@@ -238,11 +312,11 @@ export function errorLines(text) {
 
 // 跑 Codex：单独进程组。超时先 SIGTERM 整组、10 秒后 SIGKILL；Codex 退出后再 SIGKILL 整组一次，清掉关了输出还在跑的孙进程；
 // 包装脚本自己收到 SIGINT/SIGTERM 时也先清掉整组再退出
-export function runCodex(args, { cwd, timeoutMs }) {
+export function runCodex(args, { cwd, timeoutMs, env = {} }) {
   return new Promise(resolve => {
     let child;
     try {
-      child = spawn(CODEX_BIN, args, { cwd, env: codexEnv(), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      child = spawn(CODEX_BIN, args, { cwd, env: codexEnv(process.env, env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     } catch (error) {
       resolve({ startError: error, stdout: '', stderr: '' });
       return;
@@ -341,7 +415,12 @@ async function main(argv) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-worker-'));
   const lastFile = path.join(tmp, 'last.md');
   try {
-    const run = await runCodex(buildArgs({ task, resume: opts.resume, lastFile, dir: wt.root, gitDir: wt.gitDir }), { cwd: wt.root, timeoutMs: opts.timeoutMin * 60000 });
+    const view = gitView(wt.git, path.join(tmp, 'git'));
+    if (view.error) {
+      console.error(view.error);
+      return EXIT.BAD_INPUT;
+    }
+    const run = await runCodex(buildArgs({ task, resume: opts.resume, lastFile, dir: wt.root, gitRoots: view.roots }), { cwd: wt.root, timeoutMs: opts.timeoutMin * 60000, env: view.env });
     const last = fs.existsSync(lastFile) ? fs.readFileSync(lastFile, 'utf8').trim() : '';
     const after = snapshot(wt.root);
     const verdict = judge({ run, last, before, after });
