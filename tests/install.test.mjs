@@ -499,7 +499,8 @@ test('安装锁的范围（#141 第 3 轮审查 P1-04）：同一个 home、AGEN
   const homeLock = path.join(home, 'Library', 'Application Support', 'agent-kit');
   assert.deepEqual(installLockDirs(home, { AGENT_KIT_STATE_DIR: a }, 'darwin'), [homeLock, a]);
   assert.deepEqual(installLockDirs(home, {}, 'darwin'), [homeLock], '没改状态目录只有一把');
-  const first = takeInstallLocks(installLockDirs(home, { AGENT_KIT_STATE_DIR: a }, 'darwin'));
+  // 下面和 main() 比，用当前平台的目录（CI 在 Linux 上跑）
+  const first = takeInstallLocks(installLockDirs(home, { AGENT_KIT_STATE_DIR: a }));
   assert.equal(first.got.length, 2);
   let err = '';
   const log = console.error;
