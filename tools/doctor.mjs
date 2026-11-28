@@ -463,10 +463,21 @@ export const HOOK_EXCEPTIONS = {
   'natsukashii1997/digital-twin': ['commit-msg'],
 };
 
-// origin 地址 → 「所有者/仓库名」小写；https、ssh、scp 写法和结尾的 .git 都认，认不出返回 null
+// origin 地址 → 「所有者/仓库名」小写；认不出返回 null。三种写法分开认，从头到尾整串对上、主机名正好是 github.com 才算，
+// 不从地址中间截 github.com（https://evil.example/path/github.com/x/y 这种不认，#141 审查 P1-02）：
+//   https://github.com/<所有者>/<仓库>[.git][/]   ssh://git@github.com[:端口]/<所有者>/<仓库>[.git]   git@github.com:<所有者>/<仓库>[.git]
+const ORIGIN_FORMS = [
+  /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i,
+  /^ssh:\/\/git@github\.com(?::\d+)?\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i,
+  /^git@github\.com:([\w.-]+)\/([\w.-]+?)(?:\.git)?$/i,
+];
 export function originSlug(url) {
-  const m = String(url || '').trim().match(/github\.com[:/]+([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i);
-  return m ? `${m[1]}/${m[2]}`.toLowerCase() : null;
+  const text = String(url || '').trim();
+  for (const re of ORIGIN_FORMS) {
+    const m = text.match(re);
+    if (m) return `${m[1]}/${m[2]}`.toLowerCase();
+  }
+  return null;
 }
 
 // 这个仓库要装的入口：origin 对得上登记的才按登记的，否则两个都要
@@ -598,7 +609,7 @@ function checkCiRefs(repos, run) {
     const wf = path.join(repo, '.github', 'workflows');
     if (!fs.existsSync(wf)) continue;
     for (const f of fs.readdirSync(wf).filter(f => /\.ya?ml$/.test(f))) {
-      for (const ref of agentKitRefs(readText(path.join(wf, f)) || '')) used.push({ repo: path.basename(repo), file: `.github/workflows/${f}`, ref });
+      for (const c of agentKitCheckouts(readText(path.join(wf, f)) || '')) used.push({ repo: path.basename(repo), file: `.github/workflows/${f}`, ...c });
     }
   }
   if (!used.length) return null;
@@ -617,38 +628,42 @@ function checkCiRefs(repos, run) {
   for (const u of used.filter(u => u.ref && !FIXED_REF.test(u.ref))) stale.push(`${u.repo}（${u.file}）检出 agent-kit 用的 ref「${u.ref}」不是固定版本：写成 git-hooks-vN 标签或完整提交号`);
   // 标签名固定不等于标签不会动：GitHub 上的标签被删了重建，CI 检出的是新的那个，本机比的还是旧的。逐个核对远端标签指向的提交
   // 和本机的是不是同一个；完整提交号不会变，不用核（#141 第 3 轮审查 P2-08）
-  for (const ref of [...new Set(used.map(u => u.ref).filter(r => r && /^git-hooks-v\d+$/.test(r)))]) stale.push(...checkRemoteTag(ref, run));
+  // 查的是 workflow 里写的那个仓库（CI 实际检出的），不是本机 agent-kit 的 origin（可能是 fork 或镜像）（#141 审查 P2-08）
+  const tagged = new Map(used.filter(u => u.ref && /^git-hooks-v\d+$/.test(u.ref)).map(u => [`${u.repository}\0${u.ref}`, u]));
+  for (const u of tagged.values()) stale.push(...checkRemoteTag(u.repository, u.ref, run));
   for (const u of noRef) stale.push(`${u.repo}（${u.file}）检出 agent-kit 没写 ref：用的是默认分支的最新版，本机推送前查的和 CI 查的对不上时看不出来。写成固定标签`);
   return stale.length ? { name, status: 'warn', detail: stale } : { name, status: 'ok', detail: [`${used.map(u => `${u.repo} 用 ${u.ref}`).join('、')}，和本仓库当前的共用实现一致`] };
 }
 
-// 远端标签指向的提交（附注标签取它指着的提交）和本机的比；连不上、远端没有、对不上都返回一条提示，一致返回空
-function checkRemoteTag(ref, run) {
-  const remote = run('git', ['-C', KIT, 'ls-remote', 'origin', `refs/tags/${ref}`, `refs/tags/${ref}^{}`], { timeout: 30000 });
-  if (remote.code !== 0) return [`没核对 GitHub 上的标签 ${ref} 指向哪里：git ls-remote 跑不通（退出码 ${remote.code}），CI 检出的是不是本机这版不确定（查不全）`];
+// GitHub 上 <所有者/仓库> 的标签指向的提交（附注标签取它指着的提交）和本机的比；连不上、远端没有、对不上都返回一条提示，一致返回空。
+// 这只说明体检这一刻一致，之后标签再被移动要等下次体检才看得出（#141 审查 P2-08）
+function checkRemoteTag(repository, ref, run) {
+  const remote = run('git', ['-C', KIT, 'ls-remote', `https://github.com/${repository}.git`, `refs/tags/${ref}`, `refs/tags/${ref}^{}`], { timeout: 30000 });
+  if (remote.code !== 0) return [`没核对 GitHub 上 ${repository} 的标签 ${ref} 指向哪里：git ls-remote 跑不通（退出码 ${remote.code}），CI 检出的是不是本机这版不确定（查不全）`];
   const lines = remote.stdout.split('\n').map(l => l.split('\t')).filter(x => x.length === 2);
   const hit = lines.find(x => x[1] === `refs/tags/${ref}^{}`) || lines.find(x => x[1] === `refs/tags/${ref}`);
-  if (!hit) return [`GitHub 上没有标签 ${ref}：用它的 CI 检出会失败。推上去：git -C "${KIT}" push origin ${ref}`];
+  if (!hit) return [`GitHub 上 ${repository} 没有标签 ${ref}：用它的 CI 检出会失败。推上去：git -C "${KIT}" push origin ${ref}`];
   const local = run('git', ['-C', KIT, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
   const mine = local.code === 0 ? local.stdout.trim() : '';
   if (mine === hit[0]) return [];
-  return [`GitHub 上的标签 ${ref} 指向 ${hit[0].slice(0, 7)}，本机的${mine ? `指向 ${mine.slice(0, 7)}` : '没有这个标签'}：标签被改过或本机没拉，CI 跑的和上面比的不是同一版。先 git -C "${KIT}" fetch --tags --force 再查；标签被人移动过的，改打新的 git-hooks-vN`];
+  return [`GitHub 上 ${repository} 的标签 ${ref} 指向 ${hit[0].slice(0, 7)}，本机的${mine ? `指向 ${mine.slice(0, 7)}` : '没有这个标签'}：标签被改过或本机没拉，CI 跑的和上面比的不是同一版。先 git -C "${KIT}" fetch --tags --force 再查；标签被人移动过的，改打新的 git-hooks-vN`];
 }
 
-// workflow 里检出 agent-kit 的每一步的 ref（没写 ref 的给 null）。同一步 with: 里键的顺序随意，中间夹别的键也认（#141 审查）
-export function agentKitRefs(text) {
+// workflow 里检出 agent-kit 的每一步：{ repository（所有者/agent-kit）, ref（没写给 null）}。同一步 with: 里键的顺序随意，中间夹别的键也认（#141 审查）
+export function agentKitCheckouts(text) {
   const lines = text.split('\n');
   const indent = l => l.match(/^\s*/)[0].length;
   const refs = [];
   lines.forEach((l, i) => {
-    if (!/^\s*repository:\s*['"]?[\w.-]+\/agent-kit['"]?\s*(#.*)?$/.test(l)) return;
+    const repo = l.match(/^\s*repository:\s*['"]?([\w.-]+\/agent-kit)['"]?\s*(#.*)?$/);
+    if (!repo) return;
     const n = indent(l);
     let a = i;
     let b = i;
     while (a > 0 && lines[a - 1].trim() && indent(lines[a - 1]) === n) a -= 1;
     while (b < lines.length - 1 && lines[b + 1].trim() && indent(lines[b + 1]) === n) b += 1;
     const ref = lines.slice(a, b + 1).map(x => x.match(/^\s*ref:\s*['"]?([\w./-]+)/)).find(Boolean);
-    refs.push(ref ? ref[1] : null);
+    refs.push({ repository: repo[1], ref: ref ? ref[1] : null });
   });
   return refs;
 }

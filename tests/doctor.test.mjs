@@ -287,25 +287,31 @@ test('仓库钩子查真生效（#133）：目录不在、不能执行报 ✗，
   const wf = ref => fs.writeFileSync(path.join(ci, '.github', 'workflows', 'check.yml'), `steps:\n  - uses: actions/checkout@v4\n    with:\n      repository: Natsukashii1997/agent-kit\n      ref: ${ref}\n      path: .agent-kit\n`);
   // 远端标签：测试里不联网，ls-remote 和本机 rev-parse 都给假的；默认两边一致
   const SHA = 'a'.repeat(40);
+  const lsRemoteUrls = [];
   let remoteTags = { code: 0, stdout: tag => `${'b'.repeat(40)}\trefs/tags/${tag}\n${SHA}\trefs/tags/${tag}^{}\n` };
   const withTag = (cmd, args, opts) => {
     if (args[2] === 'show' && args[3].startsWith('git-hooks-v9:')) return { code: 0, stdout: fs.readFileSync(path.join(KIT, args[3].slice('git-hooks-v9:'.length)), 'utf8'), stderr: '' };
-    if (args[2] === 'ls-remote') return { code: remoteTags.code, stdout: remoteTags.code ? '' : remoteTags.stdout(args[4].slice('refs/tags/'.length)), stderr: '' };
+    if (args[2] === 'ls-remote') {
+      lsRemoteUrls.push(args[3]);
+      return { code: remoteTags.code, stdout: remoteTags.code ? '' : remoteTags.stdout(args[4].slice('refs/tags/'.length)), stderr: '' };
+    }
     if (args[2] === 'rev-parse' && /^git-hooks-v\d+\^\{commit\}$/.test(args.at(-1))) return { code: 0, stdout: `${SHA}\n`, stderr: '' };
     return realRun(cmd, args, opts);
   };
   const ciCheck = run => byName(runDoctor({ home, env: {}, dir, run, config: { workRoot: work, projectsFile } }), 'CI 用的共用规则检查版本');
   wf('git-hooks-v9');
   assert.equal(ciCheck(withTag).status, 'ok');
+  // 核对的是 workflow 里写的仓库，不是本机 agent-kit 的 origin（#141 审查 P2-08）
+  assert.deepEqual([...new Set(lsRemoteUrls)], ['https://github.com/Natsukashii1997/agent-kit.git']);
   // GitHub 上的标签被删了重建、指向别的提交：本机比的那版不是 CI 跑的那版（#141 第 3 轮审查 P2-08）
   remoteTags = { code: 0, stdout: tag => `${'c'.repeat(40)}\trefs/tags/${tag}\n` };
   const moved = ciCheck(withTag);
   assert.equal(moved.status, 'warn');
-  assert.match(moved.detail.join('\n'), /GitHub 上的标签 git-hooks-v9 指向 ccccccc，本机的指向 aaaaaaa：标签被改过或本机没拉/);
+  assert.match(moved.detail.join('\n'), /GitHub 上 Natsukashii1997\/agent-kit 的标签 git-hooks-v9 指向 ccccccc，本机的指向 aaaaaaa：标签被改过或本机没拉/);
   remoteTags = { code: 0, stdout: () => '' };
-  assert.match(ciCheck(withTag).detail.join('\n'), /GitHub 上没有标签 git-hooks-v9：用它的 CI 检出会失败/);
+  assert.match(ciCheck(withTag).detail.join('\n'), /GitHub 上 Natsukashii1997\/agent-kit 没有标签 git-hooks-v9：用它的 CI 检出会失败/);
   remoteTags = { code: 128, stdout: () => '' };
-  assert.match(ciCheck(withTag).detail.join('\n'), /没核对 GitHub 上的标签 git-hooks-v9 指向哪里.*查不全/);
+  assert.match(ciCheck(withTag).detail.join('\n'), /没核对 GitHub 上 Natsukashii1997\/agent-kit 的标签 git-hooks-v9 指向哪里.*查不全/);
   remoteTags = { code: 0, stdout: tag => `${SHA}\trefs/tags/${tag}\n` };
   assert.equal(ciCheck(withTag).status, 'ok', '轻量标签：直接比它指的提交');
   // 完整提交号不会动，不去核远端
@@ -360,6 +366,8 @@ test('仓库钩子：pre-push、commit-msg 分别查，只缺一个也报 ✗；
   assert.match(doctor(realRun).detail.join('\n'), /digital-twin：.*目录里缺 pre-push/, '没有 origin 不给例外');
   spawnSync('git', ['-C', dt, 'remote', 'add', 'origin', 'https://github.com/someone-else/digital-twin.git'], { env });
   assert.match(doctor(realRun).detail.join('\n'), /digital-twin：.*目录里缺 pre-push/, 'origin 是别人的同名仓库不给例外');
+  spawnSync('git', ['-C', dt, 'remote', 'set-url', 'origin', 'https://evil.example/path/github.com/Natsukashii1997/digital-twin.git'], { env });
+  assert.match(doctor(realRun).detail.join('\n'), /digital-twin：.*目录里缺 pre-push/, '别的主机、路径里带 github.com 不给例外');
   spawnSync('git', ['-C', dt, 'remote', 'set-url', 'origin', 'git@github.com:Natsukashii1997/digital-twin.git'], { env });
   // 登记了只装 commit-msg 的仓库，残留一个没可执行位的 pre-push 也不报（#141 审查 P2-07）
   fs.writeFileSync(path.join(work, 'digital-twin', 'scripts', 'hooks', 'pre-push'), '#!/bin/sh\n', { mode: 0o644 });
@@ -560,4 +568,16 @@ test('originSlug：https、ssh、scp 写法都认成「所有者/仓库名」小
   assert.equal(originSlug('https://github.com/Natsukashii1997/digital-twin-fork.git'), 'natsukashii1997/digital-twin-fork');
   assert.equal(originSlug('/Users/x/digital-twin'), null);
   assert.equal(originSlug(''), null);
+  // 主机名要正好是 github.com，地址中间带 github.com 的不认（#141 审查 P1-02）
+  for (const u of [
+    'https://evil.example/path/github.com/Natsukashii1997/digital-twin.git',
+    'https://github.com.evil.example/Natsukashii1997/digital-twin.git',
+    'https://evilgithub.com/Natsukashii1997/digital-twin.git',
+    'ssh://git@evil.example/github.com/Natsukashii1997/digital-twin.git',
+    'git@evil.example:github.com/Natsukashii1997/digital-twin.git',
+    'evil@github.com:Natsukashii1997/digital-twin.git',
+    '/srv/mirror/github.com/Natsukashii1997/digital-twin.git',
+    'file:///srv/github.com/Natsukashii1997/digital-twin.git',
+    'https://github.com/Natsukashii1997/digital-twin/extra.git',
+  ]) assert.equal(originSlug(u), null, u);
 });

@@ -366,8 +366,8 @@ export function copyRuntime(final, kit = KIT) {
 //   锁在、持锁进程已不在（上次被杀）时，拒装并说清楚，由人确认没有在装后手动删掉 install.lock。
 // - 放锁只放自己的：口令对得上才删。
 // 拿到返回口令；拿不到返回 { holder, alive, complete }（complete：锁里有没有口令）
-export function takeInstallLock(sd, pid = process.pid) {
-  const lock = path.join(sd, 'install.lock');
+export function takeInstallLock(sd, pid = process.pid, name = 'install.lock') {
+  const lock = path.join(sd, name);
   fs.mkdirSync(sd, { recursive: true });
   try {
     fs.mkdirSync(lock);
@@ -398,28 +398,34 @@ export function takeInstallLock(sd, pid = process.pid) {
   return { token };
 }
 
-// 锁加在哪：这个 home 默认的状态目录一把（设置文件在 home 下，AGENT_KIT_STATE_DIR 换了也得是同一把），
-// 状态目录被 AGENT_KIT_STATE_DIR 改到别处时那里再一把（运行目录在那里，别的 home 也可能指着它）（#141 第 3 轮审查 P1-04）
-export function installLockDirs(home, env, platform = process.platform) {
-  return [...new Set([stateDir({ ...env, AGENT_KIT_STATE_DIR: '' }, platform, home), stateDir(env, platform, home)])];
+// 锁加在哪：这次要写的每个目录各一把（#141 审查 P1-04）。Claude 设置在 <home>/.claude，Codex 设置在 CODEX_HOME（默认 <home>/.codex），
+// 运行目录、备份、manifest 在状态目录。锁跟着写入目标走，不跟着 AGENT_KIT_STATE_DIR、XDG_STATE_HOME 这类会变的设置走：
+// 同一个 home 状态目录不同、不同 home 共用 CODEX_HOME 或状态目录，只要写同一处就抢同一把。按完整路径排序，固定先后。
+// 返回 [{ dir, name }]；状态目录里叫 install.lock，Claude、Codex 目录里叫 agent-kit-install.lock，看得出是谁的
+export function installLocks(home, env, { claude = true, codex = true } = {}, platform = process.platform) {
+  const list = [{ dir: stateDir(env, platform, home), name: 'install.lock' }];
+  if (claude) list.push({ dir: path.join(home, '.claude'), name: 'agent-kit-install.lock' });
+  if (codex) list.push({ dir: env.CODEX_HOME || path.join(home, '.codex'), name: 'agent-kit-install.lock' });
+  const seen = new Map(list.map(l => [path.resolve(l.dir, l.name), { dir: path.resolve(l.dir), name: l.name }]));
+  return [...seen.keys()].sort().map(k => seen.get(k));
 }
 
 // 按顺序拿齐；有一把拿不到就把已拿的放掉，返回拿不到的那把在哪、谁持着
-export function takeInstallLocks(dirs, pid = process.pid) {
+export function takeInstallLocks(locks, pid = process.pid) {
   const got = [];
-  for (const dir of dirs) {
-    const r = takeInstallLock(dir, pid);
+  for (const l of locks) {
+    const r = takeInstallLock(l.dir, pid, l.name);
     if (!r.token) {
-      for (const [d, t] of got) releaseInstallLock(d, t);
-      return { ...r, dir };
+      for (const g of got) releaseInstallLock(g.dir, g.token, g.name);
+      return { ...r, ...l };
     }
-    got.push([dir, r.token]);
+    got.push({ ...l, token: r.token });
   }
   return { got };
 }
 
-export function releaseInstallLock(sd, token) {
-  const lock = path.join(sd, 'install.lock');
+export function releaseInstallLock(sd, token, name = 'install.lock') {
+  const lock = path.join(sd, name);
   let mine = false;
   try {
     mine = fs.readFileSync(path.join(lock, 'token'), 'utf8') === token;
@@ -451,9 +457,10 @@ export function remindChangedAt(runtime, manifest, now, kit = KIT) {
 // --apply 时整个过程（读设置、算改动、写设置、换运行目录）都在安装锁里：先读后写之间别的安装插进来，会拿旧内容盖掉它写的
 export function main(argv = process.argv.slice(2), home = os.homedir(), env = process.env) {
   if (!argv.includes('--apply')) return install(argv, home, env);
-  const lock = takeInstallLocks(installLockDirs(home, env));
+  const only = argv.includes('--only') ? argv[argv.indexOf('--only') + 1] : null;
+  const lock = takeInstallLocks(installLocks(home, env, { claude: !only || only === 'claude', codex: !only || only === 'codex' }));
   if (!lock.got) {
-    const where = path.join(lock.dir, 'install.lock');
+    const where = path.join(lock.dir, lock.name);
     console.error(lock.alive
       ? `另一个安装正在跑（进程 ${lock.holder}），这次什么都没改：等它跑完再装`
       : !lock.complete
@@ -464,7 +471,7 @@ export function main(argv = process.argv.slice(2), home = os.homedir(), env = pr
   try {
     return install(argv, home, env);
   } finally {
-    for (const [d, t] of lock.got) releaseInstallLock(d, t);
+    for (const g of lock.got) releaseInstallLock(g.dir, g.token, g.name);
   }
 }
 

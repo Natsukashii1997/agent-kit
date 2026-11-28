@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { branchProblem, copyRuntime, installLockDirs, RUNTIME_KEEP, releaseInstallLock, takeInstallLock, takeInstallLocks, ensureHandoffConfig, ensureOrganizeConfig, isOurHook, main, mergeHooks, mergeRules, ourHookGroups, ourPromptGroups, ourStartGroups, remindChangedAt, selfTest } from '../tools/install.mjs';
+import { branchProblem, copyRuntime, installLocks, RUNTIME_KEEP, releaseInstallLock, takeInstallLock, takeInstallLocks, ensureHandoffConfig, ensureOrganizeConfig, isOurHook, main, mergeHooks, mergeRules, ourHookGroups, ourPromptGroups, ourStartGroups, remindChangedAt, selfTest } from '../tools/install.mjs';
 
 const quiet = fn => {
   const log = console.log;
@@ -492,50 +492,79 @@ test('安装锁（#141 第 3 轮审查 P1-04）：锁目录已在就拿不到，
   assert.ok(!fs.existsSync(path.join(home, '.claude', 'settings.json')), '什么都没写');
 });
 
-test('安装锁的范围（#141 第 3 轮审查 P1-04）：同一个 home、AGENT_KIT_STATE_DIR 不同也是同一把锁；拿不齐时已拿的放掉', () => {
+test('安装锁的范围（#141 审查 P1-04）：要写的目录各一把——Claude 设置、Codex 设置（含自定义 CODEX_HOME）、状态目录；不跟 AGENT_KIT_STATE_DIR、XDG_STATE_HOME 变', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
   const a = path.join(home, 'state-a');
-  const b = path.join(home, 'state-b');
-  const homeLock = path.join(home, 'Library', 'Application Support', 'agent-kit');
-  assert.deepEqual(installLockDirs(home, { AGENT_KIT_STATE_DIR: a }, 'darwin'), [homeLock, a]);
-  assert.deepEqual(installLockDirs(home, {}, 'darwin'), [homeLock], '没改状态目录只有一把');
-  // 下面和 main() 比，用当前平台的目录（CI 在 Linux 上跑）
-  const first = takeInstallLocks(installLockDirs(home, { AGENT_KIT_STATE_DIR: a }));
-  assert.equal(first.got.length, 2);
-  let err = '';
-  const log = console.error;
-  console.error = m => (err += m);
-  try {
-    assert.equal(main(['--apply', '--allow-any-branch'], home, { AGENT_KIT_STATE_DIR: b }), 1, '换个状态目录也拿不到');
-  } finally {
-    console.error = log;
-  }
-  assert.match(err, /另一个安装正在跑/);
-  assert.ok(!fs.existsSync(path.join(b, 'install.lock')), '没拿齐，状态目录那把也没留下');
-  assert.ok(!fs.existsSync(path.join(home, '.claude', 'settings.json')));
-  for (const [d, t] of first.got) releaseInstallLock(d, t);
-  // 两个 home 共用一个状态目录：状态目录那把挡住
-  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
-  const held = takeInstallLocks(installLockDirs(other, { AGENT_KIT_STATE_DIR: a }, 'darwin'));
-  const r = takeInstallLocks(installLockDirs(home, { AGENT_KIT_STATE_DIR: a }, 'darwin'));
-  assert.equal(r.dir, a);
-  assert.ok(!fs.existsSync(path.join(homeLock, 'install.lock')), '先拿到的 home 那把放掉了');
-  for (const [d, t] of held.got) releaseInstallLock(d, t);
+  const claude = { dir: path.join(home, '.claude'), name: 'agent-kit-install.lock' };
+  const codex = { dir: path.join(home, '.codex'), name: 'agent-kit-install.lock' };
+  assert.deepEqual(installLocks(home, { AGENT_KIT_STATE_DIR: a }, {}, 'darwin'), [claude, codex, { dir: a, name: 'install.lock' }]);
+  assert.deepEqual(installLocks(home, {}, {}, 'darwin').map(l => l.dir), [claude.dir, codex.dir, path.join(home, 'Library', 'Application Support', 'agent-kit')]);
+  // Linux 上 XDG_STATE_HOME 只改状态目录那把，Claude、Codex 那两把不变
+  const x = path.join(home, 'xdg-a');
+  assert.deepEqual(installLocks(home, { XDG_STATE_HOME: x }, {}, 'linux'), [claude, codex, { dir: path.join(x, 'agent-kit'), name: 'install.lock' }]);
+  // 自定义 CODEX_HOME 在 home 外面：锁加在它那里
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-codex-'));
+  assert.ok(installLocks(home, { CODEX_HOME: shared }, {}, 'darwin').some(l => l.dir === shared));
+  // --only claude 不写 Codex，不锁它
+  assert.ok(!installLocks(home, {}, { codex: false }, 'darwin').some(l => l.dir === codex.dir));
 });
 
-test('安装锁并发（#141 第 3 轮审查 P1-04）：同一个 home、20 个进程各用不同的 AGENT_KIT_STATE_DIR 同时抢，只有一个拿到', async () => {
+test('安装锁的范围（#141 审查 P1-04）：同一 home 换状态目录或 XDG_STATE_HOME、不同 home 共用 CODEX_HOME 或状态目录，都拿不到；拿不齐时已拿的放掉、什么都不写', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-codex-'));
+  const lockFiles = () => [home, other, shared].flatMap(h => spawnSync('find', [h, '-name', '*install.lock'], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean));
+  const tryMain = env => {
+    let err = '';
+    const log = console.error;
+    console.error = m => (err += m);
+    try {
+      return { code: main(['--apply', '--allow-any-branch'], home, env), err };
+    } finally {
+      console.error = log;
+    }
+  };
+  const cases = [
+    ['同一 home，AGENT_KIT_STATE_DIR 不同', () => takeInstallLocks(installLocks(home, { AGENT_KIT_STATE_DIR: path.join(home, 'a') })), { AGENT_KIT_STATE_DIR: path.join(home, 'b') }],
+    ['不同 home，共用 CODEX_HOME', () => takeInstallLocks(installLocks(other, { CODEX_HOME: shared, AGENT_KIT_STATE_DIR: path.join(other, 's') })), { CODEX_HOME: shared, AGENT_KIT_STATE_DIR: path.join(home, 's') }],
+    ['不同 home，共用状态目录', () => takeInstallLocks(installLocks(other, { AGENT_KIT_STATE_DIR: path.join(shared, 'state') })), { AGENT_KIT_STATE_DIR: path.join(shared, 'state') }],
+  ];
+  for (const [label, hold, env] of cases) {
+    const held = hold();
+    assert.ok(held.got, label);
+    const before = lockFiles();
+    const r = tryMain(env);
+    assert.equal(r.code, 1, label);
+    assert.match(r.err, /另一个安装正在跑/, label);
+    assert.deepEqual(lockFiles(), before, `${label}：没拿齐，已拿的放掉了`);
+    assert.ok(!fs.existsSync(path.join(home, '.claude', 'settings.json')), `${label}：什么都没写`);
+    for (const g of held.got) releaseInstallLock(g.dir, g.token, g.name);
+    assert.deepEqual(lockFiles(), [], label);
+  }
+  // Linux：同一 home、XDG_STATE_HOME 不同（main 用当前平台，这里直接比两组锁）
+  const heldX = takeInstallLocks(installLocks(home, { XDG_STATE_HOME: path.join(home, 'xa') }, {}, 'linux'));
+  const r = takeInstallLocks(installLocks(home, { XDG_STATE_HOME: path.join(home, 'xb') }, {}, 'linux'));
+  assert.ok(!r.got);
+  assert.equal(r.dir, path.join(home, '.claude'));
+  for (const g of heldX.got) releaseInstallLock(g.dir, g.token, g.name);
+});
+
+test('安装锁并发（#141 审查 P1-04）：20 个进程同一 home、各用不同 XDG_STATE_HOME 抢，或 20 个进程不同 home、共用 CODEX_HOME 抢，各只有一个拿到', async () => {
   const url = new URL('../tools/install.mjs', import.meta.url).href;
-  const code = `const m = await import(${JSON.stringify(url)}); const r = m.takeInstallLocks(m.installLockDirs(process.argv[1], { AGENT_KIT_STATE_DIR: process.argv[2] }, 'darwin')); console.log(r.got ? 'GOT' : 'NO');`;
-  const runs = Array.from({ length: 20 }, (_, i) => new Promise(resolve => {
-    const c = spawn(process.execPath, ['--input-type=module', '-e', code, home, path.join(home, `state-${i}`)]);
+  const code = `const m = await import(${JSON.stringify(url)}); const [h, e, p] = JSON.parse(process.argv[1]); const r = m.takeInstallLocks(m.installLocks(h, e, {}, p)); console.log(r.got ? 'GOT' : 'NO');`;
+  const race = args => Promise.all(args.map(a => new Promise(resolve => {
+    const c = spawn(process.execPath, ['--input-type=module', '-e', code, JSON.stringify(a)]);
     let out = '';
     c.stdout.on('data', d => (out += d));
     c.on('exit', () => resolve(out.trim()));
-  }));
-  const results = await Promise.all(runs);
-  assert.equal(results.filter(r => r === 'GOT').length, 1, results.join(','));
-  assert.equal(results.filter(r => r === 'NO').length, 19);
+  })));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
+  const xdg = await race(Array.from({ length: 20 }, (_, i) => [home, { XDG_STATE_HOME: path.join(home, `xdg-${i}`) }, 'linux']));
+  assert.equal(xdg.filter(r => r === 'GOT').length, 1, xdg.join(','));
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-codex-'));
+  const homes = Array.from({ length: 20 }, () => fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-')));
+  const cx = await race(homes.map(h => [h, { CODEX_HOME: shared, AGENT_KIT_STATE_DIR: path.join(h, 'state') }, 'darwin']));
+  assert.equal(cx.filter(r => r === 'GOT').length, 1, cx.join(','));
 });
 
 test('安装锁并发（#141 审查 P1-04）：20 个进程同时抢一把锁，只有一个拿到', async () => {
