@@ -48,6 +48,9 @@ class ContextHandoff(unittest.TestCase):
         self.assertIn("约 52%", text)
         self.assertIn("交接卡是唯一的开始入口", text)  # agent-kit#88
         self.assertIn("点交接卡上的 Start 开始", text)
+        # 瘦身 B 节：交接卡格式和接手开工规则从全局搬到钩子旁，原文附在提醒后面
+        self.assertIn("⑦ 把本文件「接手会话怎么开工」一节原样附在最后", text)
+        self.assertIn("## 接手会话怎么开工", text)
         self.assertIsNone(self.run_hook(), "同一阈值只提醒一次")
         self.write(assistant(720_000))
         self.assertIn("已越过 70% 交接线", self.run_hook(hook_event_name="PostToolUse")["additionalContext"])

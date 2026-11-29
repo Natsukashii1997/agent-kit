@@ -11,6 +11,9 @@
 //   node tools/global-instructions.mjs --apply         写入（先备份到状态目录 backups/<时间>/）
 //   --only claude | --only codex                       只处理一边
 //   --allow-any-branch                                 允许不在 main 上装（只给测试和有意为之时用）
+// 共用部分（瘦身 H 节）：两份都有的规则只写一份，放 global/shared/<名字>.md，按 Claude 那份的说法写（「我」指常浩）。
+//   仓库版里写占位 <!-- shared:名字 -->，拼装时换成正文；拼 Codex 那份时按 global/shared/replace.json 的顺序替换
+//   （先换 Claude 专有的节号和说法，最后「我」→「常浩」）。占位找不到文件就报错，不装半截。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +23,8 @@ import { branchProblem } from './install.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MARK = /<!-- personal:([\w-]+) -->/g;
+const SHARED = /<!-- shared:([\w-]+) -->/g;
+export const SHARED_DIR = path.join(KIT, 'global', 'shared');
 
 export function targets(home = os.homedir(), env = process.env) {
   return {
@@ -49,6 +54,23 @@ export function compose(base, personalText) {
   return { text, missing: [...new Set(missing)] };
 }
 
+// 共用部分展开；返回 { text, missing[] }，missing 非空时 text 不可用
+export function expandShared(base, tool, dir = SHARED_DIR) {
+  const pairs = tool === 'codex' ? JSON.parse(readText(path.join(dir, 'replace.json')) || '{}').codex || [] : [];
+  const missing = [];
+  const text = base.replace(SHARED, (all, name) => {
+    let body = readText(path.join(dir, `${name}.md`));
+    if (body === null) {
+      missing.push(name);
+      return all;
+    }
+    body = body.replace(/\n+$/, '');
+    for (const [from, to] of pairs) body = body.split(from).join(to);
+    return body;
+  });
+  return { text, missing: [...new Set(missing)] };
+}
+
 // 第一处不同的行，给预览和体检用
 export function firstDiff(a, b) {
   const la = a.split('\n');
@@ -74,7 +96,9 @@ export function inspect({ home = os.homedir(), env = process.env, dir = stateDir
     .map(([tool, t]) => {
       const base = readText(t.base);
       if (base === null) return { tool, dest: t.dest, status: 'no-base' };
-      const { text, missing } = compose(base, readText(path.join(dir, 'personal', t.personal)));
+      const shared = expandShared(base, tool);
+      if (shared.missing.length) return { tool, dest: t.dest, status: 'missing-shared', missing: shared.missing };
+      const { text, missing } = compose(shared.text, readText(path.join(dir, 'personal', t.personal)));
       if (missing.length) return { tool, dest: t.dest, status: 'missing-personal', missing, personal: path.join(dir, 'personal', t.personal) };
       const installed = readText(t.dest);
       const diff = installed === null ? { line: 1, installed: '（文件不存在）', composed: text.split('\n')[0] } : firstDiff(text, installed);
@@ -104,6 +128,9 @@ export function main(argv = process.argv.slice(2), home = os.homedir(), env = pr
   for (const r of rows) {
     if (r.status === 'no-base') {
       out.push(`✗ ${r.tool}：仓库里没有仓库版文件`);
+      bad = true;
+    } else if (r.status === 'missing-shared') {
+      out.push(`✗ ${r.tool}：共用部分缺 ${r.missing.join('、')}（应在 ${SHARED_DIR}）`);
       bad = true;
     } else if (r.status === 'missing-personal') {
       out.push(`✗ ${r.tool}：个人段缺 ${r.missing.join('、')}（应在 ${r.personal}）`);
