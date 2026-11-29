@@ -398,15 +398,50 @@ export function takeInstallLock(sd, pid = process.pid, name = 'install.lock') {
   return { token };
 }
 
-// 锁加在哪：这次要写的每个目录各一把（#141 审查 P1-04）。Claude 设置在 <home>/.claude，Codex 设置在 CODEX_HOME（默认 <home>/.codex），
-// 运行目录、备份、manifest 在状态目录。锁跟着写入目标走，不跟着 AGENT_KIT_STATE_DIR、XDG_STATE_HOME 这类会变的设置走：
-// 同一个 home 状态目录不同、不同 home 共用 CODEX_HOME 或状态目录，只要写同一处就抢同一把。按完整路径排序，固定先后。
-// 返回 [{ dir, name }]；状态目录里叫 install.lock，Claude、Codex 目录里叫 agent-kit-install.lock，看得出是谁的
+// 安装要写的三个设置文件（install() 和安装锁都从这里取，免得两边算的不一样）
+export function settingsFiles(home, env) {
+  const codexHome = env.CODEX_HOME || path.join(home, '.codex');
+  return { claude: path.join(home, '.claude', 'settings.json'), codexHooks: path.join(codexHome, 'hooks.json'), codexRules: path.join(codexHome, 'rules', 'agent-kit.rules') };
+}
+
+// 写 file 时真正落在哪个目录：file 本身是符号链接就顺着链接走（指向不存在的位置也照走，writeFileSync 会在那里建文件），
+// 再取父目录的真实路径；父目录还没建的，取最近一个已存在的上级的真实路径再接上没建的那几段（#141 审查 P1-04）
+export function realWriteDir(file, depth = 0) {
+  if (depth > 40) throw new Error(`${file}：符号链接层数太多，查不出最终写到哪里`);
+  let st = null;
+  try {
+    st = fs.lstatSync(file);
+  } catch {}
+  if (st?.isSymbolicLink()) return realWriteDir(path.resolve(path.dirname(file), fs.readlinkSync(file)), depth + 1);
+  let dir = path.dirname(path.resolve(file));
+  const rest = [];
+  while (!fs.existsSync(dir) && path.dirname(dir) !== dir) {
+    rest.unshift(path.basename(dir));
+    dir = path.dirname(dir);
+  }
+  return path.join(fs.realpathSync(dir), ...rest);
+}
+
+// 锁加在哪：这次要写的每个地方各一把（#141 审查 P1-04）。
+// - Claude 设置目录 <home>/.claude、Codex 设置目录 CODEX_HOME（默认 <home>/.codex）、状态目录（运行目录、备份、manifest 在这里）；
+// - 每个要写的设置文件真正落在的目录：settings.json、hooks.json、rules/agent-kit.rules 本身或上级是符号链接、指到共享位置时，
+//   两个 home 写的是同一个文件，锁也要加在同一处。
+// 锁跟着写入目标走，不跟着 AGENT_KIT_STATE_DIR、XDG_STATE_HOME 这类会变的设置走。所有锁目录取真实路径后去重（同一个目录
+// 只拿一次，不会自己挡自己），按路径排序，固定先后。返回 [{ dir, name }]；状态目录里叫 install.lock，别处叫 agent-kit-install.lock
 export function installLocks(home, env, { claude = true, codex = true } = {}, platform = process.platform) {
-  const list = [{ dir: stateDir(env, platform, home), name: 'install.lock' }];
-  if (claude) list.push({ dir: path.join(home, '.claude'), name: 'agent-kit-install.lock' });
-  if (codex) list.push({ dir: env.CODEX_HOME || path.join(home, '.codex'), name: 'agent-kit-install.lock' });
-  const seen = new Map(list.map(l => [path.resolve(l.dir, l.name), { dir: path.resolve(l.dir), name: l.name }]));
+  const files = settingsFiles(home, env);
+  const list = [{ at: path.join(stateDir(env, platform, home), 'install.lock'), name: 'install.lock' }];
+  const other = 'agent-kit-install.lock';
+  if (claude) list.push({ at: path.join(home, '.claude', other) }, { at: files.claude });
+  if (codex) list.push({ at: path.join(path.dirname(files.codexHooks), other) }, { at: files.codexHooks }, { at: files.codexRules });
+  const seen = new Map();
+  for (const l of list) {
+    const dir = realWriteDir(l.at);
+    const name = l.name || other;
+    const key = path.join(dir, name);
+    // 状态目录和设置目录是同一个目录时，两个名字各留一把也没关系：都是 mkdir 排他，只是多一把
+    if (!seen.has(key)) seen.set(key, { dir, name });
+  }
   return [...seen.keys()].sort().map(k => seen.get(k));
 }
 
@@ -458,7 +493,14 @@ export function remindChangedAt(runtime, manifest, now, kit = KIT) {
 export function main(argv = process.argv.slice(2), home = os.homedir(), env = process.env) {
   if (!argv.includes('--apply')) return install(argv, home, env);
   const only = argv.includes('--only') ? argv[argv.indexOf('--only') + 1] : null;
-  const lock = takeInstallLocks(installLocks(home, env, { claude: !only || only === 'claude', codex: !only || only === 'codex' }));
+  let locks;
+  try {
+    locks = installLocks(home, env, { claude: !only || only === 'claude', codex: !only || only === 'codex' });
+  } catch (err) {
+    console.error(`算不出安装要写到哪里，这次什么都没改：${err.message}`);
+    return 1;
+  }
+  const lock = takeInstallLocks(locks);
   if (!lock.got) {
     const where = path.join(lock.dir, lock.name);
     console.error(lock.alive
@@ -510,7 +552,7 @@ function install(argv, home, env) {
 
   const writes = [];
   if (doClaude) {
-    const file = path.join(home, '.claude', 'settings.json');
+    const file = settingsFiles(home, env).claude;
     const before = readJson(file);
     const cfg = JSON.parse(fs.readFileSync(path.join(KIT, 'config', 'claude-permissions.json'), 'utf8'));
     let after = before;
@@ -546,15 +588,14 @@ function install(argv, home, env) {
     else plan.push('  没有变化');
   }
   if (doCodex) {
-    const codexHome = env.CODEX_HOME || path.join(home, '.codex');
-    const file = path.join(codexHome, 'hooks.json');
+    const file = settingsFiles(home, env).codexHooks;
     const before = readJson(file);
     const after = mergeHooks(before, ourHookGroups('codex', stableNode(), runtime), { remove });
     plan.push(`Codex：${file}`);
     plan.push(remove ? '  去掉 agent-kit 的 2 个 hook' : '  hooks.PreToolUse 放入 guard-git、lessons-remind');
     if (JSON.stringify(before) !== JSON.stringify(after)) writes.push([file, `${JSON.stringify(after, null, 2)}\n`]);
     else plan.push('  没有变化');
-    const rules = path.join(codexHome, 'rules', 'agent-kit.rules');
+    const rules = settingsFiles(home, env).codexRules;
     plan.push(`Codex：${rules}`);
     if (remove) {
       plan.push(fs.existsSync(rules) ? '  删除这个文件' : '  本来就没有');

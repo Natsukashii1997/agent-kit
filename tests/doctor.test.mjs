@@ -563,7 +563,7 @@ test('合并了没拉：主目录落后远端 main 的仓库列出来并写落�
 });
 
 test('originSlug：https、ssh、scp 写法都认成「所有者/仓库名」小写，认不出给 null（#141 第 3 轮审查 P1-02）', () => {
-  for (const u of ['https://github.com/Natsukashii1997/digital-twin.git', 'https://github.com/Natsukashii1997/digital-twin', 'git@github.com:Natsukashii1997/digital-twin.git', 'ssh://git@github.com/Natsukashii1997/digital-twin.git\n'])
+  for (const u of ['https://github.com/Natsukashii1997/digital-twin.git', 'https://github.com/Natsukashii1997/digital-twin', 'git@github.com:Natsukashii1997/digital-twin.git', 'ssh://git@github.com/Natsukashii1997/digital-twin.git\n', 'https://github.com:443/Natsukashii1997/digital-twin.git'])
     assert.equal(originSlug(u), 'natsukashii1997/digital-twin', u);
   assert.equal(originSlug('https://github.com/Natsukashii1997/digital-twin-fork.git'), 'natsukashii1997/digital-twin-fork');
   assert.equal(originSlug('/Users/x/digital-twin'), null);
@@ -579,5 +579,7 @@ test('originSlug：https、ssh、scp 写法都认成「所有者/仓库名」小
     '/srv/mirror/github.com/Natsukashii1997/digital-twin.git',
     'file:///srv/github.com/Natsukashii1997/digital-twin.git',
     'https://github.com/Natsukashii1997/digital-twin/extra.git',
+    'https://github.com:8443/Natsukashii1997/digital-twin.git',
+    'https://github.com:443.evil.example/Natsukashii1997/digital-twin.git',
   ]) assert.equal(originSlug(u), null, u);
 });

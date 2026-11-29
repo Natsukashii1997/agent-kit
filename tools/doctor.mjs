@@ -465,9 +465,10 @@ export const HOOK_EXCEPTIONS = {
 
 // origin 地址 → 「所有者/仓库名」小写；认不出返回 null。三种写法分开认，从头到尾整串对上、主机名正好是 github.com 才算，
 // 不从地址中间截 github.com（https://evil.example/path/github.com/x/y 这种不认，#141 审查 P1-02）：
-//   https://github.com/<所有者>/<仓库>[.git][/]   ssh://git@github.com[:端口]/<所有者>/<仓库>[.git]   git@github.com:<所有者>/<仓库>[.git]
+//   https://github.com[:443]/<所有者>/<仓库>[.git][/]   ssh://git@github.com[:端口]/<所有者>/<仓库>[.git]   git@github.com:<所有者>/<仓库>[.git]
 const ORIGIN_FORMS = [
-  /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i,
+  // https 只认默认端口：不写，或写明 :443（#141 审查 P2-10）
+  /^https:\/\/github\.com(?::443)?\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i,
   /^ssh:\/\/git@github\.com(?::\d+)?\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i,
   /^git@github\.com:([\w.-]+)\/([\w.-]+?)(?:\.git)?$/i,
 ];
