@@ -164,8 +164,10 @@ export const cleanEnv = (env = process.env) => Object.fromEntries(Object.entries
 // 模型跑一下 env 就能读到。留下的是运行和登录要用的（代理、证书给 Codex 自己连服务端用）。继承来的 GIT_* 一个不留，再让 git 不读用户的
 // ~/.gitconfig 和系统 gitconfig（沙箱里读不到会直接报错退出，那里也可能有凭据配置）。
 const ENV_KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|LANG|LC_(?:ALL|CTYPE|COLLATE|MESSAGES|MONETARY|NUMERIC|TIME)|TERM|TZ|CODEX_HOME|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|CODEX_CA_CERTIFICATE|(HTTPS?|ALL|NO)_PROXY)$/i;
-// extra：脚本自己定的变量（GIT_COMMON_DIR 指向净化过的 git 数据副本），不受白名单限制
-export const codexEnv = (env = process.env, extra = {}) => ({ ...Object.fromEntries(Object.entries(env).filter(([k]) => ENV_KEEP.test(k))), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...extra });
+// extra：脚本自己定的变量（GIT_COMMON_DIR 指向净化过的 git 数据副本），不受白名单限制。
+// PATH 去掉相对项和落在 Codex 能写位置的目录（writable）：Codex 启动脚本的 #!/usr/bin/env node、Codex 自己在宿主机上
+// 调的 git 等都按这个 PATH 找程序，不能找到 Codex 上一次留在工作树或临时目录里的同名文件
+export const codexEnv = (env = process.env, extra = {}, writable = codexTmpDirs()) => ({ ...Object.fromEntries(Object.entries(env).filter(([k]) => ENV_KEEP.test(k))), PATH: safePath(env.PATH || '', writable), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...extra });
 
 // 脚本自己在宿主机上跑的 git（不在沙箱里）：命令行关掉 fsmonitor 和钩子，仓库配置里写了外部命令也不执行。
 // env：派活前后的状态检查用它钉死 GIT_DIR，不再经工作树里的 .git 文件找数据目录（Codex 能改那个文件）。
@@ -235,6 +237,39 @@ export function resolveBin(name, { pathEnv = process.env.PATH || '', writable = 
   }
   return { error: `找不到可执行的 ${name}（PATH 里只认绝对路径）`, missing: true };
 }
+export const safePath = (pathEnv, writable) => pathEnv.split(':').filter(d => path.isAbsolute(d) && !writable.some(w => inside(path.resolve(d), w) || inside(real(d), w))).join(':');
+
+// 要执行的是脚本（#! 开头）时，解释器也按同样规则核实，并直接用核实过的解释器启动它：npm 装的 codex 入口是
+// #!/usr/bin/env node，交给系统执行会按 PATH 找 node。支持「#!/绝对路径 [参数]」和「#!/usr/bin/env [-S] 程序 [参数]」，
+// env 的其他选项不认、拒绝。不是脚本就直接执行。
+export function launchCmd(bin, { pathEnv = process.env.PATH || '', writable = codexTmpDirs() } = {}) {
+  let head = '';
+  try {
+    const fd = fs.openSync(bin, 'r');
+    const buf = Buffer.alloc(512);
+    head = buf.subarray(0, fs.readSync(fd, buf, 0, 512, 0)).toString('utf8');
+    fs.closeSync(fd);
+  } catch {}
+  if (!head.startsWith('#!')) return { cmd: bin, args: [] };
+  const tokens = head.slice(2).split('\n')[0].trim().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return { error: `${bin} 的 #! 行是空的，拒绝派活` };
+  let [interp, ...rest] = tokens;
+  if (path.basename(interp) === 'env') {
+    const env = resolveBin(interp, { writable });
+    if (env.error) return env;
+    while (rest[0]?.startsWith('-')) {
+      if (rest[0] !== '-S') return { error: `${bin} 的 #! 行用了认不了的 env 选项 ${rest[0]}，拒绝派活` };
+      rest.shift();
+    }
+    if (!rest.length) return { error: `${bin} 的 #! 行没写程序，拒绝派活` };
+    interp = rest.shift();
+    const prog = resolveBin(interp, { pathEnv: safePath(pathEnv, writable), writable });
+    return prog.error ? prog : { cmd: prog.bin, args: [...rest, bin] };
+  }
+  const prog = resolveBin(interp, { writable });
+  return prog.error ? prog : { cmd: prog.bin, args: [...rest, bin] };
+}
+
 // 模块加载时先排除临时目录；派活时再按工作树补查一次（见 main）
 let GIT_BIN = resolveBin('git').bin || null;
 
@@ -393,11 +428,13 @@ export function errorLines(text) {
 
 // 跑 Codex：单独进程组。超时先 SIGTERM 整组、10 秒后 SIGKILL；Codex 退出后再 SIGKILL 整组一次，清掉关了输出还在跑的孙进程；
 // 包装脚本自己收到 SIGINT/SIGTERM 时也先清掉整组再退出
-export function runCodex(args, { cwd, timeoutMs, env = {}, bin }) {
+export function runCodex(args, { cwd, timeoutMs, env = {}, bin, writable = codexTmpDirs() }) {
   return new Promise(resolve => {
     let child;
     try {
-      child = spawn(bin, args, { cwd, env: codexEnv(process.env, env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      const launch = launchCmd(bin, { writable });
+      if (launch.error) throw Object.assign(new Error(launch.error), { code: 'UNTRUSTED' });
+      child = spawn(launch.cmd, [...launch.args, ...args], { cwd, env: codexEnv(process.env, env, writable), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     } catch (error) {
       resolve({ startError: error, stdout: '', stderr: '' });
       return;
@@ -520,20 +557,31 @@ async function main(argv) {
     console.error(codex.missing ? `codex 启动失败：${codex.error}` : codex.error);
     return codex.missing ? EXIT.START_FAILED : EXIT.BAD_INPUT;
   }
+  const launch = launchCmd(codex.bin, { writable });
+  if (launch.error) {
+    console.error(launch.error);
+    return EXIT.BAD_INPUT;
+  }
   const outside = (p, what) => {
     const w = writable.find(d => inside(p, d));
     return w ? `${what}（${p}）在 Codex 能写的位置（${w}）里，派活后可能被换成链接，拒绝派活` : null;
   };
   let out = null;
   if (opts.out) {
+    // 建目录之前，逐级查路径上已存在的每一段：这一段本身或它解析后的真实位置落在 Codex 能写的地方就拒绝
+    // （工作树里的 output → ~/.ssh 这种目录链接，解析后在外面，但链接本身在工作树里，Codex 能改）。
+    // 都不在，路径上每一段 Codex 都改不了，之后建目录、写文件不会被它重定向
     out = path.resolve(opts.out);
-    fs.mkdirSync(path.dirname(out), { recursive: true });
-    out = path.join(real(path.dirname(out)), path.basename(out));
-    const bad = outside(out, '--out 的位置');
-    if (bad) {
-      console.error(bad);
-      return EXIT.BAD_INPUT;
+    const parts = out.split(path.sep).filter(Boolean);
+    for (let i = 0; i <= parts.length; i++) {
+      const p = path.sep + parts.slice(0, i).join(path.sep);
+      const bad = (i > 0 && outside(p, '--out 的位置')) || ((fs.existsSync(p) || isLink(p)) && outside(real(p), '--out 的位置（解析后）'));
+      if (bad) {
+        console.error(bad);
+        return EXIT.BAD_INPUT;
+      }
     }
+    fs.mkdirSync(path.dirname(out), { recursive: true });
   }
   const cache = path.join(os.homedir(), '.cache', 'codex-worker');
   fs.mkdirSync(cache, { recursive: true });
@@ -551,7 +599,7 @@ async function main(argv) {
       console.error(view.error);
       return EXIT.BAD_INPUT;
     }
-    const run = await runCodex(buildArgs({ task, resume: opts.resume, lastFile, dir: wt.root, gitRoots: view.roots }), { cwd: wt.root, timeoutMs: opts.timeoutMin * 60000, env: view.env, bin: codex.bin });
+    const run = await runCodex(buildArgs({ task, resume: opts.resume, lastFile, dir: wt.root, gitRoots: view.roots }), { cwd: wt.root, timeoutMs: opts.timeoutMin * 60000, env: view.env, bin: codex.bin, writable });
     const last = readOwnFile(lastFile);
     const after = snapshot(wt.root, wt.git);
     const verdict = judge({ run, last, before, after });

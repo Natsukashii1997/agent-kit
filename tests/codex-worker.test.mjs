@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs, buildArgs, threadId, checkWorktree, cleanEnv, codexEnv, sessionCwd, sessionsDir, judge, errorLines, safetyArgs, profileToml, readRoots, foreignCodexConfigs, gitView, gitPath, snapshot, dotGit, codexTmpDirs, resolveBin, readOwnFile, MODEL, EFFORT, EXIT } from '../tools/codex-worker.mjs';
+import { parseArgs, buildArgs, threadId, checkWorktree, cleanEnv, codexEnv, sessionCwd, sessionsDir, judge, errorLines, safetyArgs, profileToml, readRoots, foreignCodexConfigs, gitView, gitPath, snapshot, dotGit, codexTmpDirs, resolveBin, readOwnFile, launchCmd, safePath, MODEL, EFFORT, EXIT } from '../tools/codex-worker.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../tools/codex-worker.mjs', import.meta.url));
 const ENV = cleanEnv();
@@ -518,6 +518,40 @@ test('宿主机要执行的程序：按 PATH 自己找绝对路径，相对路�
   }
 });
 
+test('启动脚本的解释器：按 #! 解析并核实；env 只认 -S；给 Codex 的 PATH 去掉相对项和可写位置（第 9 轮 P1-13）', () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(TEST_ROOT, 'cw-shebang-')));
+  try {
+    const evil = path.join(base, 'evil');
+    const good = path.join(base, 'good');
+    for (const d of [evil, good]) {
+      fs.mkdirSync(d);
+      fs.writeFileSync(path.join(d, 'node'), '#!/bin/sh\n', { mode: 0o755 });
+    }
+    const script = (name, line) => {
+      const f = path.join(base, name);
+      fs.writeFileSync(f, `${line}\nconsole.log(1)\n`, { mode: 0o755 });
+      return f;
+    };
+    const pathEnv = `${evil}:${good}:/usr/bin:/bin`;
+    const w = { pathEnv, writable: [evil] };
+    const a = script('a', '#!/usr/bin/env node');
+    assert.deepEqual(launchCmd(a, w), { cmd: path.join(good, 'node'), args: [a] }, '跳过可写位置里的 node');
+    const b = script('b', '#!/usr/bin/env -S node --no-warnings');
+    assert.deepEqual(launchCmd(b, w), { cmd: path.join(good, 'node'), args: ['--no-warnings', b] });
+    const c = script('c', `#!${path.join(evil, 'node')}`);
+    assert.match(launchCmd(c, w).error, /Codex 能写的位置/, '绝对路径的解释器在可写位置：拒绝');
+    const d = script('d', '#!/usr/bin/env -u X node');
+    assert.match(launchCmd(d, w).error, /认不了的 env 选项/);
+    const e = path.join(base, 'bin');
+    fs.writeFileSync(e, Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), { mode: 0o755 });
+    assert.deepEqual(launchCmd(e, w), { cmd: e, args: [] }, '不是脚本直接执行');
+    assert.equal(safePath(`.:rel:${evil}:${good}:/usr/bin`, [evil]), `${good}:/usr/bin`);
+    assert.equal(codexEnv({ PATH: `.:${evil}:/bin` }, {}, [evil]).PATH, '/bin');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('脚本自己的文件：只读普通文件，符号链接和多重硬链接当没有（第 8 轮 P1-12）', () => {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(TEST_ROOT, 'cw-own-')));
   try {
@@ -561,6 +595,25 @@ test('端到端（假 codex）：回复文件被换成链接不读；--out 放�
     res = runMain(['--out', out, r.wt, 'T'], { CODEX_WORKER_BIN: bin, FAKE: 'ok' });
     assert.equal(fs.readFileSync(secret, 'utf8'), 'SECRET-123', '不跟随链接写');
     assert.match(res.stderr, /--out 没写进去/);
+    // 路径上某一段是 Codex 能写位置里的目录链接（工作树里、临时目录里），或者上层链接指进工作树：都在建目录前拒绝（第 9 轮 P1-12）
+    const secretDir = path.join(r.base, 'secret-dir');
+    fs.mkdirSync(secretDir);
+    fs.writeFileSync(path.join(secretDir, 'keys'), 'KEEP');
+    const tmpLink = fs.mkdtempSync(path.join(SUB_TMP, 'cw-link-'));
+    fs.symlinkSync(secretDir, path.join(r.wt, 'output'));
+    git(r.wt, 'add', 'output');
+    git(r.wt, 'commit', '-qm', 'link');
+    fs.symlinkSync(secretDir, path.join(tmpLink, 'output'));
+    fs.symlinkSync(r.wt, path.join(r.base, 'to-wt'));
+    for (const o of [path.join(r.wt, 'output', 'keys'), path.join(r.wt, 'output', 'new', 'keys'), path.join(tmpLink, 'output', 'keys'), path.join(r.base, 'to-wt', 'output', 'keys')]) {
+      res = runMain(['--out', o, r.wt, 'T'], { CODEX_WORKER_BIN: bin, FAKE: 'ok' });
+      assert.equal(res.status, EXIT.BAD_INPUT, o);
+      assert.match(res.stderr, /--out 的位置/, o);
+    }
+    assert.equal(fs.readFileSync(path.join(secretDir, 'keys'), 'utf8'), 'KEEP');
+    assert.deepEqual(fs.readdirSync(secretDir), ['keys'], '外面没建出目录');
+    git(r.wt, 'rm', '-q', 'output');
+    git(r.wt, 'commit', '-qm', 'rm link');
     // PATH 里工作树排在前面，里面有 Codex 留下的 git、codex：不执行
     const canary = path.join(r.base, 'bin-ran');
     for (const name of ['git', 'codex']) fs.writeFileSync(path.join(r.wt, name), `#!/bin/sh\necho ${name} > "${canary}"\n`, { mode: 0o755 });
@@ -576,6 +629,14 @@ test('端到端（假 codex）：回复文件被换成链接不读；--out 放�
     assert.equal(res.status, EXIT.BAD_INPUT);
     assert.match(res.stderr, /要执行的 codex/);
     assert.ok(!fs.existsSync(canary), 'codex 没执行');
+    // 工作树里只有假 node，codex 本身可信（#!/usr/bin/env node）：假 node 不执行，派活照常（第 9 轮 P1-13）
+    fs.rmSync(path.join(r.wt, 'codex'));
+    fs.writeFileSync(path.join(r.wt, 'node'), `#!/bin/sh\necho node > "${canary}"\n`, { mode: 0o755 });
+    git(r.wt, 'add', '-A');
+    git(r.wt, 'commit', '-qm', 'node');
+    res = runMain([r.wt, 'T'], { CODEX_WORKER_BIN: bin, FAKE: 'ok', PATH: `${r.wt}:.:${process.env.PATH}` });
+    assert.equal(res.status, EXIT.OK, res.stderr);
+    assert.ok(!fs.existsSync(canary), '假 node 没执行');
   } finally {
     r.cleanup();
   }
