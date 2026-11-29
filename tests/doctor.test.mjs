@@ -88,6 +88,22 @@ test('已装的副本落后于仓库：提示重装', () => {
   assert.ok(r.detail[0].includes('LESSONS.md'));
 });
 
+test('只留上下文提醒钩子、别的都删了：运行目录里的交接卡格式缺了照样报（#181 审查 P2-04 第 2 轮）', () => {
+  const home = fakeHome();
+  const dir = stateOf(home);
+  const file = path.join(home, '.claude', 'settings.json');
+  const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const ev of Object.keys(s.hooks)) {
+    s.hooks[ev] = s.hooks[ev].map(g => ({ ...g, hooks: g.hooks.filter(h => h.command.includes('context-handoff')) })).filter(g => g.hooks.length);
+    if (!s.hooks[ev].length) delete s.hooks[ev];
+  }
+  fs.writeFileSync(file, JSON.stringify(s));
+  fs.rmSync(path.join(dir, 'runtime', 'hooks', 'context-handoff', '交接卡格式.md'));
+  const r = byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), '已装的 hook 与仓库一致');
+  assert.equal(r?.status, 'warn');
+  assert.ok(r.detail[0].includes('交接卡格式.md'));
+});
+
 test('钩子读的 .md（交接卡格式）在运行目录里缺了或过期：也提示重装（#181 审查 P2-04）', () => {
   const home = fakeHome();
   const dir = stateOf(home);

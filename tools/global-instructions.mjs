@@ -69,8 +69,9 @@ export function loadReplace(dir = SHARED_DIR) {
   if (!Array.isArray(data?.codex) || !data.codex.length) return { error: `${file} 缺 codex 替换表，或替换表是空的` };
   const bad = data.codex.findIndex(p => !Array.isArray(p) || p.length !== 2 || !isText(p[0]) || typeof p[1] !== 'string');
   if (bad >= 0) return { error: `${file} 的 codex 第 ${bad + 1} 项不合法：要写成 ["原文", "替换成"]，原文不能为空` };
-  const keep = data.keep ?? [];
-  if (!Array.isArray(keep) || !keep.every(isText)) return { error: `${file} 的 keep 要是非空字符串的列表` };
+  // keep 保护 AI 自己说的「我」，不是可选项：缺了、空了都不装（#181 审查 P2-05）
+  const keep = data.keep;
+  if (!Array.isArray(keep) || !keep.length || !keep.every(isText)) return { error: `${file} 的 keep 缺了、是空的，或有不是非空字符串的项` };
   return { pairs: data.codex, keep };
 }
 
@@ -89,12 +90,22 @@ export function expandShared(base, tool, dir = SHARED_DIR) {
       return all;
     }
     body = body.replace(/\n+$/, '');
-    // keep 里的片段先换成占位，替换完再换回来：这些片段里的「我」是 AI 自己
-    rules.keep.forEach((k, i) => { body = body.split(k).join(`\u0000${i}\u0000`); });
+    // keep 里的片段先换成占位，替换完再换回来：这些片段里的「我」是 AI 自己。
+    // 占位用正文和替换表里都没出现过的一串 NUL，正文里原有的字符不会被误认成占位（#181 审查 P3-01）
+    const seen = [body, ...rules.pairs.flat(), ...rules.keep].join('');
+    let mark = '\u0000';
+    while (seen.includes(mark)) mark += '\u0000';
+    const token = i => `${mark}${i}${mark}`;
+    rules.keep.forEach((k, i) => { body = body.split(k).join(token(i)); });
     for (const [from, to] of rules.pairs) body = body.split(from).join(to);
-    rules.keep.forEach((k, i) => { body = body.split(`\u0000${i}\u0000`).join(k); });
+    rules.keep.forEach((k, i) => { body = body.split(token(i)).join(k); });
     return body;
   });
+  // 占位写坏了（比如少了空格）正则认不出，会原样留在装好的文件里：展开后还剩「<!-- shared:」就报错（#181 审查 P2-06）
+  if (!missing.length && text.includes('<!-- shared:')) {
+    const line = text.split('\n').findIndex(l => l.includes('<!-- shared:')) + 1;
+    return { text, missing: [], error: `第 ${line} 行有认不出的共用部分占位（要写成 <!-- shared:名字 -->）` };
+  }
   return { text, missing: [...new Set(missing)], error: null };
 }
 
@@ -158,7 +169,7 @@ export function main(argv = process.argv.slice(2), home = os.homedir(), env = pr
       out.push(`✗ ${r.tool}：仓库里没有仓库版文件`);
       bad = true;
     } else if (r.status === 'bad-shared') {
-      out.push(`✗ ${r.tool}：共用部分的替换表有问题：${r.error}`);
+      out.push(`✗ ${r.tool}：共用部分有问题：${r.error}`);
       bad = true;
     } else if (r.status === 'missing-shared') {
       out.push(`✗ ${r.tool}：共用部分缺 ${r.missing.join('、')}（应在 ${SHARED_DIR}）`);

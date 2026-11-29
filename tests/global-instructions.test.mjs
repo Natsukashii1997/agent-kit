@@ -95,7 +95,7 @@ test('仓库版两份全局指令拼装后「跨项目沉淀」逐字相同（#1
 test('共用部分：Codex 那份按替换表换掉「我」和 Claude 专有的节号；缺文件报名字', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-shared-'));
   fs.writeFileSync(path.join(dir, 'x.md'), '我定的，按第 15 节办。\n\n');
-  fs.writeFileSync(path.join(dir, 'replace.json'), JSON.stringify({ codex: [['第 15 节', '「已定内容」一节'], ['我', '常浩']] }));
+  fs.writeFileSync(path.join(dir, 'replace.json'), JSON.stringify({ keep: ['「我顺手改的」'], codex: [['第 15 节', '「已定内容」一节'], ['我', '常浩']] }));
   assert.deepEqual(expandShared('# A\n<!-- shared:x -->\n', 'claude', dir), { text: '# A\n我定的，按第 15 节办。\n', missing: [], error: null });
   assert.deepEqual(expandShared('# A\n<!-- shared:x -->\n', 'codex', dir), { text: '# A\n常浩定的，按「已定内容」一节办。\n', missing: [], error: null });
   assert.deepEqual(expandShared('<!-- shared:nope -->', 'claude', dir).missing, ['nope']);
@@ -119,6 +119,9 @@ test('替换表缺了或不合法：Codex 拼装报错、--apply 不写，不静
     非法项: ['{"codex": [["我"]]}', /第 1 项不合法/],
     空原文: ['{"codex": [["", "x"]]}', /第 1 项不合法/],
     keep不合法: ['{"codex": [["我", "常浩"]], "keep": [""]}', /keep/],
+    缺keep: ['{"codex": [["我", "常浩"]]}', /keep/],
+    keep是null: ['{"codex": [["我", "常浩"]], "keep": null}', /keep/],
+    keep空: ['{"codex": [["我", "常浩"]], "keep": []}', /keep/],
   };
   const base = fs.readFileSync(path.join(KIT, 'global', 'codex', 'AGENTS.md'), 'utf8');
   for (const [name, [replace, re]] of Object.entries(cases)) {
@@ -152,6 +155,22 @@ test('真实拼装：AI 自己的「我」不换，Codex 专有的说法补上�
     assert.ok(text.includes('全局坑 G-03 每次都要守'));
     assert.ok(text.includes('skill 说明、合同）'));
   }
+});
+
+test('占位写坏了认不出：两份都报错，不把占位原样装进去（#181 审查 P2-06）', () => {
+  for (const tool of ['claude', 'codex']) {
+    const r = expandShared('# A\n<!-- shared:lessons -->\n\n## B\n<!-- shared:lessons-->\n', tool);
+    const m = (r.error || '').match(/第 (\d+) 行有认不出的共用部分占位/);
+    assert.ok(m, `${tool}：${r.error}`);
+    assert.equal(r.text.split('\n')[Number(m[1]) - 1], '<!-- shared:lessons-->', '行号指向写坏的那一行');
+  }
+});
+
+test('keep 的占位不会和正文里原有的字符撞上（#181 审查 P3-01）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-shared-'));
+  fs.writeFileSync(path.join(dir, 'x.md'), '原文\u00000\u0000「我顺手改的」我\n');
+  fs.writeFileSync(path.join(dir, 'replace.json'), JSON.stringify({ keep: ['「我顺手改的」'], codex: [['我', '常浩']] }));
+  assert.equal(expandShared('<!-- shared:x -->', 'codex', dir).text, '原文\u00000\u0000「我顺手改的」常浩');
 });
 
 // 瘦身后的增长报警线（批阅单第 5 项）：拼装后的 Claude 全局指令超过这条线就报错。

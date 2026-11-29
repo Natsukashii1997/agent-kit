@@ -166,7 +166,8 @@ function checkHooks({ home, run, env, dir }) {
   // 装的是状态目录 runtime/ 里的副本（hook 脚本、钩子读的 .md 如交接卡格式、LESSONS.md）：仓库里改了 hooks/ 或 LESSONS.md（比如加了新坑的「触发」行），要重装才生效
   const runtime = path.join(dir, 'runtime');
   let stale = [];
-  if (hasGuard || hasRemind) {
+  // 只要还有任何一个 agent-kit 钩子装着（或运行目录还在），就查副本：只留上下文提醒时它也读 runtime 里的交接卡格式（#181 审查 P2-04）
+  if (hasGuard || hasRemind || hasSkill || hasNudge || hasPrecheck || hasOrganize || hasHandoff || hasWrapup || fs.existsSync(runtime)) {
     const files = ['LESSONS.md', ...fs.readdirSync(path.join(KIT, 'hooks'), { recursive: true }).filter(f => (f.endsWith('.mjs') || f.endsWith('.py') || f.endsWith('.md')) && !f.includes('__pycache__')).map(f => path.join('hooks', f))];
     stale = files.filter(f => readText(path.join(KIT, f)) !== readText(path.join(runtime, f)));
     results.push(
@@ -275,7 +276,7 @@ function checkGlobalInstructions({ home, env, dir }) {
   return inspect({ home, env, dir }).map(r => {
     const name = `全局指令 ${r.tool} 与仓库版一致`;
     if (r.status === 'same') return { name, status: 'ok', detail: [`${r.dest} = global/ 仓库版 + 个人段`] };
-    if (r.status === 'bad-shared') return { name, status: 'warn', detail: [`共用部分的替换表有问题：${r.error}`] };
+    if (r.status === 'bad-shared') return { name, status: 'warn', detail: [`共用部分有问题：${r.error}`] };
     if (r.status === 'missing-shared') return { name, status: 'warn', detail: [`共用部分缺 ${r.missing.join('、')}，应在 global/shared/`] };
     if (r.status === 'missing-personal') return { name, status: 'warn', detail: [`个人段缺 ${r.missing.join('、')}，应在 ${r.personal}`] };
     if (r.status === 'no-base') return { name, status: 'warn', detail: ['仓库里没有 global/ 仓库版'] };
