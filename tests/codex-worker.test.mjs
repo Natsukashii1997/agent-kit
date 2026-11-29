@@ -425,7 +425,7 @@ const waitFor = async (cond, ms = 5000) => {
 // FAKE、FAKE_PIDFILE 写进假 codex 旁边的 .json；其余照常进包装脚本的环境
 function fakeEnv(env) {
   const { FAKE: mode, FAKE_PIDFILE, FAKE_DIR, ...rest } = env;
-  if (rest.CODEX_WORKER_BIN && mode) fs.writeFileSync(rest.CODEX_WORKER_BIN + '.json', JSON.stringify({ FAKE: mode, FAKE_PIDFILE, FAKE_DIR }));
+  if (rest.CODEX_WORKER_BIN && path.isAbsolute(rest.CODEX_WORKER_BIN) && mode) fs.writeFileSync(rest.CODEX_WORKER_BIN + '.json', JSON.stringify({ FAKE: mode, FAKE_PIDFILE, FAKE_DIR }));
   return rest;
 }
 function runMain(args, env) {
@@ -561,7 +561,7 @@ test('工作树里的硬链接文件：派活前找出来拒绝，含忽略文�
   const bin = path.join(r.base, 'fake-codex');
   fs.writeFileSync(bin, FAKE, { mode: 0o755 });
   try {
-    assert.deepEqual(hardLinked(r.wt), []);
+    assert.deepEqual(hardLinked(r.wt), { hits: [], errors: [], errorCount: 0 });
     const priv = path.join(r.base, 'private.dat');
     fs.writeFileSync(priv, 'PRIVATE');
     fs.writeFileSync(path.join(r.wt, '.gitignore'), 'cache/\n');
@@ -573,11 +573,28 @@ test('工作树里的硬链接文件：派活前找出来拒绝，含忽略文�
     // 两个名字都在工作树里（如 Rust 的 target/ 增量编译）：不拦
     fs.writeFileSync(path.join(r.wt, 'cache', 'a.o'), 'x');
     fs.linkSync(path.join(r.wt, 'cache', 'a.o'), path.join(r.wt, 'cache', 'deep', 'b.o'));
-    assert.deepEqual(hardLinked(r.wt), [{ file: path.join(r.wt, 'cache', 'deep', 'alias.dat'), nlink: 2 }], '只找到指向外面的这一个，没顺着 up 链接出去');
+    assert.deepEqual(hardLinked(r.wt).hits, [{ file: path.join(r.wt, 'cache', 'deep', 'alias.dat'), nlink: 2 }], '只找到指向外面的这一个，没顺着 up 链接出去');
     const res = runMain([r.wt, 'T'], { CODEX_WORKER_BIN: bin, FAKE: 'ok' });
     assert.equal(res.status, EXIT.BAD_INPUT, '被忽略的文件 git 看着干净，照样拒');
     assert.match(res.stderr, /硬链接文件[\s\S]*alias\.dat（链接数 2）[\s\S]*package-import-method=copy/);
     assert.equal(fs.readFileSync(priv, 'utf8'), 'PRIVATE');
+    // 藏着硬链接的目录被改成 000：扫描不完整，整体拒绝，不当成「没找到」（第 12 轮 P1-14）
+    const hidden = path.join(r.wt, 'cache', 'deep');
+    fs.chmodSync(hidden, 0o000);
+    try {
+      if (process.getuid?.() !== 0) {
+        const scan = hardLinked(r.wt);
+        assert.equal(scan.errorCount, 1);
+        assert.match(scan.errors[0], /deep：EACCES/);
+        const pidfile = path.join(r.base, 'ran');
+        const res2 = runMain([r.wt, 'T'], { CODEX_WORKER_BIN: bin, FAKE: 'sleep', FAKE_PIDFILE: pidfile });
+        assert.equal(res2.status, EXIT.BAD_INPUT);
+        assert.match(res2.stderr, /工作树没扫完（1 处读不了）[\s\S]*deep/);
+        assert.ok(!fs.existsSync(pidfile), '假 codex 没被启动');
+      }
+    } finally {
+      fs.chmodSync(hidden, 0o755);
+    }
   } finally {
     r.cleanup();
   }

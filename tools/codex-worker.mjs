@@ -117,33 +117,46 @@ export function foreignCodexConfigs(root, { systemDirs = SYSTEM_DIRS, managedPre
 // 但 pnpm 装依赖默认就是把 node_modules 硬链接到全局缓存（~/Library/pnpm/store），Codex 改了就污染所有项目。
 // 派活前遍历整个工作树（含忽略和未跟踪的文件，不跟随符号链接），按 inode 数出工作树里的名字：
 // 链接数多于工作树里的名字，说明有名字在外面，拒绝。两个名字都在工作树里的不拦（Rust 增量编译的 target/ 就是这样）。
+// 扫描必须完整：任何目录读不了、任何条目查不了元数据，都记进 errors，由调用方整体拒绝（Codex 能把藏着硬链接的
+// 目录改成 000，让扫描跳过它，下一次再改回来）。目录项类型拿不准（文件系统报 unknown）时用 lstat 兜底，不跳过。
 export function hardLinked(root, limit = 5) {
   const seen = new Map();
+  const errors = [];
   const stack = [root];
   while (stack.length) {
     const d = stack.pop();
     let entries = [];
     try {
       entries = fs.readdirSync(d, { withFileTypes: true });
-    } catch {
+    } catch (e) {
+      errors.push(`${d}：${e.code || e.message}`);
       continue;
     }
     for (const e of entries) {
       const f = path.join(d, e.name);
-      if (e.isDirectory()) stack.push(f);
-      else if (e.isFile()) {
-        try {
-          const st = fs.lstatSync(f);
-          if (st.nlink < 2) continue;
-          const k = `${st.dev}:${st.ino}`;
-          const v = seen.get(k) || { file: f, nlink: st.nlink, inside: 0 };
-          v.inside++;
-          seen.set(k, v);
-        } catch {}
+      if (e.isSymbolicLink()) continue;
+      if (e.isDirectory()) {
+        stack.push(f);
+        continue;
+      }
+      let st;
+      try {
+        st = fs.lstatSync(f);
+      } catch (err) {
+        errors.push(`${f}：${err.code || err.message}`);
+        continue;
+      }
+      if (st.isDirectory()) stack.push(f);
+      else if (!st.isSymbolicLink() && st.nlink > 1) {
+        const k = `${st.dev}:${st.ino}`;
+        const v = seen.get(k) || { file: f, nlink: st.nlink, inside: 0 };
+        v.inside++;
+        seen.set(k, v);
       }
     }
   }
-  return [...seen.values()].filter(v => v.inside < v.nlink).slice(0, limit).map(({ file, nlink }) => ({ file, nlink }));
+  const hits = [...seen.values()].filter(v => v.inside < v.nlink).slice(0, limit).map(({ file, nlink }) => ({ file, nlink }));
+  return { hits, errors: errors.slice(0, limit), errorCount: errors.length };
 }
 
 // 任务前面的规矩：接口、验收标准、要一起改的同类由派活的一方写进任务。
@@ -580,8 +593,12 @@ async function main(argv) {
     return EXIT.BAD_INPUT;
   }
   const linked = hardLinked(wt.root);
-  if (linked.length) {
-    console.error(`工作树里有硬链接文件（另一个名字可能在工作树外，Codex 能经它改到外面那份），拒绝派活：\n${linked.map(h => `${h.file}（链接数 ${h.nlink}）`).join('\n')}\n用 pnpm 装的依赖就是这样；改成复制方式重装（pnpm install --config.package-import-method=copy）或删掉 node_modules 再派`);
+  if (linked.errorCount) {
+    console.error(`工作树没扫完（${linked.errorCount} 处读不了），没法确认里面没有指向外面的硬链接，拒绝派活（恢复权限或删掉后再派）：\n${linked.errors.join('\n')}`);
+    return EXIT.BAD_INPUT;
+  }
+  if (linked.hits.length) {
+    console.error(`工作树里有硬链接文件（另一个名字可能在工作树外，Codex 能经它改到外面那份），拒绝派活：\n${linked.hits.map(h => `${h.file}（链接数 ${h.nlink}）`).join('\n')}\n用 pnpm 装的依赖就是这样；改成复制方式重装（pnpm install --config.package-import-method=copy）或删掉 node_modules 再派`);
     return EXIT.BAD_INPUT;
   }
   const before = snapshot(wt.root, wt.git);
