@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs, buildArgs, threadId, checkWorktree, cleanEnv, codexEnv, sessionCwd, sessionsDir, judge, errorLines, safetyArgs, profileToml, readRoots, foreignCodexConfigs, gitView, gitPath, MODEL, EFFORT, EXIT } from '../tools/codex-worker.mjs';
+import { parseArgs, buildArgs, threadId, checkWorktree, cleanEnv, codexEnv, sessionCwd, sessionsDir, judge, errorLines, safetyArgs, profileToml, readRoots, foreignCodexConfigs, gitView, gitPath, snapshot, dotGit, codexTmpDirs, MODEL, EFFORT, EXIT } from '../tools/codex-worker.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../tools/codex-worker.mjs', import.meta.url));
 const ENV = cleanEnv();
@@ -22,6 +22,9 @@ function makeRepo() {
   git(main, 'worktree', 'add', '-q', '-b', 'feature', wt);
   return { base, main, wt, cleanup: () => fs.rmSync(base, { recursive: true, force: true }) };
 }
+
+// 测试仓库建在临时目录里，单元测试不把临时目录算作 Codex 能写的位置（那条另有专门的测试）
+const cw = (d, o = { tmpDirs: [] }) => checkWorktree(d, o);
 
 test('参数：新开、追加、另存、超时、缺参', () => {
   const r = parseArgs(['--resume', 'abc', 'wt', '追加', '--out', 'o.md', '--timeout', '5']);
@@ -79,9 +82,12 @@ test('可读目录：Homebrew 只放开每个包版本下装程序的子目录�
     fs.writeFileSync(path.join(ver, 'etc', 'secret.conf'), 'token=x');
     for (const d of ['bin', 'etc', 'opt']) fs.mkdirSync(path.join(base, d));
     fs.symlinkSync(ver, path.join(base, 'opt', 'pkg'));
+    fs.symlinkSync(os.homedir(), path.join(ver, 'libexec'));
+    fs.symlinkSync(path.join(os.homedir(), '.ssh'), path.join(base, 'sbin'));
     const roots = readRoots('/no/such/bin/node', { prefixes: [base], extra: [] });
     assert.deepEqual(roots.sort(), [path.join(base, 'bin'), path.join(base, 'opt'), path.join(ver, 'bin'), path.join(ver, 'lib')].sort());
     const covers = f => roots.some(r => f === r || f.startsWith(r + path.sep));
+    assert.ok(!roots.includes(path.join(ver, 'libexec')) && !roots.includes(path.join(base, 'sbin')), '根路径是符号链接不放（第 7 轮 P1-11）');
     for (const f of [path.join(ver, 'etc', 'secret.conf'), path.join(ver, '.bottle', 'etc'), path.join(ver, 'var'), path.join(base, 'etc'), path.join(base, 'Cellar')]) assert.ok(!covers(f), f);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
@@ -169,25 +175,25 @@ test('工作树检查：拒绝非 git、仓库主目录、分离头指针、main
   try {
     const plain = path.join(r.base, 'plain');
     fs.mkdirSync(plain);
-    assert.match(checkWorktree(plain).error, /不是 git 工作树/);
+    assert.match(cw(plain).error, /不是 git 工作树/);
     git(r.main, 'checkout', '-q', '-b', 'other');
-    assert.match(checkWorktree(r.main).error, /仓库主目录/, '主目录切到别的分支也拒绝');
+    assert.match(cw(r.main).error, /仓库主目录/, '主目录切到别的分支也拒绝');
     git(r.main, 'checkout', '-q', 'main');
-    assert.deepEqual(checkWorktree(r.wt), { root: r.wt, branch: 'feature', git: { common: path.join(r.main, '.git'), admin: path.join(r.main, '.git', 'worktrees', 'wt') } });
+    assert.deepEqual(cw(r.wt), { root: r.wt, branch: 'feature', git: { common: path.join(r.main, '.git'), admin: path.join(r.main, '.git', 'worktrees', 'wt') } });
     fs.mkdirSync(path.join(r.wt, 'sub'));
-    assert.equal(checkWorktree(path.join(r.wt, 'sub')).root, r.wt);
+    assert.equal(cw(path.join(r.wt, 'sub')).root, r.wt);
     const saved = process.env.GIT_DIR;
     process.env.GIT_DIR = path.join(r.base, 'no-such.git');
     try {
-      assert.equal(checkWorktree(r.wt).root, r.wt);
+      assert.equal(cw(r.wt).root, r.wt);
     } finally {
       if (saved === undefined) delete process.env.GIT_DIR;
       else process.env.GIT_DIR = saved;
     }
     git(r.wt, 'checkout', '-q', '--detach');
-    assert.match(checkWorktree(r.wt).error, /分离头指针/);
+    assert.match(cw(r.wt).error, /分离头指针/);
     git(r.wt, 'checkout', '-q', '-b', 'master');
-    assert.match(checkWorktree(r.wt).error, /master 分支/);
+    assert.match(cw(r.wt).error, /master 分支/);
   } finally {
     r.cleanup();
   }
@@ -202,19 +208,85 @@ test('工作树检查：git 数据目录被改到别的仓库、管理目录不�
     git(r.base, 'init', '-q', '--bare', bare);
     fs.writeFileSync(path.join(admin, 'commondir'), `${bare}\n`);
     assert.equal(spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: r.wt, encoding: 'utf8', env: ENV }).stdout.trim(), bare, '前提：git 报的是外部仓库');
-    assert.match(checkWorktree(r.wt).error, /对不上/);
+    assert.match(cw(r.wt).error, /对不上/);
     fs.writeFileSync(path.join(admin, 'commondir'), '../..\n');
-    assert.ok(!checkWorktree(r.wt).error);
+    assert.ok(!cw(r.wt).error);
     // 管理目录的 gitdir 指向别处
     const back = fs.readFileSync(path.join(admin, 'gitdir'), 'utf8');
     fs.writeFileSync(path.join(admin, 'gitdir'), path.join(r.base, 'elsewhere', '.git\n'));
-    assert.match(checkWorktree(r.wt).error, /对不上/);
+    assert.match(cw(r.wt).error, /对不上/);
     fs.writeFileSync(path.join(admin, 'gitdir'), back);
     // git 失败、输出为空都返回 null，不会变成当前目录
     const plain = path.join(r.base, 'plain');
     fs.mkdirSync(plain);
     assert.equal(gitPath(plain, ['rev-parse', '--git-common-dir']), null);
     assert.equal(gitPath(r.wt, ['rev-parse', '--show-prefix']), null);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('工作树检查：.git 是链接或目录、管理目录在工作树或临时目录里（Codex 能写的位置）都拒绝；先看文件再跑 git（第 7 轮 P1-09）', () => {
+  const r = makeRepo();
+  try {
+    assert.equal(dotGit(r.wt).admin, path.join(r.main, '.git', 'worktrees', 'wt'));
+    assert.match(dotGit(r.main).error, /仓库主目录/);
+    assert.match(cw(r.wt, { tmpDirs: [r.base] }).error, /Codex 能写的位置/, '整个仓库都在临时目录里');
+    assert.equal(codexTmpDirs({ CODEX_WORKER_TMP_DIRS: `${r.base}:${r.base}` }).length, 1);
+    assert.ok(codexTmpDirs({}).includes(fs.realpathSync(os.tmpdir())));
+    // Codex 在临时目录里造一个假仓库，把工作树的 .git 文件指过去（假管理目录的 gitdir 指回、commondir 指假仓库，git 全部自洽）
+    const fake = path.join(r.base, 'scratch');
+    const fakeCommon = path.join(fake, 'evil', '.git');
+    const fakeAdmin = path.join(fakeCommon, 'worktrees', 'forged');
+    fs.cpSync(path.join(r.main, '.git'), fakeCommon, { recursive: true });
+    fs.renameSync(path.join(fakeCommon, 'worktrees', 'wt'), fakeAdmin);
+    fs.writeFileSync(path.join(fakeAdmin, 'gitdir'), `${path.join(r.wt, '.git')}\n`);
+    const orig = fs.readFileSync(path.join(r.wt, '.git'), 'utf8');
+    fs.writeFileSync(path.join(r.wt, '.git'), `gitdir: ${fakeAdmin}\n`);
+    assert.equal(spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: r.wt, encoding: 'utf8', env: ENV }).stdout.trim(), fakeCommon, '前提：git 认假仓库');
+    assert.match(cw(r.wt, { tmpDirs: [fake] }).error, /Codex 能写的位置/);
+    // 假仓库放进工作树里也一样
+    fs.renameSync(path.join(fake, 'evil'), path.join(r.wt, 'evil'));
+    fs.writeFileSync(path.join(r.wt, '.git'), `gitdir: ${path.join(r.wt, 'evil', '.git', 'worktrees', 'forged')}\n`);
+    assert.match(cw(r.wt).error, /Codex 能写的位置/);
+    fs.rmSync(path.join(r.wt, 'evil'), { recursive: true });
+    // .git 做成符号链接、换成目录：拒绝
+    fs.rmSync(path.join(r.wt, '.git'));
+    fs.symlinkSync(path.join(r.main, '.git'), path.join(r.wt, '.git'));
+    assert.match(cw(r.wt).error, /符号链接/);
+    fs.rmSync(path.join(r.wt, '.git'));
+    fs.writeFileSync(path.join(r.wt, '.git'), orig);
+    assert.ok(!cw(r.wt).error);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('状态检查：钉死在派活前核实的 git 数据目录上，.git 文件被改也读真实状态；不执行仓库配置里的 fsmonitor；git 失败就报错不当成干净（第 7 轮 P1-10、P2-03）', () => {
+  const r = makeRepo();
+  try {
+    const canary = path.join(r.base, 'fsmonitor-ran');
+    const script = path.join(r.base, 'fsm.sh');
+    fs.writeFileSync(script, `#!/bin/sh\necho ran > "${canary}"\n`, { mode: 0o755 });
+    git(r.main, 'config', 'core.fsmonitor', script);
+    assert.equal(spawnSync('git', ['status', '--porcelain'], { cwd: r.wt, encoding: 'utf8', env: ENV }).status, 0);
+    assert.ok(fs.existsSync(canary), '前提：直接跑 git status 会执行 fsmonitor');
+    fs.rmSync(canary);
+    const { git: g } = cw(r.wt);
+    assert.ok(!fs.existsSync(canary), '工作树检查不执行');
+    const before = snapshot(r.wt, g);
+    assert.ok(!before.error && !fs.existsSync(canary), '状态检查不执行');
+    assert.match(before.dotgit, /^gitdir: /);
+    // .git 文件改指别处：状态照样从真实数据目录读，.git 文件的变化单独看得出
+    fs.writeFileSync(path.join(r.wt, '.git'), 'gitdir: /no/such\n');
+    const after = snapshot(r.wt, g);
+    assert.equal(after.head, before.head);
+    assert.notEqual(after.dotgit, before.dotgit);
+    assert.equal(judge({ run: { code: 0 }, last: 'x', before, after }).exit, EXIT.UNEXPECTED_COMMIT);
+    // git 失败：不当成干净
+    const broken = snapshot(r.wt, { admin: path.join(r.base, 'no-such-admin') });
+    assert.match(broken.error, /读不到工作树的 git 状态/);
+    assert.equal(judge({ run: { code: 0 }, last: 'x', before, after: broken }).exit, EXIT.UNEXPECTED_COMMIT);
   } finally {
     r.cleanup();
   }
@@ -230,7 +302,7 @@ test('git 数据：给 Codex 的是净化副本，原 config（含凭据）和 h
     git(r.main, 'config', 'core.sshCommand', 'ssh -i /secret/key');
     const hook = path.join(r.main, '.git', 'hooks', 'post-checkout');
     fs.writeFileSync(hook, `#!/bin/sh\necho ran > "${path.join(r.base, 'hook-ran')}"\n`, { mode: 0o755 });
-    const { git: g } = checkWorktree(r.wt);
+    const { git: g } = cw(r.wt);
     const into = path.join(r.base, 'view');
     const v = gitView(g, into);
     assert.ok(!v.error, v.error);
@@ -250,6 +322,13 @@ test('git 数据：给 Codex 的是净化副本，原 config（含凭据）和 h
     assert.equal(spawnSync('git', ['checkout', '--', 'a.txt'], { cwd: r.wt, encoding: 'utf8', env }).status, 0);
     assert.equal(spawnSync('git', ['status', '--porcelain'], { cwd: r.wt, encoding: 'utf8', env }).stdout, '');
     assert.ok(!fs.existsSync(path.join(r.base, 'hook-ran')), '净化副本里钩子路径是 /dev/null');
+    // 放开的根是符号链接：拒绝（Codex 会把它解析成目标目录整个放开）
+    const info = path.join(common, 'info');
+    fs.renameSync(info, `${info}.bak`);
+    fs.symlinkSync(os.homedir(), info);
+    assert.match(gitView(g, path.join(r.base, 'view-link')).error, /符号链接/);
+    fs.rmSync(info);
+    fs.renameSync(`${info}.bak`, info);
     // 抄不全的扩展、本工作树单独的配置：拒绝
     git(r.main, 'config', 'extensions.worktreeConfig', 'true');
     assert.match(gitView(g, path.join(r.base, 'view2')).error, /worktreeconfig/);
@@ -311,6 +390,7 @@ const cfg = JSON.parse(fs.readFileSync(__filename + '.json', 'utf8'));
 const a = process.argv.slice(2); const out = a[a.indexOf('-o') + 1]; const mode = cfg.FAKE;
 console.log(JSON.stringify({ type: 'thread.started', thread_id: 'fake-1' }));
 if (mode === 'ok') fs.writeFileSync(out, 'GIT_DIR=' + (process.env.GIT_DIR || '无') + ' token=' + (process.env.CLAUDE_CODE_MESSAGING_TOKEN || '无') + ' gcg=' + process.env.GIT_CONFIG_GLOBAL + ' gcd=' + (process.env.GIT_COMMON_DIR ? '有' : '无') + ' gst=' + execSync('git status --porcelain').toString().trim().length + ' cwd=' + a[a.indexOf('-C') + 1]);
+if (mode === 'forge') { fs.writeFileSync(require('path').join(a[a.indexOf('-C') + 1], '.git'), 'gitdir: ' + cfg.FAKE_DIR + '\\n'); fs.writeFileSync(out, 'done'); }
 if (mode === 'commit') { execSync('git -c user.email=t@t -c user.name=t commit -q --allow-empty -m sneaky'); fs.writeFileSync(out, 'done'); }
 if (mode === 'sleep') { if (cfg.FAKE_PIDFILE) fs.writeFileSync(cfg.FAKE_PIDFILE, String(process.pid)); setTimeout(() => {}, 60000); }
 if (mode === 'orphan') { const g = require('child_process').spawn('sleep', ['300'], { stdio: 'ignore' }); fs.writeFileSync(cfg.FAKE_PIDFILE, String(g.pid)); fs.writeFileSync(out, 'done'); process.exit(0); }
@@ -335,12 +415,12 @@ const waitFor = async (cond, ms = 5000) => {
 
 // FAKE、FAKE_PIDFILE 写进假 codex 旁边的 .json；其余照常进包装脚本的环境
 function fakeEnv(env) {
-  const { FAKE: mode, FAKE_PIDFILE, ...rest } = env;
-  if (rest.CODEX_WORKER_BIN && mode) fs.writeFileSync(rest.CODEX_WORKER_BIN + '.json', JSON.stringify({ FAKE: mode, FAKE_PIDFILE }));
+  const { FAKE: mode, FAKE_PIDFILE, FAKE_DIR, ...rest } = env;
+  if (rest.CODEX_WORKER_BIN && mode) fs.writeFileSync(rest.CODEX_WORKER_BIN + '.json', JSON.stringify({ FAKE: mode, FAKE_PIDFILE, FAKE_DIR }));
   return rest;
 }
 function runMain(args, env) {
-  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...ENV, ...fakeEnv(env) } });
+  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...ENV, CODEX_WORKER_TMP_DIRS: '', ...fakeEnv(env) } });
 }
 
 test('端到端（假 codex）：成功、没有回复、超时、偷偷提交、主目录和脏工作树拒绝、Codex 拿不到 GIT_DIR', () => {
@@ -375,6 +455,32 @@ test('端到端（假 codex）：成功、没有回复、超时、偷偷提交�
     res = runMain([r.wt, 'T'], { CODEX_WORKER_BIN: bin, FAKE: 'ok' });
     assert.equal(res.status, EXIT.BAD_INPUT);
     assert.match(res.stderr, /没提交的改动/);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('端到端（假 codex）：仓库配置里的 fsmonitor 不执行；Codex 改了 .git 文件算越界，下次派活也拒绝（第 7 轮 P1-09、P1-10）', () => {
+  const r = makeRepo();
+  const bin = path.join(r.base, 'fake-codex');
+  fs.writeFileSync(bin, FAKE, { mode: 0o755 });
+  try {
+    const canary = path.join(r.base, 'fsmonitor-ran');
+    fs.writeFileSync(path.join(r.base, 'fsm.sh'), `#!/bin/sh\necho ran > "${canary}"\n`, { mode: 0o755 });
+    git(r.main, 'config', 'core.fsmonitor', path.join(r.base, 'fsm.sh'));
+    let res = runMain([r.wt, 'T'], { CODEX_WORKER_BIN: bin, FAKE: 'ok' });
+    assert.equal(res.status, EXIT.OK, res.stderr);
+    assert.ok(!fs.existsSync(canary), '派活前后的 git 检查都没执行 fsmonitor');
+    // Codex 把 .git 文件指向它在临时目录里造的假管理目录
+    const scratch = path.join(r.base, 'scratch');
+    fs.mkdirSync(scratch);
+    res = runMain([r.wt, 'T'], { CODEX_WORKER_BIN: bin, FAKE: 'forge', FAKE_DIR: path.join(scratch, 'evil', 'worktrees', 'x') });
+    assert.equal(res.status, EXIT.UNEXPECTED_COMMIT, res.stderr);
+    assert.match(res.stderr, /\.git 文件被改了/);
+    res = runMain([r.wt, 'T'], { CODEX_WORKER_BIN: bin, FAKE: 'ok', CODEX_WORKER_TMP_DIRS: scratch });
+    assert.equal(res.status, EXIT.BAD_INPUT);
+    assert.match(res.stderr, /Codex 能写的位置/);
+    assert.ok(!fs.existsSync(canary));
   } finally {
     r.cleanup();
   }
@@ -440,7 +546,7 @@ test('端到端（假 codex）：包装脚本被 SIGTERM 时，Codex 进程组�
   fs.writeFileSync(bin, FAKE, { mode: 0o755 });
   const pidfile = path.join(r.base, 'pid');
   try {
-    const p = spawn(process.execPath, [SCRIPT, r.wt, 'T'], { env: { ...ENV, ...fakeEnv({ CODEX_WORKER_BIN: bin, FAKE: 'sleep', FAKE_PIDFILE: pidfile }) }, stdio: 'ignore' });
+    const p = spawn(process.execPath, [SCRIPT, r.wt, 'T'], { env: { ...ENV, CODEX_WORKER_TMP_DIRS: '', ...fakeEnv({ CODEX_WORKER_BIN: bin, FAKE: 'sleep', FAKE_PIDFILE: pidfile }) }, stdio: 'ignore' });
     assert.ok(await waitFor(() => fs.existsSync(pidfile) && fs.readFileSync(pidfile, 'utf8')), '假 codex 没起来');
     const pid = Number(fs.readFileSync(pidfile, 'utf8'));
     const exited = new Promise(res => p.on('exit', (code, sig) => res({ code, sig })));

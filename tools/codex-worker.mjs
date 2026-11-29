@@ -4,7 +4,7 @@
 //   node tools/codex-worker.mjs --resume <会话ID> <工作树> "追加"  接着上一次的会话（必须是同一个工作树）
 //   选项：--out <文件> 最后一条回复另存一份；--timeout <分钟> 超时，默认 60
 // 任务也可以从标准输入读：任务参数写 - 。放后台跑；交回后由派活的一方读 diff、自己跑测试。
-// 退出码：0 成功；1 Codex 非零退出；2 参数或工作树不合格；3 启动失败；4 超时；5 被信号终止；6 没有最后回复；7 工作树 HEAD 或分支被改了。
+// 退出码：0 成功；1 Codex 非零退出；2 参数或工作树不合格；3 启动失败；4 超时；5 被信号终止；6 没有最后回复；7 工作树 HEAD、分支或 .git 文件被改了，或派活后读不到它的 git 状态。
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -45,7 +45,8 @@ export function readRoots(execPath = process.execPath, { prefixes = [path.dirnam
   // opt/<包>/bin 这类路径能解析；沙箱按链接解析后的真实路径判权限，opt/<包>/etc 照样读不到（2026-11-28 实测）。
   const cellar = p => listDir(path.join(p, 'Cellar')).flatMap(pkg => listDir(path.join(p, 'Cellar', pkg)).flatMap(ver => PROGRAM_DIRS.map(d => path.join(p, 'Cellar', pkg, ver, d))));
   const candidates = [...prefixes.flatMap(p => [...PROGRAM_DIRS.map(d => path.join(p, d)), path.join(p, 'opt'), ...cellar(p)]), ...extra];
-  return [...new Set(candidates)].filter(p => fs.existsSync(p));
+  // 符号链接一律不放：Codex 建读取权限时会把根路径解析成链接目标、递归放开（bin → ~/.ssh 就等于放开 ~/.ssh）
+  return [...new Set(candidates)].filter(p => fs.existsSync(p) && !isLink(p));
 }
 export function profileToml(roots) {
   const fsRules = [['":root"', '"deny"'], ['":minimal"', '"read"'], ...roots.map(r => [JSON.stringify(r), '"read"'])].map(([k, v]) => `${k}=${v}`).join(', ');
@@ -166,8 +167,10 @@ const ENV_KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|LANG|LC_(?:ALL|CTYPE|COL
 // extra：脚本自己定的变量（GIT_COMMON_DIR 指向净化过的 git 数据副本），不受白名单限制
 export const codexEnv = (env = process.env, extra = {}) => ({ ...Object.fromEntries(Object.entries(env).filter(([k]) => ENV_KEEP.test(k))), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...extra });
 
-const gitIn = (dir, args) => {
-  const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: cleanEnv() });
+// 脚本自己在宿主机上跑的 git（不在沙箱里）：命令行关掉 fsmonitor 和钩子，仓库配置里写了外部命令也不执行。
+// env：派活前后的状态检查用它钉死 GIT_DIR，不再经工作树里的 .git 文件找数据目录（Codex 能改那个文件）。
+const gitIn = (dir, args, env = {}) => {
+  const r = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, encoding: 'utf8', env: { ...cleanEnv(), ...env } });
   return { ok: r.status === 0, out: (r.stdout || '').trim() };
 };
 
@@ -197,25 +200,67 @@ const readText = f => {
   }
 };
 
+// Codex 能写的位置：工作树本身，加 :workspace 带的临时目录（$TMPDIR、/tmp）。git 数据目录落在这些地方，就可能是 Codex
+// 在上一次派活里伪造的（它能改工作树里的 .git 文件、在临时目录里造一个假仓库），不能当作可信来源。
+// 测试用：CODEX_WORKER_TMP_DIRS（冒号分隔）换掉这份清单，测试仓库都建在临时目录里（和 CODEX_WORKER_BIN 一样只给测试用）
+export const codexTmpDirs = (env = process.env) => (env.CODEX_WORKER_TMP_DIRS !== undefined ? env.CODEX_WORKER_TMP_DIRS.split(':').filter(Boolean) : [os.tmpdir(), '/tmp', '/var/tmp']).map(real).filter((d, i, a) => a.indexOf(d) === i);
+const inside = (p, dir) => p === dir || p.startsWith(dir + path.sep);
+const isFile = f => {
+  try {
+    return fs.lstatSync(f).isFile();
+  } catch {
+    return false;
+  }
+};
+
+// 不跑 git、只看文件：从 dir 往上找 .git。独立工作树的 .git 是普通文件，内容「gitdir: <管理目录>」；
+// 是目录就是仓库主目录；是符号链接直接拒绝
+export function dotGit(dir) {
+  for (let d = real(dir); ; d = path.dirname(d)) {
+    const f = path.join(d, '.git');
+    let st = null;
+    try {
+      st = fs.lstatSync(f);
+    } catch {}
+    if (st) {
+      if (st.isSymbolicLink()) return { error: `${f} 是符号链接，拒绝派活` };
+      if (st.isDirectory()) return { error: '这是仓库主目录，不是独立工作树：先 git worktree add 一个再派活' };
+      const text = readText(f);
+      const m = /^gitdir: (.+)$/.exec(text || '');
+      if (!st.isFile() || !m) return { error: `${f} 不是独立工作树的 .git 文件，拒绝派活` };
+      return { root: d, text, admin: real(path.resolve(d, m[1])) };
+    }
+    if (path.dirname(d) === d) return { error: `不是 git 工作树：${dir}` };
+  }
+}
+
 // 必须是独立工作树（不是仓库主目录）、在独立分支上；子目录规范化到工作树根。
-// 还要核实 git 数据目录确实属于这个工作树：git 报的路径来自 .git 文件和 commondir 文件，后者能被改成指向别的仓库，
+// 先不跑 git、只看文件：.git 是普通文件，它指的管理目录不在 Codex 能写的位置（可信锚点：沙箱的写边界，Codex 造不出
+// 这之外的假仓库；能在这之外造的只有宿主机上的本机用户进程，不在防护范围）。通过了才跑 git，再核实 git 数据目录确实属于这个工作树：git 报的路径来自 .git 文件和 commondir 文件，后者能被改成指向别的仓库，
 // 而这些路径要放进 Codex 的可读范围，所以不信 git 一面之词，交叉核对：
 // 本工作树的管理目录（--git-dir）必须是 <主仓库数据目录>/worktrees/<名字>，它的 gitdir 文件必须指回本工作树的 .git，
 // 主仓库数据目录（--git-common-dir）必须是列表第一项（主工作树）的 .git（裸仓库就是它自己），本工作树也必须在列表里。
-export function checkWorktree(dir) {
+export function checkWorktree(dir, { tmpDirs = codexTmpDirs() } = {}) {
+  const dg = dotGit(dir);
+  if (dg.error) return dg;
+  const writable = [dg.root, ...tmpDirs].find(w => inside(dg.admin, w));
+  if (writable) return { error: `git 管理目录 ${dg.admin} 在 Codex 能写的位置（${writable}）里，可能是伪造的，拒绝派活` };
   if (gitIn(dir, ['rev-parse', '--is-inside-work-tree']).out !== 'true') return { error: `不是 git 工作树：${dir}` };
   const root = gitPath(dir, ['rev-parse', '--show-toplevel']);
   if (!root) return { error: `读不到工作树根目录：${dir}` };
+  if (root !== dg.root) return { error: `git 认的工作树根 ${root} 和 .git 文件所在的 ${dg.root} 不同，拒绝派活` };
   const branch = gitIn(root, ['branch', '--show-current']).out;
   if (!branch) return { error: '工作树处于分离头指针状态，先切到一个独立分支' };
   if (PROTECTED.has(branch)) return { error: `工作树在 ${branch} 分支上，拒绝派活：先开独立分支的工作树` };
-  const listed = [...gitIn(root, ['worktree', 'list', '--porcelain']).out.matchAll(/^worktree (.+)$/gm)].map(m => real(m[1]));
+  const list = gitIn(root, ['worktree', 'list', '--porcelain']);
+  const listed = list.ok ? [...list.out.matchAll(/^worktree (.+)$/gm)].map(m => real(m[1])) : [];
   if (!listed.length) return { error: '读不到 git worktree 列表' };
   if (listed[0] === root) return { error: '这是仓库主目录，不是独立工作树：先 git worktree add 一个再派活' };
   const common = gitPath(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const admin = gitPath(root, ['rev-parse', '--path-format=absolute', '--git-dir']);
   const bad = why => ({ error: `这个工作树的 git 数据目录对不上（${why}），可能被改过，拒绝派活` });
   if (!common || !admin) return bad('git 没给出数据目录');
+  if (admin !== dg.admin) return bad(`git 认的管理目录 ${admin} 和 .git 文件写的 ${dg.admin} 不同`);
   if (!listed.includes(root)) return bad('工作树不在 git worktree 列表里');
   if (common !== path.join(listed[0], '.git') && common !== listed[0]) return bad(`数据目录 ${common} 不是主工作树 ${listed[0]} 的`);
   if (path.dirname(admin) !== path.join(common, 'worktrees')) return bad(`管理目录 ${admin} 不在 ${common}/worktrees 下`);
@@ -230,6 +275,7 @@ export function checkWorktree(dir) {
 // - 仓库配置换成一份净化副本：只抄格式相关的几个键，钩子路径指向 /dev/null、关 fsmonitor，用 GIT_COMMON_DIR 指过去，
 //   副本里的对象库、引用是指向原处的链接（沙箱按链接解析后的真实路径判权限，原 config、hooks 照样读不到）。
 // 带别的 extensions（如 worktreeConfig、partialClone）或本工作树有 config.worktree 的，抄不全就拒绝，不猜。
+// 放开的每一项都不能是符号链接：Codex 建读取权限时会把根路径解析成链接目标、递归放开（objects → .git 就等于放开整个 .git）。
 const GIT_SHARED = ['HEAD', 'objects', 'refs', 'packed-refs', 'info', 'shallow', 'reftable'];
 const GIT_CORE_KEYS = ['repositoryformatversion', 'filemode', 'ignorecase', 'precomposeunicode', 'symlinks', 'logallrefupdates'];
 const GIT_EXT_KEYS = ['objectformat', 'refstorage'];
@@ -249,18 +295,24 @@ export function gitView({ common, admin }, into) {
   if (ext.length) lines.push('[extensions]', ...ext.map(([k, v]) => `\t${k} = ${v}`));
   fs.mkdirSync(into, { recursive: true });
   fs.writeFileSync(path.join(into, 'config'), `${lines.join('\n')}\n`);
-  const shared = GIT_SHARED.map(x => path.join(common, x)).filter(p => fs.existsSync(p));
+  const shared = GIT_SHARED.map(x => path.join(common, x)).filter(p => fs.existsSync(p) || isLink(p));
+  const linked = [...shared, admin].filter(isLink);
+  if (linked.length) return { error: `git 数据里有符号链接（${linked.join('、')}），放开它等于放开链接指向的整个目录，拒绝派活` };
   for (const p of shared) fs.symlinkSync(p, path.join(into, path.basename(p)));
   return { roots: [...shared, admin, into], env: { GIT_COMMON_DIR: into } };
 }
 
-export function snapshot(root) {
-  return {
-    head: gitIn(root, ['rev-parse', 'HEAD']).out,
-    branch: gitIn(root, ['branch', '--show-current']).out,
-    status: gitIn(root, ['status', '--porcelain']).out,
-    reflog: gitIn(root, ['reflog', 'show', '--format=%H', 'HEAD']).out.split('\n').filter(Boolean).length,
-  };
+// 派活前后的状态。git 数据目录钉死成派活前核实过的那个（GIT_DIR、GIT_WORK_TREE），不经工作树里的 .git 文件：
+// Codex 能改那个文件、把它指向自己造的假仓库，假仓库配置里的命令会在宿主机上被执行。.git 文件本身单独比对。
+// 任何一条 git 命令失败都返回 error，不把空输出当成「没有改动」。
+export function snapshot(root, { admin }) {
+  const env = { GIT_DIR: admin, GIT_WORK_TREE: root };
+  const run = args => gitIn(root, args, env);
+  const r = { head: run(['rev-parse', 'HEAD']), branch: run(['branch', '--show-current']), status: run(['status', '--porcelain']), reflog: run(['reflog', 'show', '--format=%H', 'HEAD']) };
+  const failed = Object.keys(r).filter(k => !r[k].ok);
+  const dotgit = isFile(path.join(root, '.git')) ? readText(path.join(root, '.git')) : '（不是普通文件）';
+  if (failed.length) return { error: `读不到工作树的 git 状态（${failed.join('、')} 失败）`, dotgit };
+  return { head: r.head.out, branch: r.branch.out, status: r.status.out, reflog: r.reflog.out.split('\n').filter(Boolean).length, dotgit };
 }
 
 // 续接前核对：会话记录在 $CODEX_HOME/sessions（没设就是 ~/.codex/sessions）/年/月/日/rollout-*-<ID>.jsonl，
@@ -364,6 +416,8 @@ export function judge({ run, last, before, after }) {
   if (run.startError) return { exit: EXIT.START_FAILED, label: 'START_FAILED', detail: `codex 启动失败：${run.startError.code || ''} ${run.startError.message}`.trim() };
   if (run.timedOut) return { exit: EXIT.TIMEOUT, label: 'TIMEOUT', detail: '超时，已终止 Codex 进程组' };
   if (run.signal) return { exit: EXIT.SIGNALED, label: 'SIGNALED', detail: `Codex 被信号 ${run.signal} 终止` };
+  if (after?.error) return { exit: EXIT.UNEXPECTED_COMMIT, label: 'UNEXPECTED_COMMIT', detail: `派活后${after.error}，工作树的 git 数据可能被动过` };
+  if (before && after && before.dotgit !== after.dotgit) return { exit: EXIT.UNEXPECTED_COMMIT, label: 'UNEXPECTED_COMMIT', detail: `工作树的 .git 文件被改了：${before.dotgit} → ${after.dotgit}` };
   if (before && after && (before.head !== after.head || before.branch !== after.branch || before.reflog !== after.reflog))
     return { exit: EXIT.UNEXPECTED_COMMIT, label: 'UNEXPECTED_COMMIT', detail: `工作树的提交、分支或 HEAD 记录被改了：${before.branch}@${before.head.slice(0, 7)}（reflog ${before.reflog}）→ ${after.branch}@${after.head.slice(0, 7)}（reflog ${after.reflog}）` };
   if (run.code !== 0) return { exit: EXIT.CODEX_FAILED, label: 'CODEX_FAILED', detail: `Codex 退出码 ${run.code}\n${errorLines(`${run.stderr || ''}\n${run.stdout || ''}`)}` };
@@ -396,7 +450,11 @@ async function main(argv) {
     console.error(`这些系统级或项目级 Codex 配置会叠加到派出去的 Codex 上，可能放开权限或加载 MCP 服务，拒绝派活（移走或删掉后再派）：\n${foreign.join('\n')}`);
     return EXIT.BAD_INPUT;
   }
-  const before = snapshot(wt.root);
+  const before = snapshot(wt.root, wt.git);
+  if (before.error) {
+    console.error(before.error);
+    return EXIT.BAD_INPUT;
+  }
   if (opts.resume) {
     const prev = sessionCwd(opts.resume);
     if (!prev) {
@@ -422,7 +480,7 @@ async function main(argv) {
     }
     const run = await runCodex(buildArgs({ task, resume: opts.resume, lastFile, dir: wt.root, gitRoots: view.roots }), { cwd: wt.root, timeoutMs: opts.timeoutMin * 60000, env: view.env });
     const last = fs.existsSync(lastFile) ? fs.readFileSync(lastFile, 'utf8').trim() : '';
-    const after = snapshot(wt.root);
+    const after = snapshot(wt.root, wt.git);
     const verdict = judge({ run, last, before, after });
     if (opts.out && last) {
       fs.mkdirSync(path.dirname(path.resolve(opts.out)), { recursive: true });
@@ -432,7 +490,7 @@ async function main(argv) {
     console.log(last || '（Codex 没有留下最后一条回复）');
     console.error(`\n〔Codex ${MODEL} ${EFFORT}｜会话 ${id ?? '未知'}｜${verdict.label}〕`);
     console.error(`派活前：${before.branch}@${before.head.slice(0, 7)}${before.status ? `，已有改动：\n${before.status}` : '，干净'}`);
-    console.error(`派活后：${after.branch}@${after.head.slice(0, 7)}，工作树改动：\n${after.status || '（无）'}`);
+    console.error(after.error ? `派活后：${after.error}` : `派活后：${after.branch}@${after.head.slice(0, 7)}，工作树改动：\n${after.status || '（无）'}`);
     if (verdict.detail) console.error(verdict.detail);
     return verdict.exit;
   } finally {
