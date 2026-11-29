@@ -13,7 +13,7 @@
 //   --allow-any-branch                                 允许不在 main 上装（只给测试和有意为之时用）
 // 共用部分（瘦身 H 节）：两份都有的规则只写一份，放 global/shared/<名字>.md，按 Claude 那份的说法写（「我」指常浩）。
 //   仓库版里写占位 <!-- shared:名字 -->，拼装时换成正文；拼 Codex 那份时按 global/shared/replace.json 的顺序替换
-//   （先换 Claude 专有的节号和说法，最后「我」→「常浩」）。占位找不到文件就报错，不装半截。
+//   （keep 里的片段不换；先换 Claude 专有的节号和说法，最后「我」→「常浩」）。占位找不到文件、替换表缺或不合法，都报错，不装半截。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -54,10 +54,34 @@ export function compose(base, personalText) {
   return { text, missing: [...new Set(missing)] };
 }
 
-// 共用部分展开；返回 { text, missing[] }，missing 非空时 text 不可用
+// 读 Codex 的替换表。缺文件、不是合法 JSON、codex 表为空、有不合法的项，都返回 error，拼装不能用（不静默降级）
+export function loadReplace(dir = SHARED_DIR) {
+  const file = path.join(dir, 'replace.json');
+  const text = readText(file);
+  if (text === null) return { error: `${file} 不存在` };
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (err) {
+    return { error: `${file} 不是合法 JSON：${err.message}` };
+  }
+  const isText = v => typeof v === 'string' && v.length > 0;
+  if (!Array.isArray(data?.codex) || !data.codex.length) return { error: `${file} 缺 codex 替换表，或替换表是空的` };
+  const bad = data.codex.findIndex(p => !Array.isArray(p) || p.length !== 2 || !isText(p[0]) || typeof p[1] !== 'string');
+  if (bad >= 0) return { error: `${file} 的 codex 第 ${bad + 1} 项不合法：要写成 ["原文", "替换成"]，原文不能为空` };
+  const keep = data.keep ?? [];
+  if (!Array.isArray(keep) || !keep.every(isText)) return { error: `${file} 的 keep 要是非空字符串的列表` };
+  return { pairs: data.codex, keep };
+}
+
+// 共用部分展开；返回 { text, missing[], error }，missing 非空或有 error 时 text 不可用
 export function expandShared(base, tool, dir = SHARED_DIR) {
-  const pairs = tool === 'codex' ? JSON.parse(readText(path.join(dir, 'replace.json')) || '{}').codex || [] : [];
   const missing = [];
+  let rules = { pairs: [], keep: [] };
+  if (tool === 'codex' && base.includes('<!-- shared:')) {
+    rules = loadReplace(dir);
+    if (rules.error) return { text: base, missing, error: rules.error };
+  }
   const text = base.replace(SHARED, (all, name) => {
     let body = readText(path.join(dir, `${name}.md`));
     if (body === null) {
@@ -65,10 +89,13 @@ export function expandShared(base, tool, dir = SHARED_DIR) {
       return all;
     }
     body = body.replace(/\n+$/, '');
-    for (const [from, to] of pairs) body = body.split(from).join(to);
+    // keep 里的片段先换成占位，替换完再换回来：这些片段里的「我」是 AI 自己
+    rules.keep.forEach((k, i) => { body = body.split(k).join(`\u0000${i}\u0000`); });
+    for (const [from, to] of rules.pairs) body = body.split(from).join(to);
+    rules.keep.forEach((k, i) => { body = body.split(`\u0000${i}\u0000`).join(k); });
     return body;
   });
-  return { text, missing: [...new Set(missing)] };
+  return { text, missing: [...new Set(missing)], error: null };
 }
 
 // 第一处不同的行，给预览和体检用
@@ -90,13 +117,14 @@ const readText = file => {
 };
 
 // 每一边的状态：{ tool, dest, status: same|changed|missing-personal|no-base, composed, diff, missing }
-export function inspect({ home = os.homedir(), env = process.env, dir = stateDir(env, process.platform, home), only = null } = {}) {
+export function inspect({ home = os.homedir(), env = process.env, dir = stateDir(env, process.platform, home), only = null, sharedDir = SHARED_DIR } = {}) {
   return Object.entries(targets(home, env))
     .filter(([tool]) => !only || only === tool)
     .map(([tool, t]) => {
       const base = readText(t.base);
       if (base === null) return { tool, dest: t.dest, status: 'no-base' };
-      const shared = expandShared(base, tool);
+      const shared = expandShared(base, tool, sharedDir);
+      if (shared.error) return { tool, dest: t.dest, status: 'bad-shared', error: shared.error };
       if (shared.missing.length) return { tool, dest: t.dest, status: 'missing-shared', missing: shared.missing };
       const { text, missing } = compose(shared.text, readText(path.join(dir, 'personal', t.personal)));
       if (missing.length) return { tool, dest: t.dest, status: 'missing-personal', missing, personal: path.join(dir, 'personal', t.personal) };
@@ -108,7 +136,7 @@ export function inspect({ home = os.homedir(), env = process.env, dir = stateDir
 
 const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
 
-export function main(argv = process.argv.slice(2), home = os.homedir(), env = process.env) {
+export function main(argv = process.argv.slice(2), home = os.homedir(), env = process.env, sharedDir = SHARED_DIR) {
   const apply = argv.includes('--apply');
   const onlyIdx = argv.indexOf('--only');
   const only = onlyIdx >= 0 ? argv[onlyIdx + 1] : null;
@@ -122,12 +150,15 @@ export function main(argv = process.argv.slice(2), home = os.homedir(), env = pr
     }
     out.push(`⚠ 不在可安装的状态：${why}（预览照常显示，--apply 会被拒绝）`);
   }
-  const rows = inspect({ home, env, dir, only });
+  const rows = inspect({ home, env, dir, only, sharedDir });
   let bad = false;
   const writes = [];
   for (const r of rows) {
     if (r.status === 'no-base') {
       out.push(`✗ ${r.tool}：仓库里没有仓库版文件`);
+      bad = true;
+    } else if (r.status === 'bad-shared') {
+      out.push(`✗ ${r.tool}：共用部分的替换表有问题：${r.error}`);
       bad = true;
     } else if (r.status === 'missing-shared') {
       out.push(`✗ ${r.tool}：共用部分缺 ${r.missing.join('、')}（应在 ${SHARED_DIR}）`);

@@ -55,6 +55,24 @@ class ContextHandoff(unittest.TestCase):
         self.write(assistant(720_000))
         self.assertIn("已越过 70% 交接线", self.run_hook(hook_event_name="PostToolUse")["additionalContext"])
 
+    def test_format_file_missing_points_to_source(self):
+        # 运行目录里的交接卡格式缺了（#181 审查 P2-04）：照样提醒，并指出去哪读格式；同一阈值仍只提醒一次
+        import shutil
+        alone = self.tmp / "alone"
+        alone.mkdir()
+        shutil.copy(SCRIPT, alone / "context_handoff.py")
+        self.write(assistant(520_000))
+        ev = {"session_id": "s-2", "hook_event_name": "UserPromptSubmit", "transcript_path": str(self.transcript)}
+        run = lambda: subprocess.run([sys.executable, "-B", str(alone / "context_handoff.py"), "--config", str(EXAMPLE),
+                                      "--state-dir", str(self.state)], input=json.dumps(ev), capture_output=True, text=True, timeout=10)
+        res = run()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        text = json.loads(res.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("约 52%", text)
+        self.assertIn("没读到交接卡格式文件", text)
+        self.assertIn("agent-kit hooks/context-handoff/交接卡格式.md", text)
+        self.assertEqual(run().stdout.strip(), "")
+
     def test_skips_sidechain_and_zero_usage(self):
         self.write(assistant(900_000, sidechain=True), assistant(0))
         self.assertIsNone(self.run_hook())

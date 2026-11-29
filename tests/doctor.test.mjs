@@ -88,6 +88,16 @@ test('已装的副本落后于仓库：提示重装', () => {
   assert.ok(r.detail[0].includes('LESSONS.md'));
 });
 
+test('钩子读的 .md（交接卡格式）在运行目录里缺了或过期：也提示重装（#181 审查 P2-04）', () => {
+  const home = fakeHome();
+  const dir = stateOf(home);
+  const fmt = path.join(dir, 'runtime', 'hooks', 'context-handoff', '交接卡格式.md');
+  fs.rmSync(fmt);
+  const r = byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), '已装的 hook 与仓库一致');
+  assert.equal(r.status, 'warn');
+  assert.ok(r.detail[0].includes('交接卡格式.md'));
+});
+
 test('命令行跑一次：存报告，第一行开始时间，最后一行 exit N', () => {
   const home = fakeHome();
   const dir = stateOf(home);
