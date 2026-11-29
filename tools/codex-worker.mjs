@@ -2,7 +2,7 @@
 // 把接口已经定死的独立模块派给本机 Codex 写。只在给定的独立工作树里改文件，不提交、不推送、不联网。
 //   node tools/codex-worker.mjs <工作树> "任务"                    新开一次（工作树要干净）
 //   node tools/codex-worker.mjs --resume <会话ID> <工作树> "追加"  接着上一次的会话（必须是同一个工作树）
-//   选项：--out <文件> 最后一条回复另存一份；--timeout <分钟> 超时，默认 60
+//   选项：--out <文件> 最后一条回复另存一份（不能放在工作树或临时目录里）；--timeout <分钟> 超时，默认 60
 // 任务也可以从标准输入读：任务参数写 - 。放后台跑；交回后由派活的一方读 diff、自己跑测试。
 // 退出码：0 成功；1 Codex 非零退出；2 参数或工作树不合格；3 启动失败；4 超时；5 被信号终止；6 没有最后回复；7 工作树 HEAD、分支或 .git 文件被改了，或派活后读不到它的 git 状态。
 import { spawn, spawnSync } from 'node:child_process';
@@ -17,8 +17,8 @@ export const EFFORT = 'high';
 export const DEFAULT_TIMEOUT_MIN = 60;
 export const EXIT = { OK: 0, CODEX_FAILED: 1, BAD_INPUT: 2, START_FAILED: 3, TIMEOUT: 4, SIGNALED: 5, OUTPUT_MISSING: 6, UNEXPECTED_COMMIT: 7 };
 const PROTECTED = new Set(['main', 'master']);
-// 测试用：换成假的 codex 可执行文件，验证超时、无回复等分支
-const CODEX_BIN = process.env.CODEX_WORKER_BIN || 'codex';
+// 测试用：换成假的 codex 可执行文件，验证超时、无回复等分支（同样要过 resolveBin 的位置检查）
+const CODEX_NAME = process.env.CODEX_WORKER_BIN || 'codex';
 
 // 权限用 Codex 的权限档案（default_permissions + [permissions.codex-worker]），不用旧的 sandbox_mode（两者不能混用）：
 // - 不读用户 config.toml（那里默认 danger-full-access，还挂着 7 个 MCP 服务、插件和钩子）；关掉 apps 连接器（含 GitHub 评论等
@@ -170,7 +170,8 @@ export const codexEnv = (env = process.env, extra = {}) => ({ ...Object.fromEntr
 // 脚本自己在宿主机上跑的 git（不在沙箱里）：命令行关掉 fsmonitor 和钩子，仓库配置里写了外部命令也不执行。
 // env：派活前后的状态检查用它钉死 GIT_DIR，不再经工作树里的 .git 文件找数据目录（Codex 能改那个文件）。
 const gitIn = (dir, args, env = {}) => {
-  const r = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, encoding: 'utf8', env: { ...cleanEnv(), ...env } });
+  if (!GIT_BIN) return { ok: false, out: '' };
+  const r = spawnSync(GIT_BIN, ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, encoding: 'utf8', env: { ...cleanEnv(), ...env } });
   return { ok: r.status === 0, out: (r.stdout || '').trim() };
 };
 
@@ -202,8 +203,8 @@ const readText = f => {
 
 // Codex 能写的位置：工作树本身，加 :workspace 带的临时目录（$TMPDIR、/tmp）。git 数据目录落在这些地方，就可能是 Codex
 // 在上一次派活里伪造的（它能改工作树里的 .git 文件、在临时目录里造一个假仓库），不能当作可信来源。
-// 测试用：CODEX_WORKER_TMP_DIRS（冒号分隔）换掉这份清单，测试仓库都建在临时目录里（和 CODEX_WORKER_BIN 一样只给测试用）
-export const codexTmpDirs = (env = process.env) => (env.CODEX_WORKER_TMP_DIRS !== undefined ? env.CODEX_WORKER_TMP_DIRS.split(':').filter(Boolean) : [os.tmpdir(), '/tmp', '/var/tmp']).map(real).filter((d, i, a) => a.indexOf(d) === i);
+// 清单固定，不留环境变量开关（关掉这条检查就等于放过临时目录里的假仓库）；单元测试经 checkWorktree 的参数换
+export const codexTmpDirs = () => [os.tmpdir(), '/tmp', '/var/tmp'].map(real).filter((d, i, a) => a.indexOf(d) === i);
 const inside = (p, dir) => p === dir || p.startsWith(dir + path.sep);
 const isFile = f => {
   try {
@@ -212,6 +213,30 @@ const isFile = f => {
     return false;
   }
 };
+
+// 宿主机上要执行的程序（git、codex）：不交给 spawn 按 PATH 找，自己找出绝对路径并核实不在 Codex 能写的位置。
+// PATH 里要是有 .、工作树或临时目录，Codex 留下的同名脚本会在沙箱外以本机用户权限执行。相对路径的 PATH 项跳过；
+// 找到的第一个落在 Codex 能写的位置就拒绝（不往后挑，免得换成意料之外的另一个）。
+export function resolveBin(name, { pathEnv = process.env.PATH || '', writable = codexTmpDirs() } = {}) {
+  const candidates = path.isAbsolute(name) ? [name] : name.includes('/') ? [] : pathEnv.split(':').filter(d => path.isAbsolute(d)).map(d => path.join(d, name));
+  for (const c of candidates) {
+    let st;
+    try {
+      st = fs.statSync(c);
+      fs.accessSync(c, fs.constants.X_OK);
+    } catch {
+      continue;
+    }
+    if (!st.isFile()) continue;
+    const at = real(c);
+    const w = writable.find(d => inside(at, d) || inside(c, d));
+    if (w) return { error: `要执行的 ${name} 在 Codex 能写的位置（${c} → ${at}，在 ${w} 里），拒绝派活` };
+    return { bin: at };
+  }
+  return { error: `找不到可执行的 ${name}（PATH 里只认绝对路径）`, missing: true };
+}
+// 模块加载时先排除临时目录；派活时再按工作树补查一次（见 main）
+let GIT_BIN = resolveBin('git').bin || null;
 
 // 不跑 git、只看文件：从 dir 往上找 .git。独立工作树的 .git 是普通文件，内容「gitdir: <管理目录>」；
 // 是目录就是仓库主目录；是符号链接直接拒绝
@@ -243,6 +268,10 @@ export function dotGit(dir) {
 export function checkWorktree(dir, { tmpDirs = codexTmpDirs() } = {}) {
   const dg = dotGit(dir);
   if (dg.error) return dg;
+  // git 在任何 git 命令之前核实：不能在工作树或临时目录里（PATH 含 . 或工作树时会找到 Codex 留下的 git）
+  if (!GIT_BIN) return { error: '找不到可信的 git（PATH 里第一个 git 在临时目录里，或者没装）' };
+  const gw = [dg.root, ...tmpDirs].find(w => inside(GIT_BIN, w));
+  if (gw) return { error: `要执行的 git（${GIT_BIN}）在 Codex 能写的位置（${gw}）里，拒绝派活` };
   const writable = [dg.root, ...tmpDirs].find(w => inside(dg.admin, w));
   if (writable) return { error: `git 管理目录 ${dg.admin} 在 Codex 能写的位置（${writable}）里，可能是伪造的，拒绝派活` };
   if (gitIn(dir, ['rev-parse', '--is-inside-work-tree']).out !== 'true') return { error: `不是 git 工作树：${dir}` };
@@ -364,11 +393,11 @@ export function errorLines(text) {
 
 // 跑 Codex：单独进程组。超时先 SIGTERM 整组、10 秒后 SIGKILL；Codex 退出后再 SIGKILL 整组一次，清掉关了输出还在跑的孙进程；
 // 包装脚本自己收到 SIGINT/SIGTERM 时也先清掉整组再退出
-export function runCodex(args, { cwd, timeoutMs, env = {} }) {
+export function runCodex(args, { cwd, timeoutMs, env = {}, bin }) {
   return new Promise(resolve => {
     let child;
     try {
-      child = spawn(CODEX_BIN, args, { cwd, env: codexEnv(process.env, env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      child = spawn(bin, args, { cwd, env: codexEnv(process.env, env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     } catch (error) {
       resolve({ startError: error, stdout: '', stderr: '' });
       return;
@@ -409,6 +438,20 @@ export function runCodex(args, { cwd, timeoutMs, env = {} }) {
     child.on('error', error => finish({ startError: error, stdout, stderr }));
     child.on('close', (code, signal) => finish({ code, signal, timedOut, stdout, stderr }));
   });
+}
+
+// 读脚本自己目录里的文件：只认普通文件、只有一个硬链接，不跟随链接（O_NOFOLLOW），不是就当没有
+export function readOwnFile(f) {
+  let fd;
+  try {
+    fd = fs.openSync(f, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    const st = fs.fstatSync(fd);
+    return st.isFile() && st.nlink === 1 ? fs.readFileSync(fd, 'utf8').trim() : '';
+  } catch {
+    return '';
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
 }
 
 // 结果判定：纯函数，方便测试
@@ -469,8 +512,38 @@ async function main(argv) {
     console.error(`工作树有没提交的改动，新开派活要干净的工作树（续接可以不干净）：\n${before.status}`);
     return EXIT.BAD_INPUT;
   }
+  // Codex 能写的位置：工作树、临时目录。宿主机在派活后要读写的东西（回复文件、净化过的 git 副本、--out）都不能放在这里，
+  // 否则 Codex 能把它们换成符号链接，让宿主机读出或覆盖工作树外的文件（Codex 0.166 自己写 -o 文件也会跟随链接，上游 0.168 才修）
+  const writable = [wt.root, ...codexTmpDirs()];
+  const codex = resolveBin(CODEX_NAME, { writable });
+  if (codex.error) {
+    console.error(codex.missing ? `codex 启动失败：${codex.error}` : codex.error);
+    return codex.missing ? EXIT.START_FAILED : EXIT.BAD_INPUT;
+  }
+  const outside = (p, what) => {
+    const w = writable.find(d => inside(p, d));
+    return w ? `${what}（${p}）在 Codex 能写的位置（${w}）里，派活后可能被换成链接，拒绝派活` : null;
+  };
+  let out = null;
+  if (opts.out) {
+    out = path.resolve(opts.out);
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    out = path.join(real(path.dirname(out)), path.basename(out));
+    const bad = outside(out, '--out 的位置');
+    if (bad) {
+      console.error(bad);
+      return EXIT.BAD_INPUT;
+    }
+  }
+  const cache = path.join(os.homedir(), '.cache', 'codex-worker');
+  fs.mkdirSync(cache, { recursive: true });
+  const badCache = outside(real(cache), '脚本的工作目录');
+  if (badCache) {
+    console.error(badCache);
+    return EXIT.BAD_INPUT;
+  }
   const task = opts.task === '-' ? fs.readFileSync(0, 'utf8') : opts.task;
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-worker-'));
+  const tmp = fs.mkdtempSync(path.join(real(cache), 'run-'));
   const lastFile = path.join(tmp, 'last.md');
   try {
     const view = gitView(wt.git, path.join(tmp, 'git'));
@@ -478,13 +551,22 @@ async function main(argv) {
       console.error(view.error);
       return EXIT.BAD_INPUT;
     }
-    const run = await runCodex(buildArgs({ task, resume: opts.resume, lastFile, dir: wt.root, gitRoots: view.roots }), { cwd: wt.root, timeoutMs: opts.timeoutMin * 60000, env: view.env });
-    const last = fs.existsSync(lastFile) ? fs.readFileSync(lastFile, 'utf8').trim() : '';
+    const run = await runCodex(buildArgs({ task, resume: opts.resume, lastFile, dir: wt.root, gitRoots: view.roots }), { cwd: wt.root, timeoutMs: opts.timeoutMin * 60000, env: view.env, bin: codex.bin });
+    const last = readOwnFile(lastFile);
     const after = snapshot(wt.root, wt.git);
     const verdict = judge({ run, last, before, after });
-    if (opts.out && last) {
-      fs.mkdirSync(path.dirname(path.resolve(opts.out)), { recursive: true });
-      fs.writeFileSync(opts.out, last);
+    if (out && last) {
+      // 不跟随链接写（O_NOFOLLOW）；位置已核实不在 Codex 能写的地方
+      try {
+        const fd = fs.openSync(out, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW, 0o644);
+        try {
+          fs.writeSync(fd, last);
+        } finally {
+          fs.closeSync(fd);
+        }
+      } catch (e) {
+        console.error(`--out 没写进去（${out}：${e.code || e.message}），回复只打印在下面`);
+      }
     }
     const id = threadId(run.stdout) || opts.resume;
     console.log(last || '（Codex 没有留下最后一条回复）');
