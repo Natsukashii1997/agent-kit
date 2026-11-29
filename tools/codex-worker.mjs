@@ -112,6 +112,40 @@ export function foreignCodexConfigs(root, { systemDirs = SYSTEM_DIRS, managedPre
   return hits;
 }
 
+// 工作树里有不止一个链接名的文件（硬链接）：沙箱按路径授权，Codex 经工作树里的名字就能读写同一份内容，
+// 另一个名字在工作树外（2026-11-29 实测：直接读外部文件被拒，经工作树里的硬链接读写都成功）。Codex 自己建不出这种链接，
+// 但 pnpm 装依赖默认就是把 node_modules 硬链接到全局缓存（~/Library/pnpm/store），Codex 改了就污染所有项目。
+// 派活前遍历整个工作树（含忽略和未跟踪的文件，不跟随符号链接），按 inode 数出工作树里的名字：
+// 链接数多于工作树里的名字，说明有名字在外面，拒绝。两个名字都在工作树里的不拦（Rust 增量编译的 target/ 就是这样）。
+export function hardLinked(root, limit = 5) {
+  const seen = new Map();
+  const stack = [root];
+  while (stack.length) {
+    const d = stack.pop();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      const f = path.join(d, e.name);
+      if (e.isDirectory()) stack.push(f);
+      else if (e.isFile()) {
+        try {
+          const st = fs.lstatSync(f);
+          if (st.nlink < 2) continue;
+          const k = `${st.dev}:${st.ino}`;
+          const v = seen.get(k) || { file: f, nlink: st.nlink, inside: 0 };
+          v.inside++;
+          seen.set(k, v);
+        } catch {}
+      }
+    }
+  }
+  return [...seen.values()].filter(v => v.inside < v.nlink).slice(0, limit).map(({ file, nlink }) => ({ file, nlink }));
+}
+
 // 任务前面的规矩：接口、验收标准、要一起改的同类由派活的一方写进任务。
 // 不提交：独立工作树的 git 数据在主仓库 .git 里、不在可写范围，加上脚本前后比对 HEAD 和 reflog；不推送、不装依赖：网络关。
 export const RULES = [
@@ -543,6 +577,11 @@ async function main(argv) {
   const foreign = foreignCodexConfigs(wt.root);
   if (foreign.length) {
     console.error(`这些系统级或项目级 Codex 配置会叠加到派出去的 Codex 上，可能放开权限或加载 MCP 服务，拒绝派活（移走或删掉后再派）：\n${foreign.join('\n')}`);
+    return EXIT.BAD_INPUT;
+  }
+  const linked = hardLinked(wt.root);
+  if (linked.length) {
+    console.error(`工作树里有硬链接文件（另一个名字可能在工作树外，Codex 能经它改到外面那份），拒绝派活：\n${linked.map(h => `${h.file}（链接数 ${h.nlink}）`).join('\n')}\n用 pnpm 装的依赖就是这样；改成复制方式重装（pnpm install --config.package-import-method=copy）或删掉 node_modules 再派`);
     return EXIT.BAD_INPUT;
   }
   const before = snapshot(wt.root, wt.git);

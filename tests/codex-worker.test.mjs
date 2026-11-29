@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs, buildArgs, threadId, checkWorktree, cleanEnv, codexEnv, sessionCwd, sessionsDir, judge, errorLines, safetyArgs, profileToml, readRoots, foreignCodexConfigs, gitView, gitPath, snapshot, dotGit, codexTmpDirs, resolveBin, readOwnFile, launchCmd, safePath, MODEL, EFFORT, EXIT } from '../tools/codex-worker.mjs';
+import { parseArgs, buildArgs, threadId, checkWorktree, cleanEnv, codexEnv, sessionCwd, sessionsDir, judge, errorLines, safetyArgs, profileToml, readRoots, foreignCodexConfigs, gitView, gitPath, snapshot, dotGit, codexTmpDirs, resolveBin, readOwnFile, launchCmd, safePath, hardLinked, MODEL, EFFORT, EXIT } from '../tools/codex-worker.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../tools/codex-worker.mjs', import.meta.url));
 const ENV = cleanEnv();
@@ -553,6 +553,33 @@ test('启动脚本的解释器：按 #! 解析并核实；env 只认 -S；给 Co
     assert.equal(codexEnv({ PATH: `.:${evil}:/bin` }, {}, [evil]).PATH, '/bin');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('工作树里的硬链接文件：派活前找出来拒绝，含忽略文件和深层目录，不跟随符号链接（第 11 轮 P1-14）', () => {
+  const r = makeRepo();
+  const bin = path.join(r.base, 'fake-codex');
+  fs.writeFileSync(bin, FAKE, { mode: 0o755 });
+  try {
+    assert.deepEqual(hardLinked(r.wt), []);
+    const priv = path.join(r.base, 'private.dat');
+    fs.writeFileSync(priv, 'PRIVATE');
+    fs.writeFileSync(path.join(r.wt, '.gitignore'), 'cache/\n');
+    git(r.wt, 'add', '.gitignore');
+    git(r.wt, 'commit', '-qm', 'ignore');
+    fs.mkdirSync(path.join(r.wt, 'cache', 'deep'), { recursive: true });
+    fs.linkSync(priv, path.join(r.wt, 'cache', 'deep', 'alias.dat'));
+    fs.symlinkSync(r.base, path.join(r.wt, 'cache', 'up'));
+    // 两个名字都在工作树里（如 Rust 的 target/ 增量编译）：不拦
+    fs.writeFileSync(path.join(r.wt, 'cache', 'a.o'), 'x');
+    fs.linkSync(path.join(r.wt, 'cache', 'a.o'), path.join(r.wt, 'cache', 'deep', 'b.o'));
+    assert.deepEqual(hardLinked(r.wt), [{ file: path.join(r.wt, 'cache', 'deep', 'alias.dat'), nlink: 2 }], '只找到指向外面的这一个，没顺着 up 链接出去');
+    const res = runMain([r.wt, 'T'], { CODEX_WORKER_BIN: bin, FAKE: 'ok' });
+    assert.equal(res.status, EXIT.BAD_INPUT, '被忽略的文件 git 看着干净，照样拒');
+    assert.match(res.stderr, /硬链接文件[\s\S]*alias\.dat（链接数 2）[\s\S]*package-import-method=copy/);
+    assert.equal(fs.readFileSync(priv, 'utf8'), 'PRIVATE');
+  } finally {
+    r.cleanup();
   }
 });
 
