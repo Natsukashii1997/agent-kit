@@ -546,6 +546,10 @@ test('启动脚本的解释器：按 #! 解析并核实；env 只认 -S；给 Co
     fs.writeFileSync(e, Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), { mode: 0o755 });
     assert.deepEqual(launchCmd(e, w), { cmd: e, args: [] }, '不是脚本直接执行');
     assert.equal(safePath(`.:rel:${evil}:${good}:/usr/bin`, [evil]), `${good}:/usr/bin`);
+    // 经链接指进可写位置、末级目录还不存在：解析不出真实位置，去掉（第 10 轮 P2-15）
+    fs.symlinkSync(evil, path.join(base, 'evil-alias'));
+    assert.equal(safePath(`${path.join(base, 'evil-alias', 'bin')}:${good}`, [evil]), good);
+    assert.equal(safePath(`${path.join(base, 'no-such')}:${good}`, []), good);
     assert.equal(codexEnv({ PATH: `.:${evil}:/bin` }, {}, [evil]).PATH, '/bin');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
@@ -595,6 +599,13 @@ test('端到端（假 codex）：回复文件被换成链接不读；--out 放�
     res = runMain(['--out', out, r.wt, 'T'], { CODEX_WORKER_BIN: bin, FAKE: 'ok' });
     assert.equal(fs.readFileSync(secret, 'utf8'), 'SECRET-123', '不跟随链接写');
     assert.match(res.stderr, /--out 没写进去/);
+    // --out 有硬链接别名：不截断、不写（第 10 轮 P1-12）
+    fs.rmSync(out);
+    fs.writeFileSync(out, 'KEEP-OUT');
+    fs.linkSync(out, path.join(r.base, 'alias.md'));
+    res = runMain(['--out', out, r.wt, 'T'], { CODEX_WORKER_BIN: bin, FAKE: 'ok' });
+    assert.equal(fs.readFileSync(path.join(r.base, 'alias.md'), 'utf8'), 'KEEP-OUT');
+    assert.match(res.stderr, /--out 没写进去.*链接数 2/);
     // 路径上某一段是 Codex 能写位置里的目录链接（工作树里、临时目录里），或者上层链接指进工作树：都在建目录前拒绝（第 9 轮 P1-12）
     const secretDir = path.join(r.base, 'secret-dir');
     fs.mkdirSync(secretDir);

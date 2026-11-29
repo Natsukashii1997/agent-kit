@@ -237,7 +237,22 @@ export function resolveBin(name, { pathEnv = process.env.PATH || '', writable = 
   }
   return { error: `找不到可执行的 ${name}（PATH 里只认绝对路径）`, missing: true };
 }
-export const safePath = (pathEnv, writable) => pathEnv.split(':').filter(d => path.isAbsolute(d) && !writable.some(w => inside(path.resolve(d), w) || inside(real(d), w))).join(':');
+// 解析不出真实位置的项（目录还不存在）也去掉：它可能经上层链接指进临时目录，Codex 之后建出来就成了可写的命令目录
+const realOrNull = p => {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return null;
+  }
+};
+export const safePath = (pathEnv, writable) =>
+  pathEnv
+    .split(':')
+    .filter(d => {
+      const r = path.isAbsolute(d) ? realOrNull(d) : null;
+      return r && !writable.some(w => inside(path.resolve(d), w) || inside(r, w));
+    })
+    .join(':');
 
 // 要执行的是脚本（#! 开头）时，解释器也按同样规则核实，并直接用核实过的解释器启动它：npm 装的 codex 入口是
 // #!/usr/bin/env node，交给系统执行会按 PATH 找 node。支持「#!/绝对路径 [参数]」和「#!/usr/bin/env [-S] 程序 [参数]」，
@@ -604,16 +619,20 @@ async function main(argv) {
     const after = snapshot(wt.root, wt.git);
     const verdict = judge({ run, last, before, after });
     if (out && last) {
-      // 不跟随链接写（O_NOFOLLOW）；位置已核实不在 Codex 能写的地方
+      // 不跟随链接打开（O_NOFOLLOW），先不截断：打开后核实是普通文件、只有一个链接名（别处的硬链接别名会一起被改），
+      // 再截断写入。位置已核实不在 Codex 能写的地方
       try {
-        const fd = fs.openSync(out, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW, 0o644);
+        const fd = fs.openSync(out, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW, 0o644);
         try {
+          const st = fs.fstatSync(fd);
+          if (!st.isFile() || st.nlink !== 1) throw Object.assign(new Error(`不是只有一个链接名的普通文件（链接数 ${st.nlink}）`), { code: 'NOT_OWN_FILE' });
+          fs.ftruncateSync(fd, 0);
           fs.writeSync(fd, last);
         } finally {
           fs.closeSync(fd);
         }
       } catch (e) {
-        console.error(`--out 没写进去（${out}：${e.code || e.message}），回复只打印在下面`);
+        console.error(`--out 没写进去（${out}：${e.code === 'NOT_OWN_FILE' ? e.message : e.code || e.message}），回复只打印在下面`);
       }
     }
     const id = threadId(run.stdout) || opts.resume;
