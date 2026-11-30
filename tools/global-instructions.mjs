@@ -72,9 +72,29 @@ export function loadReplace(dir = SHARED_DIR) {
   // keep 保护 AI 自己说的「我」，不是可选项：缺了、空了都不装（#181 审查 P2-05）
   const keep = data.keep;
   if (!Array.isArray(keep) || !keep.length || !keep.every(isText)) return { error: `${file} 的 keep 缺了、是空的，或有不是非空字符串的项` };
-  // 占位记号用 NUL 拼成，替换表里出现 NUL 就可能改坏记号（#181 审查 P3-01）
-  if ([...data.codex.flat(), ...keep].some(v => v.includes('\0'))) return { error: `${file} 里有不可见的 NUL 字符（\\u0000），删掉再装` };
   return { pairs: data.codex, keep };
+}
+
+// 按替换表顺序替换，但 keep 里的片段原样保留（这些片段里的「我」是 AI 自己）。
+// 正文切成「keep 片段」和「普通段」，只替换普通段再按原顺序拼回；不用占位记号，替换表写什么都改不坏 keep（#181 审查 P3-01）
+export function replaceOutsideKeep(body, pairs, keep) {
+  const swap = seg => pairs.reduce((t, [from, to]) => t.split(from).join(to), seg);
+  const out = [];
+  let i = 0;
+  for (;;) {
+    // 从 i 起最早出现的 keep 片段；同一位置取最长的
+    let at = -1;
+    let hit = '';
+    for (const k of keep) {
+      const j = body.indexOf(k, i);
+      if (j >= 0 && (at < 0 || j < at || (j === at && k.length > hit.length))) [at, hit] = [j, k];
+    }
+    if (at < 0) break;
+    out.push(swap(body.slice(i, at)), hit);
+    i = at + hit.length;
+  }
+  out.push(swap(body.slice(i)));
+  return out.join('');
 }
 
 // 共用部分展开；返回 { text, missing[], error }，missing 非空或有 error 时 text 不可用
@@ -91,17 +111,7 @@ export function expandShared(base, tool, dir = SHARED_DIR) {
       missing.push(name);
       return all;
     }
-    body = body.replace(/\n+$/, '');
-    // keep 里的片段先换成占位，替换完再换回来：这些片段里的「我」是 AI 自己。
-    // 占位用正文和替换表里都没出现过的一串 NUL，正文里原有的字符不会被误认成占位（#181 审查 P3-01）
-    const seen = [body, ...rules.pairs.flat(), ...rules.keep].join('');
-    let mark = '\u0000';
-    while (seen.includes(mark)) mark += '\u0000';
-    const token = i => `${mark}${i}${mark}`;
-    rules.keep.forEach((k, i) => { body = body.split(k).join(token(i)); });
-    for (const [from, to] of rules.pairs) body = body.split(from).join(to);
-    rules.keep.forEach((k, i) => { body = body.split(token(i)).join(k); });
-    return body;
+    return replaceOutsideKeep(body.replace(/\n+$/, ''), rules.pairs, rules.keep);
   });
   // 占位写坏了（比如少了空格）正则认不出，会原样留在装好的文件里：展开后还剩「<!-- shared:」就报错（#181 审查 P2-06）
   if (!missing.length && text.includes('<!-- shared:')) {

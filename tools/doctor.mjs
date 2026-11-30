@@ -168,6 +168,7 @@ function checkHooks({ home, run, env, dir }) {
   let stale = [];
   const files = ['LESSONS.md', ...fs.readdirSync(path.join(KIT, 'hooks'), { recursive: true }).filter(f => (f.endsWith('.mjs') || f.endsWith('.py') || f.endsWith('.md')) && !f.includes('__pycache__')).map(f => path.join('hooks', f))];
   // 只要 Claude 或 Codex 的任何一个事件里还有任何一条命令指向 agent-kit 钩子脚本（成对的只剩一处也算），或运行目录还在，就查副本（#181 审查 P2-04）
+  // 有意按字符串包含做保守匹配：命令里只是提到脚本路径（注释、echo 的参数）也算装着，最多多报一次副本不一致，不会漏查（#181 审查 P3-04）
   const kitScripts = files.filter(f => f.endsWith('.mjs') || f.endsWith('.py'));
   const everyCmd = obj => Object.values(obj?.hooks || {}).flatMap(gs => (Array.isArray(gs) ? gs : []).flatMap(g => (g.hooks || []).map(h => h.command || '')));
   const anyKitHook = [...everyCmd(settings), ...everyCmd(codexHooks)].some(c => kitScripts.some(f => c.includes(f)));

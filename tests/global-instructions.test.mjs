@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { SHARED_DIR, compose, expandShared, firstDiff, inspect, loadReplace, main, parsePersonal } from '../tools/global-instructions.mjs';
+import { SHARED_DIR, compose, expandShared, firstDiff, inspect, loadReplace, main, parsePersonal, replaceOutsideKeep } from '../tools/global-instructions.mjs';
 import { extractSection, runDoctor } from '../tools/doctor.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -104,7 +104,7 @@ test('共用部分：Codex 那份按替换表换掉「我」和 Claude 专有的
   for (const bad of ['我定', '找我', '第 15 节', 'Artifact 规范']) assert.ok(!codex.includes(bad), `Codex 那份还有「${bad}」`);
 });
 
-test('替换表缺了或不合法：Codex 拼装报错、--apply 不写，不静默降级（#181 审查 P1-02/P1-03、P3-01）', () => {
+test('替换表缺了或不合法：Codex 拼装报错、--apply 不写，不静默降级（#181 审查 P1-02/P1-03）', () => {
   const mk = replace => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-shared-'));
     for (const f of fs.readdirSync(SHARED_DIR)) if (f.endsWith('.md')) fs.copyFileSync(path.join(SHARED_DIR, f), path.join(dir, f));
@@ -122,9 +122,6 @@ test('替换表缺了或不合法：Codex 拼装报错、--apply 不写，不静
     缺keep: ['{"codex": [["我", "常浩"]]}', /keep/],
     keep是null: ['{"codex": [["我", "常浩"]], "keep": null}', /keep/],
     keep空: ['{"codex": [["我", "常浩"]], "keep": []}', /keep/],
-    原文含NUL: ['{"codex": [["\\u0000", "x"]], "keep": ["我"]}', /NUL/],
-    替换成含NUL: ['{"codex": [["我", "常\\u0000浩"]], "keep": ["我"]}', /NUL/],
-    keep含NUL: ['{"codex": [["我", "常浩"]], "keep": ["我\\u0000"]}', /NUL/],
   };
   const base = fs.readFileSync(path.join(KIT, 'global', 'codex', 'AGENTS.md'), 'utf8');
   for (const [name, [replace, re]] of Object.entries(cases)) {
@@ -169,11 +166,23 @@ test('占位写坏了认不出：两份都报错，不把占位原样装进去�
   }
 });
 
-test('keep 的占位不会和正文里原有的字符撞上（#181 审查 P3-01）', () => {
+test('keep 片段原样保留：替换表写什么（数字、NUL、keep 的一部分）都改不坏它，正文里的 NUL 也原样留着（#181 审查 P3-01）', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-shared-'));
-  fs.writeFileSync(path.join(dir, 'x.md'), '原文\u00000\u0000「我顺手改的」我\n');
-  fs.writeFileSync(path.join(dir, 'replace.json'), JSON.stringify({ keep: ['「我顺手改的」'], codex: [['我', '常浩']] }));
-  assert.equal(expandShared('<!-- shared:x -->', 'codex', dir).text, '原文\u00000\u0000「我顺手改的」常浩');
+  fs.writeFileSync(path.join(dir, 'x.md'), '原文\u00000\u0000「我顺手改的」我0\n');
+  const cases = [
+    [[['我', '常浩']], '原文\u00000\u0000「我顺手改的」常浩0'],
+    // 第 4 轮复现：替换表原文是「0」，旧的占位做法会把占位里的 0 换掉，keep 片段丢失
+    [[['0', 'X'], ['我', '常浩']], '原文\u0000X\u0000「我顺手改的」常浩X'],
+    [[['\u0000', '-'], ['我', '常浩']], '原文-0-「我顺手改的」常浩0'],
+    [[['顺手', '随手'], ['我', '常浩']], '原文\u00000\u0000「我顺手改的」常浩0'],
+  ];
+  for (const [codex, want] of cases) {
+    fs.writeFileSync(path.join(dir, 'replace.json'), JSON.stringify({ keep: ['「我顺手改的」'], codex }));
+    assert.equal(expandShared('<!-- shared:x -->', 'codex', dir).text, want, JSON.stringify(codex));
+  }
+  // 多个 keep：同一位置取最长的，前后相邻也都保住
+  assert.equal(replaceOutsideKeep('我「我」「我会」我', [['我', '常浩']], ['「我」', '「我」「我会」']), '常浩「我」「我会」常浩');
+  assert.equal(replaceOutsideKeep('「我」「我会」', [['我', '常浩']], ['「我」', '「我会」']), '「我」「我会」');
 });
 
 // 瘦身后的增长报警线（批阅单第 5 项）：拼装后的 Claude 全局指令超过这条线就报错。
