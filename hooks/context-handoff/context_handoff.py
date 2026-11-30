@@ -26,13 +26,23 @@ REMINDER = (
     "（不留改了一半的文件；项目有交接文档就先更新），然后在本轮收尾、调用 wrap_up 之前，"
     "用 mcp__ccd_session__start_session 提出交接卡：initiation=own_initiative，"
     "context=fresh，use_worktree=false（留在当前工作区和分支），"
-    "title 以「【交接】」开头，title 与 prompt 按 CLAUDE.md 第 5 节「交接卡格式」写，"
+    "title 以「【交接】」开头，title 与 prompt 按下面的「交接卡格式」写，"
     "然后结束本轮，即使用户要求过不中途停下。"
-    "交接卡是唯一的开始入口：本轮 wrap_up 只写 recap，不带 ask 和 actions，"
-    "不放「开始」「切到新会话」这类按钮，也不问要不要切过去；别的待定事项写进正文「下一步」。"
+    "交接卡是唯一的开始入口：本轮 wrap_up 只写 recap，不带 ask 和 actions。"
     "最终答复第一句写明「上下文已到约 {pct}%，建议切到新会话，点交接卡上的 Start 开始」。"
     "若本会话已提出过仍未处理的交接卡，不重复提出。"
 )
+# 交接卡格式和接手开工规则（瘦身 B 节从全局第 5 节搬来），原文附在提醒后面；读不到就指路
+FORMAT = HERE / "交接卡格式.md"
+FORMAT_MISSING = "（没读到交接卡格式文件 {path}，请先读 agent-kit hooks/context-handoff/交接卡格式.md 再出卡。）"
+
+
+def reminder_text(**kw):
+    try:
+        fmt = FORMAT.read_text(encoding="utf-8")
+    except OSError:
+        fmt = FORMAT_MISSING.format(path=FORMAT)
+    return REMINDER.format(**kw) + "\n\n" + fmt
 
 
 def context_tokens(transcript: Path):
@@ -82,7 +92,7 @@ def main(argv=None):
         marker.write_text(json.dumps(sorted(set(done) | set(due))))
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": event["hook_event_name"],
-            "additionalContext": REMINDER.format(
+            "additionalContext": reminder_text(
                 pct=round(ratio * 100), tokens=tokens, window=window, th=round(th * 100)),
         }}, ensure_ascii=False))
     except Exception:

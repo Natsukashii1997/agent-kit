@@ -164,11 +164,16 @@ function checkHooks({ home, run, env, dir }) {
       : { name: 'Codex hook 与执行策略', status: 'ok', detail: ['2 个 hook 和 agent-kit.rules 都在'] },
   );
 
-  // 装的是状态目录 runtime/ 里的副本：仓库里改了 hooks/ 或 LESSONS.md（比如加了新坑的「触发」行），要重装才生效
+  // 装的是状态目录 runtime/ 里的副本（hook 脚本、钩子读的 .md 如交接卡格式、LESSONS.md）：仓库里改了 hooks/ 或 LESSONS.md（比如加了新坑的「触发」行），要重装才生效
   const runtime = path.join(dir, 'runtime');
   let stale = [];
-  if (hasGuard || hasRemind) {
-    const files = ['LESSONS.md', ...['hooks', 'git-hooks'].flatMap(d => fs.readdirSync(path.join(KIT, d), { recursive: true }).filter(f => (f.endsWith('.mjs') || f.endsWith('.py') || f === 'pre-push' || f === 'commit-msg' || f.endsWith(`${path.sep}pre-push`) || f.endsWith(`${path.sep}commit-msg`)) && !f.includes('__pycache__')).map(f => path.join(d, f)))];
+  const files = ['LESSONS.md', ...['hooks', 'git-hooks'].flatMap(d => fs.readdirSync(path.join(KIT, d), { recursive: true }).filter(f => (f.endsWith('.mjs') || f.endsWith('.py') || f.endsWith('.md') || f === 'pre-push' || f === 'commit-msg' || f.endsWith(`${path.sep}pre-push`) || f.endsWith(`${path.sep}commit-msg`)) && !f.includes('__pycache__')).map(f => path.join(d, f)))];
+  // 只要 Claude 或 Codex 的任何一个事件里还有任何一条命令指向 agent-kit 钩子脚本（成对的只剩一处也算），或运行目录还在，就查副本（#181 审查 P2-04）
+  // 有意按字符串包含做保守匹配：命令里只是提到脚本路径（注释、echo 的参数）也算装着，最多多报一次副本不一致，不会漏查（#181 审查 P3-04）
+  const kitScripts = files.filter(f => f.endsWith('.mjs') || f.endsWith('.py'));
+  const everyCmd = obj => Object.values(obj?.hooks || {}).flatMap(gs => (Array.isArray(gs) ? gs : []).flatMap(g => (g.hooks || []).map(h => h.command || '')));
+  const anyKitHook = [...everyCmd(settings), ...everyCmd(codexHooks)].some(c => kitScripts.some(f => c.includes(f)));
+  if (anyKitHook || fs.existsSync(runtime)) {
     stale = files.filter(f => readText(path.join(KIT, f)) !== readText(path.join(runtime, f)));
     results.push(
       stale.length
@@ -182,7 +187,8 @@ function checkHooks({ home, run, env, dir }) {
   const installed = file => hookCmds.find(c => c.includes(`hooks/${file}`));
   const runHook = (file, input, extraEnv = {}) => {
     const c = installed(file);
-    const opts = { input: JSON.stringify(input), env: extraEnv };
+    // 钩子的状态目录跟体检用同一个：平时就是本机默认目录，测试里是假 home 下的临时目录，不碰真实状态（#162 审查 P2-02）
+    const opts = { input: JSON.stringify(input), env: { AGENT_KIT_STATE_DIR: dir, ...extraEnv } };
     return c ? run('/bin/sh', ['-c', c], opts) : run(process.execPath, [path.join(KIT, 'hooks', file)], opts);
   };
   const g = runHook('guard-git.mjs', { tool_name: 'Bash', tool_input: { command: 'git push -f origin main' } });
@@ -223,8 +229,9 @@ function checkHooks({ home, run, env, dir }) {
   } catch (err) {
     leak = { code: null, stdout: '', stderr: `摆不出临时仓库：${err.message}` };
   }
-  // G-05 只在改文件时提醒（瘦身提案 S4），自检用「写一份 LaunchAgents 里的 plist」
-  const r = runHook('lessons-remind.mjs', { session_id: `doctor-${Date.now()}`, tool_name: 'Write', tool_input: { file_path: path.join(home, 'Library', 'LaunchAgents', 'com.agent-kit.doctor.plist'), content: '<plist/>' } }, { AGENT_KIT_NO_LOG: '1' });
+  // G-05 只在改文件时提醒（瘦身提案 S4），自检用「写一份 LaunchAgents 里的 plist」。
+  // 关掉「同一会话只提醒一次」：去重记录在状态目录里按会话号存，同一毫秒跑两次体检会撞号，第二次就收不到提醒（#162）
+  const r = runHook('lessons-remind.mjs', { session_id: `doctor-${Date.now()}`, tool_name: 'Write', tool_input: { file_path: path.join(home, 'Library', 'LaunchAgents', 'com.agent-kit.doctor.plist'), content: '<plist/>' } }, { AGENT_KIT_NO_LOG: '1', AGENT_KIT_NO_DEDUPE: '1' });
   const p = runHook('bash-precheck.mjs', { tool_name: 'Bash', tool_input: { command: 'cd /x && rm -f "$O"/*.zip' } }, { AGENT_KIT_NO_LOG: '1' });
   const okG = g.code === 0 && g.stdout.includes('"deny"');
   const okL = leak.code === 0 && leak.stdout.includes('"deny"') && leak.stdout.includes('origin/main');
@@ -274,6 +281,8 @@ function checkGlobalInstructions({ home, env, dir }) {
   return inspect({ home, env, dir }).map(r => {
     const name = `全局指令 ${r.tool} 与仓库版一致`;
     if (r.status === 'same') return { name, status: 'ok', detail: [`${r.dest} = global/ 仓库版 + 个人段`] };
+    if (r.status === 'bad-shared') return { name, status: 'warn', detail: [`共用部分有问题：${r.error}`] };
+    if (r.status === 'missing-shared') return { name, status: 'warn', detail: [`共用部分缺 ${r.missing.join('、')}，应在 global/shared/`] };
     if (r.status === 'missing-personal') return { name, status: 'warn', detail: [`个人段缺 ${r.missing.join('、')}，应在 ${r.personal}`] };
     if (r.status === 'no-base') return { name, status: 'warn', detail: ['仓库里没有 global/ 仓库版'] };
     return {

@@ -48,9 +48,30 @@ class ContextHandoff(unittest.TestCase):
         self.assertIn("约 52%", text)
         self.assertIn("交接卡是唯一的开始入口", text)  # agent-kit#88
         self.assertIn("点交接卡上的 Start 开始", text)
+        # 瘦身 B 节：交接卡格式和接手开工规则从全局搬到钩子旁，原文附在提醒后面
+        self.assertIn("⑦ 把本文件「接手会话怎么开工」一节原样附在最后", text)
+        self.assertIn("## 接手会话怎么开工", text)
         self.assertIsNone(self.run_hook(), "同一阈值只提醒一次")
         self.write(assistant(720_000))
         self.assertIn("已越过 70% 交接线", self.run_hook(hook_event_name="PostToolUse")["additionalContext"])
+
+    def test_format_file_missing_points_to_source(self):
+        # 运行目录里的交接卡格式缺了（#181 审查 P2-04）：照样提醒，并指出去哪读格式；同一阈值仍只提醒一次
+        import shutil
+        alone = self.tmp / "alone"
+        alone.mkdir()
+        shutil.copy(SCRIPT, alone / "context_handoff.py")
+        self.write(assistant(520_000))
+        ev = {"session_id": "s-2", "hook_event_name": "UserPromptSubmit", "transcript_path": str(self.transcript)}
+        run = lambda: subprocess.run([sys.executable, "-B", str(alone / "context_handoff.py"), "--config", str(EXAMPLE),
+                                      "--state-dir", str(self.state)], input=json.dumps(ev), capture_output=True, text=True, timeout=10)
+        res = run()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        text = json.loads(res.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("约 52%", text)
+        self.assertIn("没读到交接卡格式文件", text)
+        self.assertIn("agent-kit hooks/context-handoff/交接卡格式.md", text)
+        self.assertEqual(run().stdout.strip(), "")
 
     def test_skips_sidechain_and_zero_usage(self):
         self.write(assistant(900_000, sidechain=True), assistant(0))
