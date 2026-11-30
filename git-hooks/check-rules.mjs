@@ -288,7 +288,8 @@ function checkDesktopOnly(root, hit, git, base, { scan, exts, skipDirs }) {
   // 文件头（diff --git / --- / +++）只在 hunk 外认；进了 @@ 以后，+ 开头的都是新加的源码行，哪怕源码本身以「++ 」开头。
   // 前缀写死成 a/ b/：用户开了 diff.noprefix、diff.mnemonicPrefix 也照样按 b/ 切出文件名
   let file = null, line = 0, inHunk = false;
-  for (const text of git('diff', '-U0', '--relative', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', base).split('\n')) {
+  // 改名照认（--find-renames）：用户关了 diff.renames 时，改名的文件会整份显示成新加，把原有的响应式代码也报出来
+  for (const text of git('diff', '-U0', '--relative', '--no-color', '--no-ext-diff', '--find-renames', '--src-prefix=a/', '--dst-prefix=b/', base).split('\n')) {
     if (text.startsWith('diff --git ')) { file = null; inHunk = false; continue; }
     if (!inHunk) {
       // 文件名带空格时 git 在行尾补一个制表符
@@ -303,7 +304,9 @@ function checkDesktopOnly(root, hit, git, base, { scan, exts, skipDirs }) {
     if (text.startsWith('+')) check(file, line++, text.slice(1));
     else if (!text.startsWith('-') && !text.startsWith('\\')) line++;
   }
-  for (const untracked of git('ls-files', '--others', '--exclude-standard').split('\n').filter(f => f && isUi(f))) {
+  // 只读普通文件：指向目录的符号链接、读不了的文件不查，不让整个检查崩掉、拦下推送
+  const isFile = f => { try { return fs.statSync(path.join(root, f)).isFile(); } catch { return false; } };
+  for (const untracked of git('ls-files', '--others', '--exclude-standard').split('\n').filter(f => f && isUi(f) && isFile(f))) {
     fs.readFileSync(path.join(root, untracked), 'utf8').split('\n').forEach((text, i) => check(untracked, i + 1, text));
   }
 }

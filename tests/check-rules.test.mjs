@@ -310,6 +310,20 @@ test('只做电脑版（my-skills#157 审查）：放行标记要在注释里；
   assert.deepEqual(only(root, 'desktop'), ['apps/web/src/App.tsx:1 <HamburgerMenu />']);
 });
 
+test('只做电脑版：改名的文件只查改了的行（用户关了 diff.renames 也一样）；未跟踪的符号链接指向目录不让检查崩掉', t => {
+  const { root, write, git } = gitRepo(t);
+  write('src/old.css', '.a { color: red; }\n@media (max-width: 768px) { .a { display: none; } }\n.b {}\n.c {}\n.d {}\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git('mv', 'src/old.css', 'src/new.css');
+  write('src/new.css', '.a { color: red; }\n@media (max-width: 768px) { .a { display: none; } }\n.b {}\n.c {}\n.d { color: blue; }\n');
+  fs.mkdirSync(path.join(root, 'src', 'dir'), { recursive: true });
+  fs.symlinkSync('dir', path.join(root, 'src', 'link.css'));
+  assert.deepEqual(only(root, 'desktop'), []);
+  process.env.GIT_CONFIG_PARAMETERS = "'diff.renames=false'";
+  try { assert.deepEqual(only(root, 'desktop'), []); } finally { delete process.env.GIT_CONFIG_PARAMETERS; }
+});
+
 test('找不到本分支起点（origin/main 和 HEAD 不相连）：报 nobase，改前改后对照不再静默当成通过', t => {
   const { root, write, git } = gitRepo(t);
   for (let i = 0; i < 120; i += 1) write(`src/m${i}.js`, 'export const v = 1;\n');
