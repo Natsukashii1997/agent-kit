@@ -370,3 +370,98 @@ test('默认扩展名含 .vue、.svelte：组件里的时间截取也查（agent
   write('src/Row2.svelte', '<span>{row.updatedAt.slice(11, 16)}</span>\n');
   assert.deepEqual(kinds(root), ['src/List.vue:1 time', 'src/Row2.svelte:1 time']);
 });
+
+test('只做电脑版（#187 审查 P1-01）：scan 写成「.」「./」时整个仓库都查', t => {
+  const { root, write, git } = gitRepo(t);
+  write('README.md', 'x\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  write('src/App.tsx', '<HamburgerMenu />\n');
+  write('page.html', '<style>@media (max-width: 600px) {}</style>\n');
+  for (const scan of [['.'], ['./']]) {
+    write('scripts/hooks.json', JSON.stringify({ checkRules: { scan } }));
+    assert.deepEqual(only(root, 'desktop'), ['page.html:1 <style>@media (max-width: 600px) {}</style>', 'src/App.tsx:1 <HamburgerMenu />'], scan[0]);
+  }
+});
+
+test('放行标记要在真注释里（#187 审查 P2-01）：字符串里写「<!-- 手机版已点名 -->」「// 北京时间」、前面另有注释的，都不放行', t => {
+  const { root, write, git } = gitRepo(t);
+  write('README.md', 'x\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  write('src/m.tsx', [
+    "/* 普通说明 */ const label = '手机版已点名'; <HamburgerMenu />",
+    "const label = '<!-- 手机版已点名 -->'; <HamburgerMenu />",
+    'const u = "http://x"; <BottomNav /> // 手机版已点名',
+    "<BottomNav /> {/* 手机版已点名 */}",
+  ].join('\n') + '\n');
+  write('src/t.js', [
+    "const l = '<!-- 北京时间 -->'; show(item.createdAt.slice(0, 16));",
+    "show(item.createdAt.slice(0, 16)); const s = '// 北京时间';",
+    'show(item.createdAt.slice(0, 16)); // 北京时间',
+    "const u = 'http://x'; show(item.createdAt.slice(0, 16)); /* 北京时间 */",
+  ].join('\n') + '\n');
+  write('src/t.vue', '<span>{{ item.createdAt.slice(0, 16) }}</span> <!-- 北京时间 -->\n');
+  assert.deepEqual(only(root, 'desktop'), [
+    "src/m.tsx:1 /* 普通说明 */ const label = '手机版已点名'; <HamburgerMenu />",
+    "src/m.tsx:2 const label = '<!-- 手机版已点名 -->'; <HamburgerMenu />",
+  ]);
+  assert.deepEqual(only(root, 'time'), [
+    "src/t.js:1 const l = '<!-- 北京时间 -->'; show(item.createdAt.slice(0, 16));",
+    "src/t.js:2 show(item.createdAt.slice(0, 16)); const s = '// 北京时间';",
+  ]);
+});
+
+test('只做电脑版（#187 审查 P2-02）：文件名带引号、反斜杠（git 仍会加引号转义），已跟踪和未跟踪都查', t => {
+  const { root, write, git } = gitRepo(t);
+  write('src/has"quote.css', '.a {}\n');
+  write('src/back\\slash.css', '.a {}\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  write('src/has"quote.css', '.a {}\n@media (max-width: 1px) {}\n');
+  write('src/back\\slash.css', '.a {}\n@media (max-width: 2px) {}\n');
+  write('src/un"tracked.css', '@media (max-width: 3px) {}\n');
+  write('src/un\\tracked.css', '@media (max-width: 4px) {}\n');
+  assert.deepEqual(only(root, 'desktop'), [
+    'src/back\\slash.css:2 @media (max-width: 2px) {}',
+    'src/has"quote.css:2 @media (max-width: 1px) {}',
+    'src/un"tracked.css:1 @media (max-width: 3px) {}',
+    'src/un\\tracked.css:1 @media (max-width: 4px) {}',
+  ]);
+});
+
+test('只做电脑版（#187 审查 P2-03）：未跟踪的符号链接不跟到目标去读；读不了的文件跳过，不让检查崩掉', t => {
+  const { root, write, git } = gitRepo(t);
+  const { root: outside, write: writeOut } = tempRoot(t, 'check-rules-out-');
+  write('README.md', 'x\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  writeOut('external.css', '@media (max-width: 600px) {}\n');
+  fs.mkdirSync(path.join(root, 'src'));
+  fs.symlinkSync(path.join(outside, 'external.css'), path.join(root, 'src', 'external.css'));
+  write('src/locked.css', '@media (max-width: 600px) {}\n');
+  fs.chmodSync(path.join(root, 'src', 'locked.css'), 0o000);
+  t.after(() => fs.chmodSync(path.join(root, 'src', 'locked.css'), 0o644));
+  // root 用户读得了 000 的文件，那时这个文件照常被查出来
+  const expected = process.getuid?.() === 0 ? ['src/locked.css:1 @media (max-width: 600px) {}'] : [];
+  assert.deepEqual(only(root, 'desktop'), expected);
+});
+
+test('从 linked worktree 里查：起点照常找到，本分支新加的行照常报（#187 审查）', t => {
+  const { root, write, git } = gitRepo(t);
+  write('README.md', 'x\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const wt = path.join(root, '.wt');
+  git('worktree', 'add', '-q', '-b', 'feat', wt);
+  fs.mkdirSync(path.join(wt, 'src'));
+  fs.writeFileSync(path.join(wt, 'src', 'a.tsx'), '<HamburgerMenu />\n');
+  assert.deepEqual(only(wt, 'desktop'), ['src/a.tsx:1 <HamburgerMenu />']);
+  assert.deepEqual(only(wt, 'nobase'), []);
+});
+
+test('.vue、.svelte 里的 .listen( 和 .js 里一样按 G-07 查（默认扩展名加了这两种以后的范围，#187 审查）', t => {
+  const { root, write } = tempRoot(t);
+  write('src/Bus.vue', "<script>bus.listen('msg', fn);</script>\n");
+  assert.deepEqual(kinds(root), ['src/Bus.vue:1 listen', 'src/Bus.vue:1 origin']);
+});
