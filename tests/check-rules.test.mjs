@@ -441,10 +441,9 @@ test('只做电脑版（#187 审查 P2-03）：未跟踪的符号链接不跟到
   fs.symlinkSync(path.join(outside, 'external.css'), path.join(root, 'src', 'external.css'));
   write('src/locked.css', '@media (max-width: 600px) {}\n');
   fs.chmodSync(path.join(root, 'src', 'locked.css'), 0o000);
-  t.after(() => fs.chmodSync(path.join(root, 'src', 'locked.css'), 0o644));
   // root 用户读得了 000 的文件，那时这个文件照常被查出来
   const expected = process.getuid?.() === 0 ? ['src/locked.css:1 @media (max-width: 600px) {}'] : [];
-  assert.deepEqual(only(root, 'desktop'), expected);
+  try { assert.deepEqual(only(root, 'desktop'), expected); } finally { fs.chmodSync(path.join(root, 'src', 'locked.css'), 0o644); }
 });
 
 test('从 linked worktree 里查：起点照常找到，本分支新加的行照常报（#187 审查）', t => {

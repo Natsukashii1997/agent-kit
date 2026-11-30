@@ -20,8 +20,8 @@ export const RULES = {
 };
 // 截取 *At 字段当日期时间显示，或把 ISO 的 T 换成空格：多半把 UTC 当成了北京时间
 const TIME = [/\b\w*(?:At|_at)\.slice\(\s*(?:0\s*,\s*1[06]|5\s*,\s*16|11\s*,\s*16)\s*\)/, /\.replace\(\s*["']T["']\s*,\s*["'] ["']\s*\)/];
-// 注释写「北京时间」放行；.vue、.svelte 模板里用 <!-- 北京时间 -->
-const TIME_OK = /(?:\/[/*]|<!--)\s*北京时间/;
+// 行内注释以「北京时间」开头的放行（// 北京时间、/* 北京时间 */；.vue、.svelte 模板里用 <!-- 北京时间 -->）；写在字符串里不算
+const timeOk = text => comments(text).some(c => c.trimStart().startsWith('北京时间'));
 const LISTEN_OK = /\.listen\(\s*[\w.]+\s*,\s*['"]127\.0\.0\.1['"]/;
 // 测试文件里临时起的服务（server.listen(0, '127.0.0.1')）不是入口，G-07 的 listen、origin 两条不查（常浩 2026-11-27 定）：
 // 文件名带 .test. / .spec.，或在 test/、tests/、__tests__/ 目录下。时间显示等别的规则照查
@@ -167,9 +167,33 @@ const COMPARE = /^(?:#{2,4} |- )改前改后功能对照/gm;
 // 新加的窄屏写法（只查 scan 目录里、本分支相对 origin/main 新加的行）：max-width 断点、grid-cols-1 后接 sm/md/lg 前缀、汉堡菜单和底部标签栏组件名
 const MOBILE = [/@media[^{]*\(\s*max-width/i, /\bgrid-cols-1\s+(?:sm|md|lg):/, /\b(?:Hamburger|BottomTab|BottomNav)\w*/];
 // 放行标记要写在这一行的注释里（//、/* */、JSX 的 {/* */}、<!-- -->），写在字符串、变量里不算
-const MOBILE_OK = /(?:\/\/|\/\*|<!--).*手机版已点名/;
+const mobileOk = text => comments(text).some(c => c.includes('手机版已点名'));
 // 「只做电脑版」除了 checkRules.exts，还查样式和模板文件
 const UI_EXTRA = ['.css', '.scss', '.less', '.vue', '.svelte', '.html'];
+
+// 一行里真注释的正文（//、/* */、<!-- -->），引号（' " `）里的不算（#187 审查 P2-01）。只看这一行：跨行的块注释、
+// 正则字面量里的 //、HTML 正文里的撇号会让这里认不出注释，结果是多报、不会漏报
+export function comments(line) {
+  const out = [];
+  let quote = '';
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (quote) {
+      if (c === '\\') i += 1;
+      else if (c === quote) quote = '';
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') { quote = c; continue; }
+    const [open, close] = line.startsWith('//', i) ? ['//', ''] : line.startsWith('/*', i) ? ['/*', '*/'] : line.startsWith('<!--', i) ? ['<!--', '-->'] : [];
+    if (!open) continue;
+    const start = i + open.length;
+    const end = close ? line.indexOf(close, start) : -1;
+    out.push(line.slice(start, end < 0 ? line.length : end));
+    if (end < 0) break;
+    i = end + close.length - 1;
+  }
+  return out;
+}
 
 function files(dir, exts, skipDirs) {
   if (!fs.existsSync(dir)) return [];
@@ -191,7 +215,7 @@ export function checkRules(root, config = readConfig(root, Object.keys(RULES)).c
     const lines = src.split('\n');
     const isTest = TEST_FILE.test(path.relative(root, file).split(path.sep).join('/'));
     lines.forEach((text, i) => {
-      if (TIME.some(r => r.test(text)) && !TIME_OK.test(text)) hit(file, i + 1, 'time', text);
+      if (TIME.some(r => r.test(text)) && !timeOk(text)) hit(file, i + 1, 'time', text);
       if (!isTest && text.includes('.listen(') && !LISTEN_OK.test(text)) hit(file, i + 1, 'listen', text);
     });
     const at = lines.findIndex(text => text.includes('.listen('));
@@ -251,8 +275,31 @@ function checkLessons(root, hit) {
   close();
 }
 
-// core.quotePath=false：中文文件名照原样输出，不转成八进制转义（否则认不出扩展名，整个文件被跳过）
+// core.quotePath=false：中文文件名照原样输出，不转成八进制转义（否则认不出扩展名，整个文件被跳过）。
+// 文件名带引号、反斜杠、控制字符的 git 仍会加引号转义：列文件用 -z，diff 文件头用 unquote 解开（#187 审查 P2-02）
 const gitIn = root => (...args) => execFileSync('git', ['-c', 'core.quotePath=false', ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+
+const untrackedFiles = git => git('ls-files', '-z', '--others', '--exclude-standard').split('\0').filter(Boolean);
+
+// git 的 C 风格引号文件名："b/a\"b.css" → b/a"b.css；\ooo 是 UTF-8 的一个字节。没加引号的原样返回
+export function unquote(name) {
+  if (!name.startsWith('"') || !name.endsWith('"')) return name;
+  const ESC = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
+  const chars = [...name.slice(1, -1)];
+  const bytes = [];
+  for (let i = 0; i < chars.length; i += 1) {
+    if (chars[i] !== '\\') { bytes.push(...Buffer.from(chars[i])); continue; }
+    const next = chars[i + 1] ?? '';
+    if (/[0-7]/.test(next)) {
+      bytes.push(parseInt(chars.slice(i + 1, i + 4).join(''), 8));
+      i += 3;
+    } else {
+      bytes.push(...(next in ESC ? [ESC[next]] : Buffer.from(next)));
+      i += 1;
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
 
 // 本分支相对 origin/main 的起点。不在 git 仓库、没有 origin/main、还没有提交：返回 null（新项目还没有远端，跳过）；
 // 有 origin/main 却找不到共同提交（浅克隆、历史不相连）：返回 undefined，由调用方报出来
@@ -266,7 +313,7 @@ function branchBase(git) {
 // 当前分支相对 origin/main 改了很多文件时，CURRENT.md 要比 origin/main 上多一节改前改后对照。
 // 只看项目目录（项目在仓库子目录里时只数子目录）；起点怎么取见 branchBase
 function checkBigChange(root, hit, git, base) {
-  const changed = new Set([...git('diff', '--name-only', '--relative', base).split('\n'), ...git('ls-files', '--others', '--exclude-standard').split('\n')].filter(Boolean));
+  const changed = new Set([...git('diff', '--name-only', '-z', '--relative', base).split('\0'), ...untrackedFiles(git)].filter(Boolean));
   if (changed.size < BIG_CHANGE) return;
   const count = text => (text.match(COMPARE) ?? []).length;
   let before = '';
@@ -279,11 +326,12 @@ function checkBigChange(root, hit, git, base) {
 // 本分支新加的行里有窄屏写法就报（全局规则「产品界面只做电脑版」）。范围同别的检查：checkRules.scan 目录（按路径前缀，
 // 多层目录如 apps/web/src 也认）、跳过 skipDirs；已有的响应式代码不报
 function checkDesktopOnly(root, hit, git, base, { scan, exts, skipDirs }) {
-  const dirs = scan.map(d => d.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, ''));
+  // 「.」「./」是整个仓库（#187 审查 P1-01），规范成空前缀
+  const dirs = scan.map(d => d.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '')).map(d => (d === '.' ? '' : d));
   const uiExts = [...new Set([...exts, ...UI_EXTRA])];
-  const isUi = file => uiExts.includes(path.extname(file)) && dirs.some(d => file.startsWith(`${d}/`)) && !file.split('/').some(part => skipDirs.includes(part));
+  const isUi = file => uiExts.includes(path.extname(file)) && dirs.some(d => !d || file.startsWith(`${d}/`)) && !file.split('/').some(part => skipDirs.includes(part));
   const check = (file, line, text) => {
-    if (MOBILE.some(r => r.test(text)) && !MOBILE_OK.test(text)) hit(path.join(root, file), line, 'desktop', text);
+    if (MOBILE.some(r => r.test(text)) && !mobileOk(text)) hit(path.join(root, file), line, 'desktop', text);
   };
   // 文件头（diff --git / --- / +++）只在 hunk 外认；进了 @@ 以后，+ 开头的都是新加的源码行，哪怕源码本身以「++ 」开头。
   // 前缀写死成 a/ b/：用户开了 diff.noprefix、diff.mnemonicPrefix 也照样按 b/ 切出文件名
@@ -292,8 +340,11 @@ function checkDesktopOnly(root, hit, git, base, { scan, exts, skipDirs }) {
   for (const text of git('diff', '-U0', '--relative', '--no-color', '--no-ext-diff', '--find-renames', '--src-prefix=a/', '--dst-prefix=b/', base).split('\n')) {
     if (text.startsWith('diff --git ')) { file = null; inHunk = false; continue; }
     if (!inHunk) {
-      // 文件名带空格时 git 在行尾补一个制表符
-      if (text.startsWith('+++ ')) file = text === '+++ /dev/null' ? null : text.slice(6).replace(/\t$/, '');
+      // 文件名带空格时 git 在行尾补一个制表符；带引号、反斜杠的整个加引号转义
+      if (text.startsWith('+++ ')) {
+        const name = unquote(text.slice(4).replace(/\t$/, ''));
+        file = name === '/dev/null' ? null : name.slice(2);
+      }
       const hunk = text.match(/^@@ -\S+ \+(\d+)/);
       if (hunk) [line, inHunk] = [Number(hunk[1]), true];
       continue;
@@ -304,10 +355,12 @@ function checkDesktopOnly(root, hit, git, base, { scan, exts, skipDirs }) {
     if (text.startsWith('+')) check(file, line++, text.slice(1));
     else if (!text.startsWith('-') && !text.startsWith('\\')) line++;
   }
-  // 只读普通文件：指向目录的符号链接、读不了的文件不查，不让整个检查崩掉、拦下推送
-  const isFile = f => { try { return fs.statSync(path.join(root, f)).isFile(); } catch { return false; } };
-  for (const untracked of git('ls-files', '--others', '--exclude-standard').split('\n').filter(f => f && isUi(f) && isFile(f))) {
-    fs.readFileSync(path.join(root, untracked), 'utf8').split('\n').forEach((text, i) => check(untracked, i + 1, text));
+  // 只读普通文件：符号链接本身不是源码（git 只记它指向哪），不跟过去读（lstat）；读不了的跳过，不让整个检查崩掉、拦下推送
+  const isFile = f => { try { return fs.lstatSync(path.join(root, f)).isFile(); } catch { return false; } };
+  for (const untracked of untrackedFiles(git).filter(f => isUi(f) && isFile(f))) {
+    let src;
+    try { src = fs.readFileSync(path.join(root, untracked), 'utf8'); } catch { continue; }
+    src.split('\n').forEach((text, i) => check(untracked, i + 1, text));
   }
 }
 
