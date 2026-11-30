@@ -21,8 +21,8 @@ Claude 和 Codex 跨项目共用的协作底座：各项目里换个项目也成
 
 ## 怎么接入
 
-- `~/.claude/CLAUDE.md`「7. 跨项目沉淀」和 `~/.codex/AGENTS.md`「跨项目沉淀」各有一段同样的话指向这里。两段要一起改、保持一字不差。
-- 两份全局指令本身也在这里：`global/` 是仓库版，改动走 PR；个人上下文段留在本机状态目录 `personal/`，由 `tools/global-instructions.mjs` 拼装安装。详见 [docs/机器执行层.md](docs/机器执行层.md)。
+- `~/.claude/CLAUDE.md`「7. 跨项目沉淀」和 `~/.codex/AGENTS.md`「跨项目沉淀」各有一段同样的话指向这里。这一段放在 `global/shared/lessons.md`，两份拼装时共用，只改这一处。
+- 两份全局指令本身也在这里：`global/` 是仓库版，改动走 PR；两份都有的规则只写一份，放 `global/shared/`；各节为什么这样定见 `global/来由.md`（不装机）；个人上下文段留在本机状态目录 `personal/`，由 `tools/global-instructions.mjs` 拼装安装。详见 [docs/机器执行层.md](docs/机器执行层.md)。
 
 ## 怎么进化
 

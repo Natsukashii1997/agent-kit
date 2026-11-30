@@ -163,11 +163,16 @@ function checkHooks({ home, run, env, dir }) {
       : { name: 'Codex hook 与执行策略', status: 'ok', detail: ['2 个 hook 和 agent-kit.rules 都在'] },
   );
 
-  // 装的是状态目录 runtime/ 里的副本：仓库里改了 hooks/ 或 LESSONS.md（比如加了新坑的「触发」行），要重装才生效
+  // 装的是状态目录 runtime/ 里的副本（hook 脚本、钩子读的 .md 如交接卡格式、LESSONS.md）：仓库里改了 hooks/ 或 LESSONS.md（比如加了新坑的「触发」行），要重装才生效
   const runtime = path.join(dir, 'runtime');
   let stale = [];
-  if (hasGuard || hasRemind) {
-    const files = ['LESSONS.md', ...fs.readdirSync(path.join(KIT, 'hooks'), { recursive: true }).filter(f => (f.endsWith('.mjs') || f.endsWith('.py')) && !f.includes('__pycache__')).map(f => path.join('hooks', f))];
+  const files = ['LESSONS.md', ...fs.readdirSync(path.join(KIT, 'hooks'), { recursive: true }).filter(f => (f.endsWith('.mjs') || f.endsWith('.py') || f.endsWith('.md')) && !f.includes('__pycache__')).map(f => path.join('hooks', f))];
+  // 只要 Claude 或 Codex 的任何一个事件里还有任何一条命令指向 agent-kit 钩子脚本（成对的只剩一处也算），或运行目录还在，就查副本（#181 审查 P2-04）
+  // 有意按字符串包含做保守匹配：命令里只是提到脚本路径（注释、echo 的参数）也算装着，最多多报一次副本不一致，不会漏查（#181 审查 P3-04）
+  const kitScripts = files.filter(f => f.endsWith('.mjs') || f.endsWith('.py'));
+  const everyCmd = obj => Object.values(obj?.hooks || {}).flatMap(gs => (Array.isArray(gs) ? gs : []).flatMap(g => (g.hooks || []).map(h => h.command || '')));
+  const anyKitHook = [...everyCmd(settings), ...everyCmd(codexHooks)].some(c => kitScripts.some(f => c.includes(f)));
+  if (anyKitHook || fs.existsSync(runtime)) {
     stale = files.filter(f => readText(path.join(KIT, f)) !== readText(path.join(runtime, f)));
     results.push(
       stale.length
@@ -275,6 +280,8 @@ function checkGlobalInstructions({ home, env, dir }) {
   return inspect({ home, env, dir }).map(r => {
     const name = `全局指令 ${r.tool} 与仓库版一致`;
     if (r.status === 'same') return { name, status: 'ok', detail: [`${r.dest} = global/ 仓库版 + 个人段`] };
+    if (r.status === 'bad-shared') return { name, status: 'warn', detail: [`共用部分有问题：${r.error}`] };
+    if (r.status === 'missing-shared') return { name, status: 'warn', detail: [`共用部分缺 ${r.missing.join('、')}，应在 global/shared/`] };
     if (r.status === 'missing-personal') return { name, status: 'warn', detail: [`个人段缺 ${r.missing.join('、')}，应在 ${r.personal}`] };
     if (r.status === 'no-base') return { name, status: 'warn', detail: ['仓库里没有 global/ 仓库版'] };
     return {

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { compose, firstDiff, inspect, main, parsePersonal } from '../tools/global-instructions.mjs';
+import { SHARED_DIR, compose, expandShared, firstDiff, inspect, loadReplace, main, parsePersonal, replaceOutsideKeep } from '../tools/global-instructions.mjs';
 import { extractSection, runDoctor } from '../tools/doctor.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -44,7 +44,8 @@ test('预览不写；--apply 写入并备份，再跑一遍就一致；体检报
   assert.equal(fs.readFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'utf8'), '旧内容\n');
   assert.equal(quiet(() => main(['--apply', '--allow-any-branch'], home, env)), 0);
   const claude = fs.readFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'utf8');
-  assert.equal(claude, fs.readFileSync(path.join(KIT, 'global', 'claude', 'CLAUDE.md'), 'utf8'));
+  assert.equal(claude, expandShared(fs.readFileSync(path.join(KIT, 'global', 'claude', 'CLAUDE.md'), 'utf8'), 'claude').text);
+  assert.ok(!claude.includes('<!-- shared:'));
   const codex = fs.readFileSync(path.join(home, '.codex', 'AGENTS.md'), 'utf8');
   assert.ok(codex.includes('测试角色。'));
   assert.ok(!codex.includes('<!-- personal:'));
@@ -76,11 +77,118 @@ test('不在 main 上：--apply 拒绝', () => {
   assert.ok(code === 1 || fs.existsSync(path.join(home, '.claude', 'CLAUDE.md')));
 });
 
-test('仓库版两份全局指令的「跨项目沉淀」逐字相同（#160：原来只在装机后体检里查，#153 改出一字之差没被拦住）', () => {
-  const read = rel => fs.readFileSync(path.join(KIT, rel), 'utf8');
-  const a = extractSection(read('global/claude/CLAUDE.md'), '跨项目沉淀');
-  const b = extractSection(read('global/codex/AGENTS.md'), '跨项目沉淀');
+const composed = tool => {
+  const rel = tool === 'claude' ? 'global/claude/CLAUDE.md' : 'global/codex/AGENTS.md';
+  const r = expandShared(fs.readFileSync(path.join(KIT, rel), 'utf8'), tool);
+  assert.deepEqual(r.missing, [], `${rel} 引用了不存在的共用部分`);
+  return r.text;
+};
+
+test('仓库版两份全局指令拼装后「跨项目沉淀」逐字相同（#160；瘦身 H 节后由共用部分保证）', () => {
+  const a = extractSection(composed('claude'), '跨项目沉淀');
+  const b = extractSection(composed('codex'), '跨项目沉淀');
   assert.notEqual(a, null, 'Claude 那份找不到「跨项目沉淀」一节');
   assert.notEqual(b, null, 'Codex 那份找不到「跨项目沉淀」一节');
-  assert.equal(a, b, '两段要一字不差（README「怎么接入」）；改一份就同步改另一份');
+  assert.equal(a, b, '两段要一字不差：放在 global/shared/lessons.md，别在某一份里单独改');
+});
+
+test('共用部分：Codex 那份按替换表换掉「我」和 Claude 专有的节号；缺文件报名字', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-shared-'));
+  fs.writeFileSync(path.join(dir, 'x.md'), '我定的，按第 15 节办。\n\n');
+  fs.writeFileSync(path.join(dir, 'replace.json'), JSON.stringify({ keep: ['「我顺手改的」'], codex: [['第 15 节', '「已定内容」一节'], ['我', '常浩']] }));
+  assert.deepEqual(expandShared('# A\n<!-- shared:x -->\n', 'claude', dir), { text: '# A\n我定的，按第 15 节办。\n', missing: [], error: null });
+  assert.deepEqual(expandShared('# A\n<!-- shared:x -->\n', 'codex', dir), { text: '# A\n常浩定的，按「已定内容」一节办。\n', missing: [], error: null });
+  assert.deepEqual(expandShared('<!-- shared:nope -->', 'claude', dir).missing, ['nope']);
+  // 真实的共用部分拼进 Codex 后，不留 Claude 专有的说法
+  const codex = composed('codex');
+  for (const bad of ['我定', '找我', '第 15 节', 'Artifact 规范']) assert.ok(!codex.includes(bad), `Codex 那份还有「${bad}」`);
+});
+
+test('替换表缺了或不合法：Codex 拼装报错、--apply 不写，不静默降级（#181 审查 P1-02/P1-03）', () => {
+  const mk = replace => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-shared-'));
+    for (const f of fs.readdirSync(SHARED_DIR)) if (f.endsWith('.md')) fs.copyFileSync(path.join(SHARED_DIR, f), path.join(dir, f));
+    if (replace !== undefined) fs.writeFileSync(path.join(dir, 'replace.json'), replace);
+    return dir;
+  };
+  const cases = {
+    缺文件: [undefined, /不存在/],
+    不是JSON: ['{坏', /不是合法 JSON/],
+    缺codex: ['{}', /缺 codex 替换表/],
+    空表: ['{"codex": []}', /替换表是空的/],
+    非法项: ['{"codex": [["我"]]}', /第 1 项不合法/],
+    空原文: ['{"codex": [["", "x"]]}', /第 1 项不合法/],
+    keep不合法: ['{"codex": [["我", "常浩"]], "keep": [""]}', /keep/],
+    缺keep: ['{"codex": [["我", "常浩"]]}', /keep/],
+    keep是null: ['{"codex": [["我", "常浩"]], "keep": null}', /keep/],
+    keep空: ['{"codex": [["我", "常浩"]], "keep": []}', /keep/],
+  };
+  const base = fs.readFileSync(path.join(KIT, 'global', 'codex', 'AGENTS.md'), 'utf8');
+  for (const [name, [replace, re]] of Object.entries(cases)) {
+    const dir = mk(replace);
+    assert.match(loadReplace(dir).error || '', re, name);
+    assert.match(expandShared(base, 'codex', dir).error || '', re, name);
+    // Claude 那份不用替换表，照常拼
+    assert.equal(expandShared('<!-- shared:lessons -->', 'claude', dir).error, null, name);
+  }
+  const { home, dir: state, env } = setup();
+  const before = '旧内容\n';
+  fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.codex', 'AGENTS.md'), before);
+  const bad = mk(undefined);
+  assert.equal(inspect({ home, env, dir: state, only: 'codex', sharedDir: bad })[0].status, 'bad-shared');
+  assert.equal(quiet(() => main(['--apply', '--allow-any-branch'], home, env, bad)), 1);
+  assert.equal(fs.readFileSync(path.join(home, '.codex', 'AGENTS.md'), 'utf8'), before, '有问题时一份都不写');
+});
+
+test('真实拼装：AI 自己的「我」不换，Codex 专有的说法补上，G-03 两份都在（#181 审查 P1-01、P2-01～03）', () => {
+  const codex = composed('codex');
+  const claude = composed('claude');
+  for (const keep of ['「下一步我会……」', '「我顺手改的」', '「你原话 → 我补了什么、为什么」']) {
+    assert.ok(codex.includes(keep), `Codex 那份应保留 ${keep}`);
+    assert.ok(claude.includes(keep), `Claude 那份应保留 ${keep}`);
+  }
+  for (const bad of ['常浩补了什么', '常浩顺手改的', '下一步常浩会', '交给子 agent、Codex、Hermes']) assert.ok(!codex.includes(bad), `Codex 那份不该有「${bad}」`);
+  assert.ok(codex.includes('交给子 agent、Claude、Hermes 做界面时'));
+  assert.ok(codex.includes('安装、更新或启用第三方能力（见「软件项目、Skill 与维护入口」）'));
+  for (const text of [codex, claude]) {
+    assert.ok(text.includes('全局坑 G-03 每次都要守'));
+    assert.ok(text.includes('skill 说明、合同）'));
+  }
+});
+
+test('占位写坏了认不出：两份都报错，不把占位原样装进去（#181 审查 P2-06）', () => {
+  for (const tool of ['claude', 'codex']) {
+    const r = expandShared('# A\n<!-- shared:lessons -->\n\n## B\n<!-- shared:lessons-->\n', tool);
+    const m = (r.error || '').match(/第 (\d+) 行有认不出的共用部分占位/);
+    assert.ok(m, `${tool}：${r.error}`);
+    assert.equal(r.text.split('\n')[Number(m[1]) - 1], '<!-- shared:lessons-->', '行号指向写坏的那一行');
+  }
+});
+
+test('keep 片段原样保留：替换表写什么（数字、NUL、keep 的一部分）都改不坏它，正文里的 NUL 也原样留着（#181 审查 P3-01）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-shared-'));
+  fs.writeFileSync(path.join(dir, 'x.md'), '原文\u00000\u0000「我顺手改的」我0\n');
+  const cases = [
+    [[['我', '常浩']], '原文\u00000\u0000「我顺手改的」常浩0'],
+    // 第 4 轮复现：替换表原文是「0」，旧的占位做法会把占位里的 0 换掉，keep 片段丢失
+    [[['0', 'X'], ['我', '常浩']], '原文\u0000X\u0000「我顺手改的」常浩X'],
+    [[['\u0000', '-'], ['我', '常浩']], '原文-0-「我顺手改的」常浩0'],
+    [[['顺手', '随手'], ['我', '常浩']], '原文\u00000\u0000「我顺手改的」常浩0'],
+  ];
+  for (const [codex, want] of cases) {
+    fs.writeFileSync(path.join(dir, 'replace.json'), JSON.stringify({ keep: ['「我顺手改的」'], codex }));
+    assert.equal(expandShared('<!-- shared:x -->', 'codex', dir).text, want, JSON.stringify(codex));
+  }
+  // 多个 keep：同一位置取最长的，前后相邻也都保住
+  assert.equal(replaceOutsideKeep('我「我」「我会」我', [['我', '常浩']], ['「我」', '「我」「我会」']), '常浩「我」「我会」常浩');
+  assert.equal(replaceOutsideKeep('「我」「我会」', [['我', '常浩']], ['「我」', '「我会」']), '「我」「我会」');
+});
+
+// 瘦身后的增长报警线（批阅单第 5 项）：拼装后的 Claude 全局指令超过这条线就报错。
+// 线 = 瘦身后实际大小 × 1.1，只当增长的绊线，不当目标：超了不强制删，在 PR 里写一句为什么、调高这条线，交常浩批。
+const CLAUDE_LIMIT = 44_000; // 2026-11-30 瘦身后 40,066 字节 × 1.1（取整）；D 节缩完第 10 节后再按新大小下调
+test('增长报警线：拼装后的 Claude 全局指令不超过瘦身后大小 +10%', () => {
+  const size = Buffer.byteLength(composed('claude'));
+  assert.ok(size <= CLAUDE_LIMIT, `Claude 全局指令 ${size} 字节，超过报警线 ${CLAUDE_LIMIT}`);
 });
