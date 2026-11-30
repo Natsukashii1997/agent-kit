@@ -187,7 +187,7 @@ test('keep 片段原样保留：替换表写什么（数字、NUL、keep 的一�
 
 // 瘦身后的增长报警线（批阅单第 5 项）：拼装后的 Claude 全局指令超过这条线就报错。
 // 线 = 瘦身后实际大小 × 1.1，只当增长的绊线，不当目标：超了不强制删，在 PR 里写一句为什么、调高这条线，交常浩批。
-const CLAUDE_LIMIT = 44_000; // 2026-11-30 瘦身后 40,066 字节 × 1.1（取整）；D 节缩完第 10 节后再按新大小下调
+const CLAUDE_LIMIT = 43_100; // 2026-11-30 D 节缩完第 10 节后 39,218 字节 × 1.1（取整到百）；上一条线 44,000（瘦身后 40,066 字节）
 test('增长报警线：拼装后的 Claude 全局指令不超过瘦身后大小 +10%', () => {
   const size = Buffer.byteLength(composed('claude'));
   assert.ok(size <= CLAUDE_LIMIT, `Claude 全局指令 ${size} 字节，超过报警线 ${CLAUDE_LIMIT}`);
