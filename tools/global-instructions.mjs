@@ -72,6 +72,8 @@ export function loadReplace(dir = SHARED_DIR) {
   // keep 保护 AI 自己说的「我」，不是可选项：缺了、空了都不装（#181 审查 P2-05）
   const keep = data.keep;
   if (!Array.isArray(keep) || !keep.length || !keep.every(isText)) return { error: `${file} 的 keep 缺了、是空的，或有不是非空字符串的项` };
+  // 占位记号用 NUL 拼成，替换表里出现 NUL 就可能改坏记号（#181 审查 P3-01）
+  if ([...data.codex.flat(), ...keep].some(v => v.includes('\0'))) return { error: `${file} 里有不可见的 NUL 字符（\\u0000），删掉再装` };
   return { pairs: data.codex, keep };
 }
 

@@ -104,7 +104,7 @@ test('共用部分：Codex 那份按替换表换掉「我」和 Claude 专有的
   for (const bad of ['我定', '找我', '第 15 节', 'Artifact 规范']) assert.ok(!codex.includes(bad), `Codex 那份还有「${bad}」`);
 });
 
-test('替换表缺了或不合法：Codex 拼装报错、--apply 不写，不静默降级（#181 审查 P1-02/P1-03）', () => {
+test('替换表缺了或不合法：Codex 拼装报错、--apply 不写，不静默降级（#181 审查 P1-02/P1-03、P3-01）', () => {
   const mk = replace => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-shared-'));
     for (const f of fs.readdirSync(SHARED_DIR)) if (f.endsWith('.md')) fs.copyFileSync(path.join(SHARED_DIR, f), path.join(dir, f));
@@ -122,6 +122,9 @@ test('替换表缺了或不合法：Codex 拼装报错、--apply 不写，不静
     缺keep: ['{"codex": [["我", "常浩"]]}', /keep/],
     keep是null: ['{"codex": [["我", "常浩"]], "keep": null}', /keep/],
     keep空: ['{"codex": [["我", "常浩"]], "keep": []}', /keep/],
+    原文含NUL: ['{"codex": [["\\u0000", "x"]], "keep": ["我"]}', /NUL/],
+    替换成含NUL: ['{"codex": [["我", "常\\u0000浩"]], "keep": ["我"]}', /NUL/],
+    keep含NUL: ['{"codex": [["我", "常浩"]], "keep": ["我\\u0000"]}', /NUL/],
   };
   const base = fs.readFileSync(path.join(KIT, 'global', 'codex', 'AGENTS.md'), 'utf8');
   for (const [name, [replace, re]] of Object.entries(cases)) {

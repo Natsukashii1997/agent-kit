@@ -166,9 +166,12 @@ function checkHooks({ home, run, env, dir }) {
   // 装的是状态目录 runtime/ 里的副本（hook 脚本、钩子读的 .md 如交接卡格式、LESSONS.md）：仓库里改了 hooks/ 或 LESSONS.md（比如加了新坑的「触发」行），要重装才生效
   const runtime = path.join(dir, 'runtime');
   let stale = [];
-  // 只要还有任何一个 agent-kit 钩子装着（或运行目录还在），就查副本：只留上下文提醒时它也读 runtime 里的交接卡格式（#181 审查 P2-04）
-  if (hasGuard || hasRemind || hasSkill || hasNudge || hasPrecheck || hasOrganize || hasHandoff || hasWrapup || fs.existsSync(runtime)) {
-    const files = ['LESSONS.md', ...fs.readdirSync(path.join(KIT, 'hooks'), { recursive: true }).filter(f => (f.endsWith('.mjs') || f.endsWith('.py') || f.endsWith('.md')) && !f.includes('__pycache__')).map(f => path.join('hooks', f))];
+  const files = ['LESSONS.md', ...fs.readdirSync(path.join(KIT, 'hooks'), { recursive: true }).filter(f => (f.endsWith('.mjs') || f.endsWith('.py') || f.endsWith('.md')) && !f.includes('__pycache__')).map(f => path.join('hooks', f))];
+  // 只要 Claude 或 Codex 的任何一个事件里还有任何一条命令指向 agent-kit 钩子脚本（成对的只剩一处也算），或运行目录还在，就查副本（#181 审查 P2-04）
+  const kitScripts = files.filter(f => f.endsWith('.mjs') || f.endsWith('.py'));
+  const everyCmd = obj => Object.values(obj?.hooks || {}).flatMap(gs => (Array.isArray(gs) ? gs : []).flatMap(g => (g.hooks || []).map(h => h.command || '')));
+  const anyKitHook = [...everyCmd(settings), ...everyCmd(codexHooks)].some(c => kitScripts.some(f => c.includes(f)));
+  if (anyKitHook || fs.existsSync(runtime)) {
     stale = files.filter(f => readText(path.join(KIT, f)) !== readText(path.join(runtime, f)));
     results.push(
       stale.length

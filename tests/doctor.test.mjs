@@ -104,6 +104,33 @@ test('只留上下文提醒钩子、别的都删了：运行目录里的交接�
   assert.ok(r.detail[0].includes('交接卡格式.md'));
 });
 
+test('只剩 Codex 的钩子、Claude 的都删了，运行目录也删了：照样报（#181 审查 P2-04 第 3 轮）', () => {
+  const home = fakeHome();
+  const dir = stateOf(home);
+  const file = path.join(home, '.claude', 'settings.json');
+  const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+  delete s.hooks;
+  fs.writeFileSync(file, JSON.stringify(s));
+  assert.ok(fs.readFileSync(path.join(home, '.codex', 'hooks.json'), 'utf8').includes('hooks/guard-git.mjs'));
+  fs.rmSync(path.join(dir, 'runtime'), { recursive: true });
+  const r = byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), '已装的 hook 与仓库一致');
+  assert.equal(r?.status, 'warn');
+});
+
+test('Claude 上下文提醒只剩工具调用后一处、别的都删了，运行目录也删了：照样报（#181 审查 P2-04 第 3 轮）', () => {
+  const home = fakeHome();
+  const dir = stateOf(home);
+  const file = path.join(home, '.claude', 'settings.json');
+  const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+  s.hooks = { PostToolUse: s.hooks.PostToolUse.map(g => ({ ...g, hooks: g.hooks.filter(h => h.command.includes('context-handoff')) })).filter(g => g.hooks.length) };
+  assert.equal(s.hooks.PostToolUse.length, 1);
+  fs.writeFileSync(file, JSON.stringify(s));
+  fs.writeFileSync(path.join(home, '.codex', 'hooks.json'), '{}');
+  fs.rmSync(path.join(dir, 'runtime'), { recursive: true });
+  const r = byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), '已装的 hook 与仓库一致');
+  assert.equal(r?.status, 'warn');
+});
+
 test('钩子读的 .md（交接卡格式）在运行目录里缺了或过期：也提示重装（#181 审查 P2-04）', () => {
   const home = fakeHome();
   const dir = stateOf(home);
