@@ -20,8 +20,9 @@ export const RULES = {
 };
 // 截取 *At 字段当日期时间显示，或把 ISO 的 T 换成空格：多半把 UTC 当成了北京时间
 const TIME = [/\b\w*(?:At|_at)\.slice\(\s*(?:0\s*,\s*1[06]|5\s*,\s*16|11\s*,\s*16)\s*\)/, /\.replace\(\s*["']T["']\s*,\s*["'] ["']\s*\)/];
-// 行内注释以「北京时间」开头的放行（// 北京时间、/* 北京时间 */；.vue、.svelte 模板里用 <!-- 北京时间 -->）；写在字符串里不算
-const timeOk = text => comments(text).some(c => c.trimStart().startsWith('北京时间'));
+// 这一行的注释正文以「北京时间」开头的放行（// 北京时间、/* 北京时间 */；.vue、.svelte 模板里用 <!-- 北京时间 -->）；写在字符串里不算。
+// bodies 是 commentScanner 给出的这一行的注释正文
+const timeOk = bodies => bodies.some(c => c.trimStart().startsWith('北京时间'));
 const LISTEN_OK = /\.listen\(\s*[\w.]+\s*,\s*['"]127\.0\.0\.1['"]/;
 // 测试文件里临时起的服务（server.listen(0, '127.0.0.1')）不是入口，G-07 的 listen、origin 两条不查（常浩 2026-11-27 定）：
 // 文件名带 .test. / .spec.，或在 test/、tests/、__tests__/ 目录下。时间显示等别的规则照查
@@ -167,32 +168,82 @@ const COMPARE = /^(?:#{2,4} |- )改前改后功能对照/gm;
 // 新加的窄屏写法（只查 scan 目录里、本分支相对 origin/main 新加的行）：max-width 断点、grid-cols-1 后接 sm/md/lg 前缀、汉堡菜单和底部标签栏组件名
 const MOBILE = [/@media[^{]*\(\s*max-width/i, /\bgrid-cols-1\s+(?:sm|md|lg):/, /\b(?:Hamburger|BottomTab|BottomNav)\w*/];
 // 放行标记要写在这一行的注释里（//、/* */、JSX 的 {/* */}、<!-- -->），写在字符串、变量里不算
-const mobileOk = text => comments(text).some(c => c.includes('手机版已点名'));
+const mobileOk = bodies => bodies.some(c => c.includes('手机版已点名'));
 // 「只做电脑版」除了 checkRules.exts，还查样式和模板文件
 const UI_EXTRA = ['.css', '.scss', '.less', '.vue', '.svelte', '.html'];
 
-// 一行里真注释的正文（//、/* */、<!-- -->），引号（' " `）里的不算（#187 审查 P2-01）。只看这一行：跨行的块注释、
-// 正则字面量里的 //、HTML 正文里的撇号会让这里认不出注释，结果是多报、不会漏报
-export function comments(line) {
-  const out = [];
-  let quote = '';
-  for (let i = 0; i < line.length; i += 1) {
-    const c = line[i];
-    if (quote) {
-      if (c === '\\') i += 1;
-      else if (c === quote) quote = '';
-      continue;
+// 按语言认真注释（#187 审查 P2-01、P2-05）：commentScanner(文件名) 返回一个函数，按顺序一行行喂进去，每行返回这一行的注释正文。
+// 跨行的块注释、.vue/.svelte/.html 里 <script>、<style> 区域、js 的模板字符串跨行，都记着状态接着认。
+// - js（.js .ts .jsx .tsx 等，和 <script> 里）：引号外的 // 和 /* */。同一行前面有 JSX 标签、注释又紧跟在标签或文字后面的，
+//   在 JSX 正文里是文字不是注释，不认；JSX 里点名写 {/* 手机版已点名 */}。
+// - css（.css 和 <style> 里）：引号外的 /* */；url(https://…) 的 // 不是注释。scss、less 再认行首或空白后、括号外的 //。
+// - html（.html .vue .svelte 的模板部分）：<!-- -->；标签里（属性、网址）的不算。
+// 认不准的宁可不认，结果是多报、不会漏报：正则字面量、模板字符串里的 ${…}、JSX 正文里的撇号不细分。
+const LANG = { '.css': 'css', '.scss': 'scss', '.less': 'scss', '.sass': 'scss', '.html': 'html', '.htm': 'html', '.vue': 'html', '.svelte': 'html' };
+// js 注释前面同一行的代码：没有 JSX 标签就认；有标签的，紧跟在 { 或 ; , ( ) [ ] = : ? & | 这些 JS 符号后面才认
+const jsCommentOk = code => {
+  const before = code.trimEnd();
+  return !/<\/?[A-Za-z]|\/>/.test(before) || /[{;,()[\]=:?&|]$/.test(before);
+};
+export function commentScanner(file) {
+  const home = LANG[path.extname(file).toLowerCase()] ?? 'js';
+  const st = { mode: home, block: '', quote: '', tag: null };
+  return line => {
+    const out = [];
+    let code = '', paren = 0, i = 0;
+    // 收一段注释正文，返回注释后面的下标；这一行没关上的记进 st.block，下一行接着收
+    const take = (from, close) => {
+      const end = line.indexOf(close, from);
+      out.push(line.slice(from, end < 0 ? line.length : end));
+      if (end < 0) { st.block = close; return line.length; }
+      return end + close.length;
+    };
+    if (st.block) { const close = st.block; st.block = ''; i = take(0, close); }
+    while (i < line.length) {
+      const c = line[i];
+      if (st.mode === 'html') {
+        if (st.tag) {
+          st.tag.text += c;
+          if (st.tag.quote) { if (c === st.tag.quote) st.tag.quote = ''; }
+          else if (c === '"' || c === "'") st.tag.quote = c;
+          else if (c === '>') {
+            const { name, text } = st.tag;
+            st.tag = null;
+            if (name === 'script') st.mode = 'js';
+            else if (name === 'style') st.mode = /\blang\s*=\s*["']?(?:scss|less|sass)\b/i.test(text) ? 'scss' : 'css';
+          }
+          i += 1;
+          continue;
+        }
+        if (line.startsWith('<!--', i)) { i = take(i + 4, '-->'); continue; }
+        const m = c === '<' && /^<(\/?)([A-Za-z][\w-]*)/.exec(line.slice(i, i + 40));
+        if (m) { st.tag = { name: m[1] ? '' : m[2].toLowerCase(), quote: '', text: '' }; i += m[0].length; continue; }
+        i += 1;
+        continue;
+      }
+      if (st.quote) {
+        if (c === '\\') i += 1;
+        else if (c === st.quote) st.quote = '';
+        i += 1;
+        continue;
+      }
+      // .vue/.svelte/.html 的 <script>、<style> 到 </script>、</style> 为止，回到模板
+      if (home === 'html' && c === '<' && /^<\/(?:script|style)\b/i.test(line.slice(i, i + 10))) { st.mode = 'html'; continue; }
+      if (c === '"' || c === "'" || (c === '`' && st.mode === 'js')) { st.quote = c; i += 1; continue; }
+      if (line.startsWith('/*', i) && (st.mode !== 'js' || jsCommentOk(code))) { i = take(i + 2, '*/'); continue; }
+      if (line.startsWith('//', i)) {
+        const ok = st.mode === 'js' ? jsCommentOk(code) : st.mode === 'scss' && paren === 0 && (i === 0 || /\s/.test(line[i - 1]));
+        if (ok) { out.push(line.slice(i + 2)); break; }
+      }
+      if (c === '(') paren += 1;
+      else if (c === ')') paren = Math.max(0, paren - 1);
+      code += c;
+      i += 1;
     }
-    if (c === "'" || c === '"' || c === '`') { quote = c; continue; }
-    const [open, close] = line.startsWith('//', i) ? ['//', ''] : line.startsWith('/*', i) ? ['/*', '*/'] : line.startsWith('<!--', i) ? ['<!--', '-->'] : [];
-    if (!open) continue;
-    const start = i + open.length;
-    const end = close ? line.indexOf(close, start) : -1;
-    out.push(line.slice(start, end < 0 ? line.length : end));
-    if (end < 0) break;
-    i = end + close.length - 1;
-  }
-  return out;
+    // 单引号、双引号不跨行；js 的模板字符串可以
+    if (st.quote !== '`') st.quote = '';
+    return out;
+  };
 }
 
 function files(dir, exts, skipDirs) {
@@ -214,8 +265,10 @@ export function checkRules(root, config = readConfig(root, Object.keys(RULES)).c
     const src = fs.readFileSync(file, 'utf8');
     const lines = src.split('\n');
     const isTest = TEST_FILE.test(path.relative(root, file).split(path.sep).join('/'));
+    const scanComments = commentScanner(file);
     lines.forEach((text, i) => {
-      if (TIME.some(r => r.test(text)) && !timeOk(text)) hit(file, i + 1, 'time', text);
+      const bodies = scanComments(text);
+      if (TIME.some(r => r.test(text)) && !timeOk(bodies)) hit(file, i + 1, 'time', text);
       if (!isTest && text.includes('.listen(') && !LISTEN_OK.test(text)) hit(file, i + 1, 'listen', text);
     });
     const at = lines.findIndex(text => text.includes('.listen('));
@@ -330,9 +383,9 @@ function checkDesktopOnly(root, hit, git, base, { scan, exts, skipDirs }) {
   const dirs = scan.map(d => d.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '')).map(d => (d === '.' ? '' : d));
   const uiExts = [...new Set([...exts, ...UI_EXTRA])];
   const isUi = file => uiExts.includes(path.extname(file)) && dirs.some(d => !d || file.startsWith(`${d}/`)) && !file.split('/').some(part => skipDirs.includes(part));
-  const check = (file, line, text) => {
-    if (MOBILE.some(r => r.test(text)) && !mobileOk(text)) hit(path.join(root, file), line, 'desktop', text);
-  };
+  // 新加的行先按文件收齐，再整份读进来按顺序认注释（这一行在 .vue 的哪个区域、是不是在跨行注释里，要看前面的行）
+  const added = new Map();
+  const add = (file, line, text) => { if (MOBILE.some(r => r.test(text))) added.set(file, [...(added.get(file) ?? []), [line, text]]); };
   // 文件头（diff --git / --- / +++）只在 hunk 外认；进了 @@ 以后，+ 开头的都是新加的源码行，哪怕源码本身以「++ 」开头。
   // 前缀写死成 a/ b/：用户开了 diff.noprefix、diff.mnemonicPrefix 也照样按 b/ 切出文件名
   let file = null, line = 0, inHunk = false;
@@ -352,15 +405,19 @@ function checkDesktopOnly(root, hit, git, base, { scan, exts, skipDirs }) {
     const hunk = text.match(/^@@ -\S+ \+(\d+)/);
     if (hunk) { line = Number(hunk[1]); continue; }
     if (!file || !isUi(file)) continue;
-    if (text.startsWith('+')) check(file, line++, text.slice(1));
+    if (text.startsWith('+')) add(file, line++, text.slice(1));
     else if (!text.startsWith('-') && !text.startsWith('\\')) line++;
   }
   // 只读普通文件：符号链接本身不是源码（git 只记它指向哪），不跟过去读（lstat）；读不了的跳过，不让整个检查崩掉、拦下推送
   const isFile = f => { try { return fs.lstatSync(path.join(root, f)).isFile(); } catch { return false; } };
-  for (const untracked of untrackedFiles(git).filter(f => isUi(f) && isFile(f))) {
-    let src;
-    try { src = fs.readFileSync(path.join(root, untracked), 'utf8'); } catch { continue; }
-    src.split('\n').forEach((text, i) => check(untracked, i + 1, text));
+  const read = f => { try { return isFile(f) ? fs.readFileSync(path.join(root, f), 'utf8').split('\n') : null; } catch { return null; } };
+  for (const untracked of untrackedFiles(git).filter(f => isUi(f) && isFile(f))) (read(untracked) ?? []).forEach((text, i) => add(untracked, i + 1, text));
+  for (const [file, rows] of added) {
+    const scanComments = commentScanner(file);
+    // diff 比的是工作区，行号和工作区的文件对得上；读不了（符号链接、权限）的退回只看这一行
+    const lines = read(file);
+    const bodies = lines ? lines.map(scanComments) : null;
+    for (const [line, text] of rows) if (!mobileOk(bodies ? bodies[line - 1] ?? [] : commentScanner(file)(text))) hit(path.join(root, file), line, 'desktop', text);
   }
 }
 

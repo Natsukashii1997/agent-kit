@@ -505,8 +505,8 @@ test('放行注释按语言认（#187 审查 P2-05）：CSS、HTML 里网址的 
     '@media (max-width: 602px) {} // 手机版已点名',
   ].map((text, i) => `src/a.css:${[1, 3][i]} ${text}`).concat([
     'src/App.vue:15 @media (max-width: 2px) { .x { background: url(https://e.com/x) } } .y { content: "手机版已点名"; }',
-    'src/App.vue:3   <div>/* 手机版已点名 */<BottomNav /></div>',
-    'src/App.vue:5   <a href=https://example.com>手机版已点名</a><BottomNav />',
+    'src/App.vue:3 <div>/* 手机版已点名 */<BottomNav /></div>',
+    'src/App.vue:5 <a href=https://example.com>手机版已点名</a><BottomNav />',
     "src/App.vue:10 const n = h(HamburgerMenu); const s = '// 手机版已点名';",
     'src/j.tsx:1 <div>/* 手机版已点名 */<BottomNav /></div>',
     'src/j.tsx:4 <div>text /* 手机版已点名 */ <BottomNav /></div>',
