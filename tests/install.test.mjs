@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { branchProblem, copyRuntime, installLocks, realWriteDir, RUNTIME_KEEP, releaseInstallLock, takeInstallLock, takeInstallLocks, ensureHandoffConfig, ensureOrganizeConfig, isOurHook, main, mergeHooks, mergeRules, ourHookGroups, ourPromptGroups, ourStartGroups, remindChangedAt, selfTest } from '../tools/install.mjs';
+import { branchProblem, copyRuntime, installLocks, linkedSettings, realDir, RUNTIME_KEEP, releaseInstallLock, takeInstallLock, takeInstallLocks, ensureHandoffConfig, ensureOrganizeConfig, isOurHook, main, mergeHooks, mergeRules, ourHookGroups, ourPromptGroups, ourStartGroups, remindChangedAt, selfTest } from '../tools/install.mjs';
 
 const quiet = fn => {
   const log = console.log;
@@ -515,7 +515,45 @@ test('安装锁的范围（#141 审查 P1-04）：要写的地方各一把——
   assert.deepEqual(installLocks(alias, { AGENT_KIT_STATE_DIR: a }, {}, 'darwin'), installLocks(home, { AGENT_KIT_STATE_DIR: a }, {}, 'darwin'));
 });
 
-test('安装锁跟着设置文件的符号链接走（#141 审查 P1-04）：两个 home 的 settings.json、hooks.json、agent-kit.rules 或 rules 目录链到同一处，第一个持锁时第二个拒装、共享文件不动', () => {
+test('设置文件是符号链接就拒装（#141 审查 P1-04）：settings.json、hooks.json、agent-kit.rules 本身是链接（绝对、相对、指向不存在的位置、套在目录链接里），什么都不写；--only 只查要装的那边', () => {
+  const tryMain = (home, env, extra = []) => {
+    let err = '';
+    const log = console.error;
+    console.error = m => (err += m);
+    try {
+      return { code: main(['--apply', '--allow-any-branch', ...extra], home, env), err };
+    } finally {
+      console.error = log;
+    }
+  };
+  const mk = p => fs.mkdirSync(p, { recursive: true });
+  const cases = {
+    'settings.json 绝对链接': (h, s) => { mk(path.join(h, '.claude')); fs.writeFileSync(path.join(s, 'settings.json'), '{}\n'); fs.symlinkSync(path.join(s, 'settings.json'), path.join(h, '.claude', 'settings.json')); return 'claude'; },
+    'hooks.json 相对链接': (h, s) => { mk(path.join(h, '.codex')); fs.writeFileSync(path.join(s, 'hooks.json'), '{}\n'); fs.symlinkSync(path.relative(path.join(h, '.codex'), path.join(s, 'hooks.json')), path.join(h, '.codex', 'hooks.json')); return 'codex'; },
+    'agent-kit.rules 指向还不存在的文件': (h, s) => { mk(path.join(h, '.codex', 'rules')); fs.symlinkSync(path.join(s, 'agent-kit.rules'), path.join(h, '.codex', 'rules', 'agent-kit.rules')); return 'codex'; },
+    // 上一轮审查复现的组合：rules 目录是链接，里面的 agent-kit.rules 又是相对链接
+    'rules 目录链接里套相对文件链接': (h, s) => { mk(path.join(h, '.codex')); mk(path.join(s, 'rules')); mk(path.join(s, 'real')); fs.symlinkSync(path.join(s, 'rules'), path.join(h, '.codex', 'rules')); try { fs.symlinkSync('../real/agent-kit.rules', path.join(s, 'rules', 'agent-kit.rules')); } catch {} return 'codex'; },
+  };
+  for (const [label, link] of Object.entries(cases)) {
+    const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-shared-'));
+    const h = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
+    const side = link(h, shared);
+    const env = { AGENT_KIT_STATE_DIR: path.join(h, 'state') };
+    assert.ok(linkedSettings(h, env).length, label);
+    const snap = () => fs.readdirSync(shared, { recursive: true }).sort().map(f => [f, fs.statSync(path.join(shared, f), { throwIfNoEntry: false })?.isFile() ? fs.readFileSync(path.join(shared, f), 'utf8') : null]);
+    const before = snap();
+    const r = tryMain(h, env);
+    assert.equal(r.code, 1, label);
+    assert.match(r.err, /设置文件是符号链接，安装不支持/, label);
+    assert.ok(!fs.existsSync(path.join(h, 'state')), `${label}：没拿锁、没写运行目录`);
+    assert.deepEqual(snap(), before, `${label}：链接指向的位置一点没动`);
+    // --only 另一边：不查这一边的链接
+    const otherSide = side === 'claude' ? 'codex' : 'claude';
+    assert.deepEqual(linkedSettings(h, env, { claude: otherSide === 'claude', codex: otherSide === 'codex' }), [], `${label}：--only ${otherSide} 不查`);
+  }
+});
+
+test('上级目录是符号链接照常装（#141 审查 P1-04）：两个 home 的 rules 目录或 CODEX_HOME 链到同一处，锁加在真实目录上，第一个持锁时第二个拒装', () => {
   const tryMain = (home, env) => {
     let err = '';
     const log = console.error;
@@ -528,10 +566,8 @@ test('安装锁跟着设置文件的符号链接走（#141 审查 P1-04）：两
   };
   const mk = p => fs.mkdirSync(p, { recursive: true });
   const cases = {
-    'settings.json 链到同一个文件': (h, shared) => { mk(path.join(h, '.claude')); fs.writeFileSync(path.join(shared, 'settings.json'), '{}\n'); fs.symlinkSync(path.join(shared, 'settings.json'), path.join(h, '.claude', 'settings.json')); return path.join(shared, 'settings.json'); },
-    'hooks.json 链到同一个文件': (h, shared) => { mk(path.join(h, '.codex')); fs.writeFileSync(path.join(shared, 'hooks.json'), '{}\n'); fs.symlinkSync(path.join(shared, 'hooks.json'), path.join(h, '.codex', 'hooks.json')); return path.join(shared, 'hooks.json'); },
-    'agent-kit.rules 链到同一个文件（还不存在）': (h, shared) => { mk(path.join(h, '.codex', 'rules')); fs.symlinkSync(path.join(shared, 'agent-kit.rules'), path.join(h, '.codex', 'rules', 'agent-kit.rules')); return path.join(shared, 'agent-kit.rules'); },
-    'rules 目录链到同一个目录': (h, shared) => { mk(path.join(h, '.codex')); mk(path.join(shared, 'rules')); fs.symlinkSync(path.join(shared, 'rules'), path.join(h, '.codex', 'rules')); return path.join(shared, 'rules', 'agent-kit.rules'); },
+    'rules 目录链到同一个目录': (h, s) => { mk(path.join(h, '.codex')); mk(path.join(s, 'rules')); fs.symlinkSync(path.join(s, 'rules'), path.join(h, '.codex', 'rules')); return path.join(s, 'rules'); },
+    '.codex 相对链接到同一个目录': (h, s) => { mk(path.join(s, 'codex')); fs.symlinkSync(path.relative(h, path.join(s, 'codex')), path.join(h, '.codex')); return path.join(s, 'codex'); },
   };
   for (const [label, link] of Object.entries(cases)) {
     const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-shared-'));
@@ -539,30 +575,39 @@ test('安装锁跟着设置文件的符号链接走（#141 审查 P1-04）：两
     let target;
     for (const h of [h1, h2]) target = link(h, shared);
     const env = h => ({ AGENT_KIT_STATE_DIR: path.join(h, 'state') });
-    assert.ok(installLocks(h1, env(h1)).some(l => l.dir === fs.realpathSync(path.dirname(target))), `${label}：锁加在共享位置`);
+    assert.ok(installLocks(h1, env(h1)).some(l => l.dir === fs.realpathSync(target)), `${label}：锁加在共享位置`);
     const held = takeInstallLocks(installLocks(h1, env(h1)));
     assert.ok(held.got, label);
-    const before = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
+    const before = fs.readdirSync(target).sort();
     const r = tryMain(h2, env(h2));
     assert.equal(r.code, 1, label);
     assert.match(r.err, /另一个安装正在跑/, label);
-    assert.equal(fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null, before, `${label}：共享文件没被第二个安装写`);
+    assert.deepEqual(fs.readdirSync(target).sort(), before, `${label}：共享目录没被第二个安装写`);
     assert.ok(!fs.existsSync(path.join(h2, 'state', 'runtime')), `${label}：第二个安装没进写入阶段`);
     for (const g of held.got) releaseInstallLock(g.dir, g.token, g.name);
   }
 });
 
-test('realWriteDir（#141 审查 P1-04）：文件是链接（含指向不存在的位置、多层链接）顺着走到底，父目录取真实路径，还没建的接在最近的已存在上级后面', () => {
+test('CODEX_HOME 就是 ~/.claude（#141 审查）：两边锁落在同一个目录、只拿一次，自己不挡自己', () => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-')));
+  const env = { CODEX_HOME: path.join(home, '.claude'), AGENT_KIT_STATE_DIR: path.join(home, 'state') };
+  const locks = installLocks(home, env, {}, 'darwin');
+  assert.equal(locks.filter(l => l.dir === path.join(home, '.claude')).length, 1);
+  const held = takeInstallLocks(locks);
+  assert.ok(held.got);
+  for (const g of held.got) releaseInstallLock(g.dir, g.token, g.name);
+});
+
+test('realDir：目录链接取真实路径，还没建的接在最近的已存在上级后面，半路是悬空链接就报错', () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ak-rw-')));
   fs.mkdirSync(path.join(root, 'real'));
-  fs.symlinkSync(path.join(root, 'real', 'f'), path.join(root, 'l1'));
-  fs.symlinkSync(path.join(root, 'l1'), path.join(root, 'l2'));
-  assert.equal(realWriteDir(path.join(root, 'l2')), path.join(root, 'real'), '多层、指向还不存在的文件');
   fs.symlinkSync(path.join(root, 'real'), path.join(root, 'dirlink'));
-  assert.equal(realWriteDir(path.join(root, 'dirlink', 'x.json')), path.join(root, 'real'), '上级目录是链接');
-  assert.equal(realWriteDir(path.join(root, 'no', 'such', 'x.json')), path.join(root, 'no', 'such'), '上级还没建');
-  fs.symlinkSync(path.join(root, 'loop'), path.join(root, 'loop'));
-  assert.throws(() => realWriteDir(path.join(root, 'loop')), /符号链接层数太多/);
+  assert.equal(realDir(path.join(root, 'dirlink')), path.join(root, 'real'), '目录是链接');
+  fs.symlinkSync('real', path.join(root, 'rel'));
+  assert.equal(realDir(path.join(root, 'rel', 'sub')), path.join(root, 'real', 'sub'), '相对目录链接、下面还没建');
+  assert.equal(realDir(path.join(root, 'no', 'such')), path.join(root, 'no', 'such'), '上级还没建');
+  fs.symlinkSync(path.join(root, 'gone'), path.join(root, 'dangling'));
+  assert.throws(() => realDir(path.join(root, 'dangling', 'rules')), /指向不存在位置的符号链接/);
 });
 
 test('安装锁的范围（#141 审查 P1-04）：同一 home 换状态目录或 XDG_STATE_HOME、不同 home 共用 CODEX_HOME 或状态目录，都拿不到；拿不齐时已拿的放掉、什么都不写', () => {

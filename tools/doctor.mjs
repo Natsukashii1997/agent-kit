@@ -601,9 +601,9 @@ function checkRepoHooks({ config, env, home, run, dir }) {
   return results;
 }
 
-export const FIXED_REF = /^(?:git-hooks-v\d+|[0-9a-f]{40})$/;
+export const FIXED_REF = /^[0-9a-f]{40}$/;
 
-// CI 上要跑规则检查的仓库检出 agent-kit 的固定标签（#133）。标签里的共用实现和本仓库当前的不一样时，本机推送前查的和 CI 查的不是同一版
+// CI 上要跑规则检查的仓库检出 agent-kit 的固定提交（#133）。那个提交里的共用实现和本仓库当前的不一样时，本机推送前查的和 CI 查的不是同一版
 function checkCiRefs(repos, run) {
   const used = [];
   for (const repo of repos) {
@@ -623,31 +623,13 @@ function checkCiRefs(repos, run) {
       const r = run('git', ['-C', KIT, 'show', `${u.ref}:${f}`]);
       return r.code !== 0 || r.stdout !== readText(path.join(KIT, f));
     });
-    if (diff.length) stale.push(`${u.repo}（${u.file}）用 agent-kit ${u.ref}：${diff.join('、')} 和本仓库当前的不一样（取不到也算）。本机推送前查的和 CI 查的不是同一版：给 agent-kit 打新标签，改这个仓库 CI 的 ref`);
+    if (diff.length) stale.push(`${u.repo}（${u.file}）用 agent-kit ${u.ref}：${diff.join('、')} 和本仓库当前的不一样（取不到也算）。本机推送前查的和 CI 查的不是同一版：把这个仓库 CI 的 ref 改成 agent-kit main 当前的完整提交号`);
   }
-  // ref 要是固定版本：git-hooks-vN 标签或完整提交号。写 main 这类会动的分支，CI 用的版本会跟着变，本机和 CI 查的哪天对不上看不出（#141 审查 P2-08）
-  for (const u of used.filter(u => u.ref && !FIXED_REF.test(u.ref))) stale.push(`${u.repo}（${u.file}）检出 agent-kit 用的 ref「${u.ref}」不是固定版本：写成 git-hooks-vN 标签或完整提交号`);
-  // 标签名固定不等于标签不会动：GitHub 上的标签被删了重建，CI 检出的是新的那个，本机比的还是旧的。逐个核对远端标签指向的提交
-  // 和本机的是不是同一个；完整提交号不会变，不用核（#141 第 3 轮审查 P2-08）
-  // 查的是 workflow 里写的那个仓库（CI 实际检出的），不是本机 agent-kit 的 origin（可能是 fork 或镜像）（#141 审查 P2-08）
-  const tagged = new Map(used.filter(u => u.ref && /^git-hooks-v\d+$/.test(u.ref)).map(u => [`${u.repository}\0${u.ref}`, u]));
-  for (const u of tagged.values()) stale.push(...checkRemoteTag(u.repository, u.ref, run));
-  for (const u of noRef) stale.push(`${u.repo}（${u.file}）检出 agent-kit 没写 ref：用的是默认分支的最新版，本机推送前查的和 CI 查的对不上时看不出来。写成固定标签`);
+  // ref 只认完整提交号（常浩 2026-11-29 定，#141 审查 P2-08）：分支会跟着动；标签名固定，GitHub 上也能被删了重建、指到别的提交，
+  // 本机比的那版就不是 CI 跑的那版。提交号不会变，不用联网核对
+  for (const u of used.filter(u => u.ref && !FIXED_REF.test(u.ref))) stale.push(`${u.repo}（${u.file}）检出 agent-kit 用的 ref「${u.ref}」不是完整提交号：分支和标签都可能被移动，改成 40 位提交号`);
+  for (const u of noRef) stale.push(`${u.repo}（${u.file}）检出 agent-kit 没写 ref：用的是默认分支的最新版，本机推送前查的和 CI 查的对不上时看不出来。写成完整提交号`);
   return stale.length ? { name, status: 'warn', detail: stale } : { name, status: 'ok', detail: [`${used.map(u => `${u.repo} 用 ${u.ref}`).join('、')}，和本仓库当前的共用实现一致`] };
-}
-
-// GitHub 上 <所有者/仓库> 的标签指向的提交（附注标签取它指着的提交）和本机的比；连不上、远端没有、对不上都返回一条提示，一致返回空。
-// 这只说明体检这一刻一致，之后标签再被移动要等下次体检才看得出（#141 审查 P2-08）
-function checkRemoteTag(repository, ref, run) {
-  const remote = run('git', ['-C', KIT, 'ls-remote', `https://github.com/${repository}.git`, `refs/tags/${ref}`, `refs/tags/${ref}^{}`], { timeout: 30000 });
-  if (remote.code !== 0) return [`没核对 GitHub 上 ${repository} 的标签 ${ref} 指向哪里：git ls-remote 跑不通（退出码 ${remote.code}），CI 检出的是不是本机这版不确定（查不全）`];
-  const lines = remote.stdout.split('\n').map(l => l.split('\t')).filter(x => x.length === 2);
-  const hit = lines.find(x => x[1] === `refs/tags/${ref}^{}`) || lines.find(x => x[1] === `refs/tags/${ref}`);
-  if (!hit) return [`GitHub 上 ${repository} 没有标签 ${ref}：用它的 CI 检出会失败。推上去：git -C "${KIT}" push origin ${ref}`];
-  const local = run('git', ['-C', KIT, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
-  const mine = local.code === 0 ? local.stdout.trim() : '';
-  if (mine === hit[0]) return [];
-  return [`GitHub 上 ${repository} 的标签 ${ref} 指向 ${hit[0].slice(0, 7)}，本机的${mine ? `指向 ${mine.slice(0, 7)}` : '没有这个标签'}：标签被改过或本机没拉，CI 跑的和上面比的不是同一版。先 git -C "${KIT}" fetch --tags --force 再查；标签被人移动过的，改打新的 git-hooks-vN`];
 }
 
 // workflow 里检出 agent-kit 的每一步：{ repository（所有者/agent-kit）, ref（没写给 null）}。同一步 with: 里键的顺序随意，中间夹别的键也认（#141 审查）

@@ -404,31 +404,45 @@ export function settingsFiles(home, env) {
   return { claude: path.join(home, '.claude', 'settings.json'), codexHooks: path.join(codexHome, 'hooks.json'), codexRules: path.join(codexHome, 'rules', 'agent-kit.rules') };
 }
 
-// 写 file 时真正落在哪个目录：file 本身是符号链接就顺着链接走（指向不存在的位置也照走，writeFileSync 会在那里建文件），
-// 再取父目录的真实路径；父目录还没建的，取最近一个已存在的上级的真实路径再接上没建的那几段（#141 审查 P1-04）
-export function realWriteDir(file, depth = 0) {
-  if (depth > 40) throw new Error(`${file}：符号链接层数太多，查不出最终写到哪里`);
-  let st = null;
-  try {
-    st = fs.lstatSync(file);
-  } catch {}
-  if (st?.isSymbolicLink()) return realWriteDir(path.resolve(path.dirname(file), fs.readlinkSync(file)), depth + 1);
-  let dir = path.dirname(path.resolve(file));
+// 目录 dir 的真实路径；还没建的，取最近一个已存在的上级的真实路径再接上没建的那几段。
+// 半路碰到指向不存在位置的符号链接就报错：后面建目录会撞上它，也算不准最终写到哪里
+export function realDir(dir) {
   const rest = [];
   while (!fs.existsSync(dir) && path.dirname(dir) !== dir) {
+    let link = false;
+    try {
+      link = fs.lstatSync(dir).isSymbolicLink();
+    } catch {}
+    if (link) throw new Error(`${dir} 是指向不存在位置的符号链接`);
     rest.unshift(path.basename(dir));
     dir = path.dirname(dir);
   }
   return path.join(fs.realpathSync(dir), ...rest);
 }
 
+// 设置文件本身是符号链接的，安装拒装（#141 审查 P1-04）：顺着文件链接去算锁该加在哪，相对链接、链接套目录链接的组合
+// 一轮轮算漏，不如不支持。目录（~/.claude、CODEX_HOME、rules）是链接照常装：目录取真实路径，怎么组合都算得准
+export function linkedSettings(home, env, { claude = true, codex = true } = {}) {
+  const f = settingsFiles(home, env);
+  const list = [...(claude ? [f.claude] : []), ...(codex ? [f.codexHooks, f.codexRules] : [])];
+  return list.filter(p => {
+    try {
+      return fs.lstatSync(p).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  });
+}
+
 // 锁加在哪：这次要写的每个地方各一把（#141 审查 P1-04）。
 // - Claude 设置目录 <home>/.claude、Codex 设置目录 CODEX_HOME（默认 <home>/.codex）、状态目录（运行目录、备份、manifest 在这里）；
-// - 每个要写的设置文件真正落在的目录：settings.json、hooks.json、rules/agent-kit.rules 本身或上级是符号链接、指到共享位置时，
-//   两个 home 写的是同一个文件，锁也要加在同一处。
+// - 每个要写的设置文件所在目录的真实路径：上级目录是符号链接、指到共享位置时，两个 home 写的是同一个文件，锁也要加在同一处。
+//   设置文件本身是链接的，在这里就拒装（见 linkedSettings）。
 // 锁跟着写入目标走，不跟着 AGENT_KIT_STATE_DIR、XDG_STATE_HOME 这类会变的设置走。所有锁目录取真实路径后去重（同一个目录
 // 只拿一次，不会自己挡自己），按路径排序，固定先后。返回 [{ dir, name }]；状态目录里叫 install.lock，别处叫 agent-kit-install.lock
 export function installLocks(home, env, { claude = true, codex = true } = {}, platform = process.platform) {
+  const linked = linkedSettings(home, env, { claude, codex });
+  if (linked.length) throw new Error(`这些设置文件是符号链接，安装不支持：${linked.join('、')}。先删掉链接、把它指向的文件复制到原位置再装`);
   const files = settingsFiles(home, env);
   const list = [{ at: path.join(stateDir(env, platform, home), 'install.lock'), name: 'install.lock' }];
   const other = 'agent-kit-install.lock';
@@ -436,7 +450,7 @@ export function installLocks(home, env, { claude = true, codex = true } = {}, pl
   if (codex) list.push({ at: path.join(path.dirname(files.codexHooks), other) }, { at: files.codexHooks }, { at: files.codexRules });
   const seen = new Map();
   for (const l of list) {
-    const dir = realWriteDir(l.at);
+    const dir = realDir(path.dirname(path.resolve(l.at)));
     const name = l.name || other;
     const key = path.join(dir, name);
     // 状态目录和设置目录是同一个目录时，两个名字各留一把也没关系：都是 mkdir 排他，只是多一把
@@ -497,7 +511,7 @@ export function main(argv = process.argv.slice(2), home = os.homedir(), env = pr
   try {
     locks = installLocks(home, env, { claude: !only || only === 'claude', codex: !only || only === 'codex' });
   } catch (err) {
-    console.error(`算不出安装要写到哪里，这次什么都没改：${err.message}`);
+    console.error(`安装停下，这次什么都没改：${err.message}`);
     return 1;
   }
   const lock = takeInstallLocks(locks);

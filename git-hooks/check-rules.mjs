@@ -1,6 +1,6 @@
 // 通用规则检查（各仓库共用一份）：只查机器能判定的几条（AGENTS.md「规则」；全局坑 G-02、G-07、G-08；LESSONS「升级」行；大改动的改前改后对照）。
 // 扫哪些目录、允许哪些依赖、关掉哪几条，写在被检查仓库的 scripts/hooks.json（写法见 config.mjs），不在这里改。
-// 推送前由 pre-push.mjs 调用；CI 上要跑的仓库检出 agent-kit 的固定标签后跑：node <agent-kit>/git-hooks/check-rules.mjs <仓库根目录>
+// 推送前由 pre-push.mjs 调用；CI 上要跑的仓库检出 agent-kit 的固定提交后跑：node <agent-kit>/git-hooks/check-rules.mjs <仓库根目录>
 // 项目长出自己的硬规矩、且能机检的，先问是不是各仓库都适用：适用的照 RULES 的样子往下加，只一个仓库用的写进那个仓库自己的测试。
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';

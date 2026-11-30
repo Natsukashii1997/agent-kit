@@ -281,60 +281,40 @@ test('仓库钩子查真生效（#133）：目录不在、不能执行报 ✗，
   assert.equal(ok.status, 'ok', ok.detail.join('\n'));
   assert.match(ok.detail[0], /3 处设了 core\.hooksPath 的检出都能跑，其中转发 4 个/);
 
-  // CI 检出 agent-kit 固定标签跑规则检查：标签里的共用实现和本仓库当前的不一样就报 ⚠
+  // CI 检出 agent-kit 固定提交跑规则检查：那个提交里的共用实现和本仓库当前的不一样就报 ⚠
   const ci = repo('CI仓库');
   fs.mkdirSync(path.join(ci, '.github', 'workflows'), { recursive: true });
   const wf = ref => fs.writeFileSync(path.join(ci, '.github', 'workflows', 'check.yml'), `steps:\n  - uses: actions/checkout@v4\n    with:\n      repository: Natsukashii1997/agent-kit\n      ref: ${ref}\n      path: .agent-kit\n`);
-  // 远端标签：测试里不联网，ls-remote 和本机 rev-parse 都给假的；默认两边一致
-  const SHA = 'a'.repeat(40);
-  const lsRemoteUrls = [];
-  let remoteTags = { code: 0, stdout: tag => `${'b'.repeat(40)}\trefs/tags/${tag}\n${SHA}\trefs/tags/${tag}^{}\n` };
-  const withTag = (cmd, args, opts) => {
-    if (args[2] === 'show' && args[3].startsWith('git-hooks-v9:')) return { code: 0, stdout: fs.readFileSync(path.join(KIT, args[3].slice('git-hooks-v9:'.length)), 'utf8'), stderr: '' };
-    if (args[2] === 'ls-remote') {
-      lsRemoteUrls.push(args[3]);
-      return { code: remoteTags.code, stdout: remoteTags.code ? '' : remoteTags.stdout(args[4].slice('refs/tags/'.length)), stderr: '' };
-    }
-    if (args[2] === 'rev-parse' && /^git-hooks-v\d+\^\{commit\}$/.test(args.at(-1))) return { code: 0, stdout: `${SHA}\n`, stderr: '' };
+  // 假的 git show：SAME 提交里的共用实现和本仓库当前的一样，OLD 的取不到；联网的命令一律记下来，不该有
+  const SAME = 'a'.repeat(40);
+  const OLD = 'b'.repeat(40);
+  const net = [];
+  const fake = (cmd, args, opts) => {
+    if (['ls-remote', 'fetch'].includes(args[2])) net.push(args[2]);
+    for (const ref of [SAME, 'git-hooks-v9', 'main']) if (args[2] === 'show' && args[3].startsWith(`${ref}:`)) return { code: 0, stdout: fs.readFileSync(path.join(KIT, args[3].slice(ref.length + 1)), 'utf8'), stderr: '' };
     return realRun(cmd, args, opts);
   };
-  const ciCheck = run => byName(runDoctor({ home, env: {}, dir, run, config: { workRoot: work, projectsFile } }), 'CI 用的共用规则检查版本');
-  wf('git-hooks-v9');
-  assert.equal(ciCheck(withTag).status, 'ok');
-  // 核对的是 workflow 里写的仓库，不是本机 agent-kit 的 origin（#141 审查 P2-08）
-  assert.deepEqual([...new Set(lsRemoteUrls)], ['https://github.com/Natsukashii1997/agent-kit.git']);
-  // GitHub 上的标签被删了重建、指向别的提交：本机比的那版不是 CI 跑的那版（#141 第 3 轮审查 P2-08）
-  remoteTags = { code: 0, stdout: tag => `${'c'.repeat(40)}\trefs/tags/${tag}\n` };
-  const moved = ciCheck(withTag);
-  assert.equal(moved.status, 'warn');
-  assert.match(moved.detail.join('\n'), /GitHub 上 Natsukashii1997\/agent-kit 的标签 git-hooks-v9 指向 ccccccc，本机的指向 aaaaaaa：标签被改过或本机没拉/);
-  remoteTags = { code: 0, stdout: () => '' };
-  assert.match(ciCheck(withTag).detail.join('\n'), /GitHub 上 Natsukashii1997\/agent-kit 没有标签 git-hooks-v9：用它的 CI 检出会失败/);
-  remoteTags = { code: 128, stdout: () => '' };
-  assert.match(ciCheck(withTag).detail.join('\n'), /没核对 GitHub 上 Natsukashii1997\/agent-kit 的标签 git-hooks-v9 指向哪里.*查不全/);
-  remoteTags = { code: 0, stdout: tag => `${SHA}\trefs/tags/${tag}\n` };
-  assert.equal(ciCheck(withTag).status, 'ok', '轻量标签：直接比它指的提交');
-  // 完整提交号不会动，不去核远端
-  let asked = 0;
-  const countLs = (cmd, args, opts) => (args[2] === 'ls-remote' ? (asked += 1, { code: 128, stdout: '', stderr: '' }) : args[2] === 'show' && args[3].startsWith(`${SHA}:`) ? { code: 0, stdout: fs.readFileSync(path.join(KIT, args[3].slice(41)), 'utf8'), stderr: '' } : realRun(cmd, args, opts));
-  wf(SHA);
-  assert.equal(ciCheck(countLs).status, 'ok');
-  assert.equal(asked, 0);
-  wf('git-hooks-v99');
-  const stale = ciCheck(withTag);
+  const ciCheck = () => byName(runDoctor({ home, env: {}, dir, run: fake, config: { workRoot: work, projectsFile } }), 'CI 用的共用规则检查版本');
+  wf(SAME);
+  assert.equal(ciCheck().status, 'ok');
+  assert.deepEqual(net, [], '完整提交号不会动，不联网核对');
+  wf(OLD);
+  const stale = ciCheck();
   assert.equal(stale.status, 'warn');
-  assert.match(stale.detail[0], /CI仓库（\.github\/workflows\/check\.yml）用 agent-kit git-hooks-v99：git-hooks\/check-rules\.mjs、git-hooks\/config\.mjs 和本仓库当前的不一样/);
+  assert.match(stale.detail[0], /CI仓库（\.github\/workflows\/check\.yml）用 agent-kit b{40}：git-hooks\/check-rules\.mjs、git-hooks\/config\.mjs 和本仓库当前的不一样.*改成 agent-kit main 当前的完整提交号/);
   // with: 里键的顺序随意、中间夹别的键也认；没写 ref 的报 ⚠（#141 审查）
-  fs.writeFileSync(path.join(ci, '.github', 'workflows', 'check.yml'), 'steps:\n  - uses: actions/checkout@v4\n    with:\n      ref: git-hooks-v9\n      token: x\n      repository: Natsukashii1997/agent-kit\n      path: .agent-kit\n');
-  assert.equal(ciCheck(withTag).status, 'ok');
+  fs.writeFileSync(path.join(ci, '.github', 'workflows', 'check.yml'), `steps:\n  - uses: actions/checkout@v4\n    with:\n      ref: ${SAME}\n      token: x\n      repository: Natsukashii1997/agent-kit\n      path: .agent-kit\n`);
+  assert.equal(ciCheck().status, 'ok');
   fs.writeFileSync(path.join(ci, '.github', 'workflows', 'check.yml'), 'steps:\n  - uses: actions/checkout@v4\n    with:\n      repository: Natsukashii1997/agent-kit\n      path: .agent-kit\n  - run: echo\n    with:\n      ref: 别的步骤的\n');
-  assert.match(ciCheck(withTag).detail.join('\n'), /检出 agent-kit 没写 ref/);
-  // 写会动的分支：内容一样也报，CI 用的版本会跟着 main 变（#141 审查 P2-08）
-  const onMain = (cmd, args, opts) => (args[2] === 'show' && args[3].startsWith('main:') ? { code: 0, stdout: fs.readFileSync(path.join(KIT, args[3].slice('main:'.length)), 'utf8'), stderr: '' } : realRun(cmd, args, opts));
-  wf('main');
-  const moving = ciCheck(onMain);
-  assert.equal(moving.status, 'warn');
-  assert.match(moving.detail.join('\n'), /ref「main」不是固定版本：写成 git-hooks-vN 标签或完整提交号/);
+  assert.match(ciCheck().detail.join('\n'), /检出 agent-kit 没写 ref.*写成完整提交号/);
+  // 分支、标签内容一样也报：分支会跟着动，标签在 GitHub 上能被删了重建（#141 审查 P2-08，常浩定只认提交号）
+  for (const ref of ['main', 'git-hooks-v9']) {
+    wf(ref);
+    const moving = ciCheck();
+    assert.equal(moving.status, 'warn', ref);
+    assert.match(moving.detail.join('\n'), new RegExp(`ref「${ref}」不是完整提交号：分支和标签都可能被移动`), ref);
+  }
+  assert.deepEqual(net, []);
 });
 
 test('仓库钩子：pre-push、commit-msg 分别查，只缺一个也报 ✗；worktree 列不出、core.hooksPath 读不出报「查不全」（#141 审查 P1-02、P2-02）', () => {
