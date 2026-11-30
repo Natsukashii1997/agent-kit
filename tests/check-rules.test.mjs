@@ -301,9 +301,11 @@ test('只做电脑版（my-skills#157 审查）：放行标记要在注释里；
   write('apps/web/tests/App.test.tsx', '<HamburgerMenu />\n');
   write('apps/web/src2/Other.tsx', '<HamburgerMenu />\n');
   git('add', '-A');
+  // 第 3 行：标签后面的 // 在 JSX 正文里是文字不是注释（#187 审查 P2-05），要写 {/* 手机版已点名 */}
   assert.deepEqual(only(root, 'desktop'), [
     "src/flag.tsx:1 const label = '手机版已点名'; const m = <HamburgerMenu />;",
     'src/flag.tsx:2 const t = `手机版已点名 ${x}`; <BottomNav />',
+    'src/flag.tsx:3 <BottomNav /> // 手机版已点名',
     'src/inc.ts:2 <HamburgerMenu />',
   ]);
   write('scripts/hooks.json', JSON.stringify({ checkRules: { scan: ['./apps/web/src/'] } }));
@@ -405,6 +407,7 @@ test('放行标记要在真注释里（#187 审查 P2-01）：字符串里写「
   assert.deepEqual(only(root, 'desktop'), [
     "src/m.tsx:1 /* 普通说明 */ const label = '手机版已点名'; <HamburgerMenu />",
     "src/m.tsx:2 const label = '<!-- 手机版已点名 -->'; <HamburgerMenu />",
+    'src/m.tsx:3 const u = "http://x"; <BottomNav /> // 手机版已点名',
   ]);
   assert.deepEqual(only(root, 'time'), [
     "src/t.js:1 const l = '<!-- 北京时间 -->'; show(item.createdAt.slice(0, 16));",
@@ -463,4 +466,64 @@ test('.vue、.svelte 里的 .listen( 和 .js 里一样按 G-07 查（默认扩�
   const { root, write } = tempRoot(t);
   write('src/Bus.vue', "<script>bus.listen('msg', fn);</script>\n");
   assert.deepEqual(kinds(root), ['src/Bus.vue:1 listen', 'src/Bus.vue:1 origin']);
+});
+
+test('放行注释按语言认（#187 审查 P2-05）：CSS、HTML 里网址的 //、JSX 正文里的 /* */ 不是注释；.vue 的 <script>、<style> 按 js、css 认', t => {
+  const { root, write, git } = gitRepo(t);
+  write('src/App.vue', '<template>\n  <div>ok</div>\n</template>\n<script>\nconst a = 1;\n</script>\n<style lang="scss">\n.a {}\n</style>\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  // 已跟踪的 .vue：新加的行在哪个区域，要看整个文件
+  write('src/App.vue', [
+    '<template>',
+    '  <div>ok</div>',
+    '  <div>/* 手机版已点名 */<BottomNav /></div>',
+    '  <BottomNav /> <!-- 手机版已点名 -->',
+    '  <a href=https://example.com>手机版已点名</a><BottomNav />',
+    '</template>',
+    '<script>',
+    'const a = 1;',
+    'const m = h(HamburgerMenu); // 手机版已点名',
+    "const n = h(HamburgerMenu); const s = '// 手机版已点名';",
+    '</script>',
+    '<style lang="scss">',
+    '.a {}',
+    '@media (max-width: 1px) {} // 手机版已点名',
+    '@media (max-width: 2px) { .x { background: url(https://e.com/x) } } .y { content: "手机版已点名"; }',
+    '</style>',
+  ].join('\n') + '\n');
+  write('src/a.css', '@media (max-width: 600px) { .x { background: url(https://example.com/x); content: "手机版已点名"; } }\n@media (max-width: 601px) {} /* 手机版已点名 */\n@media (max-width: 602px) {} // 手机版已点名\n');
+  write('src/j.tsx', [
+    '<div>/* 手机版已点名 */<BottomNav /></div>',
+    '<div>{/* 手机版已点名 */}<BottomNav /></div>',
+    'const m = isMobile ? <BottomNav /> : null; // 手机版已点名',
+    '<div>text /* 手机版已点名 */ <BottomNav /></div>',
+  ].join('\n') + '\n');
+  write('src/p.html', '<p>说明</p><nav class="BottomNav"></nav> <!-- 手机版已点名 -->\n<a title="<!-- 手机版已点名 -->" class="BottomNav"></a>\n<style>@media (max-width: 1px) {} /* 手机版已点名 */</style>\n');
+  assert.deepEqual(only(root, 'desktop'), [
+    '@media (max-width: 600px) { .x { background: url(https://example.com/x); content: "手机版已点名"; } }',
+    '@media (max-width: 602px) {} // 手机版已点名',
+  ].map((text, i) => `src/a.css:${[1, 3][i]} ${text}`).concat([
+    'src/App.vue:15 @media (max-width: 2px) { .x { background: url(https://e.com/x) } } .y { content: "手机版已点名"; }',
+    'src/App.vue:3   <div>/* 手机版已点名 */<BottomNav /></div>',
+    'src/App.vue:5   <a href=https://example.com>手机版已点名</a><BottomNav />',
+    "src/App.vue:10 const n = h(HamburgerMenu); const s = '// 手机版已点名';",
+    'src/j.tsx:1 <div>/* 手机版已点名 */<BottomNav /></div>',
+    'src/j.tsx:4 <div>text /* 手机版已点名 */ <BottomNav /></div>',
+    'src/p.html:2 <a title="<!-- 手机版已点名 -->" class="BottomNav"></a>',
+  ]).sort());
+});
+
+test('时间截取的放行注释按语言认（#187 审查 P2-05）：Vue 模板里网址后面的「北京时间」不放行，<script> 里的 // 北京时间 放行', t => {
+  const { root, write } = tempRoot(t);
+  write('src/T.vue', [
+    '<template><span>{{ item.createdAt.slice(0, 16) }}</span><a href=https://example.com>北京时间</a></template>',
+    '<template><span>{{ item.createdAt.slice(0, 16) }}</span><a href=//北京时间.cn>链接</a></template>',
+    '<template><span>{{ item.createdAt.slice(0, 16) }}</span> <!-- 北京时间 --></template>',
+    '<script>',
+    'const t = item.createdAt.slice(0, 16); // 北京时间',
+    'const u = item.createdAt.slice(0, 16); // 先截取，北京时间',
+    '</script>',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['src/T.vue:1 time', 'src/T.vue:2 time', 'src/T.vue:6 time']);
 });
