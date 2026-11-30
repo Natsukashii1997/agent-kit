@@ -285,23 +285,37 @@ test('仓库钩子查真生效（#133）：目录不在、不能执行报 ✗，
   const ci = repo('CI仓库');
   fs.mkdirSync(path.join(ci, '.github', 'workflows'), { recursive: true });
   const wf = ref => fs.writeFileSync(path.join(ci, '.github', 'workflows', 'check.yml'), `steps:\n  - uses: actions/checkout@v4\n    with:\n      repository: Natsukashii1997/agent-kit\n      ref: ${ref}\n      path: .agent-kit\n`);
-  // 假的 git show：SAME 提交里的共用实现和本仓库当前的一样，OLD 的取不到；联网的命令一律记下来，不该有
-  const SAME = 'a'.repeat(40);
-  const OLD = 'b'.repeat(40);
+  // 对象类型用真的 git 查本仓库（HEAD 是提交、HEAD^{tree} 是 tree）；文件内容用假的 git show：SAME、TREE 都给出和本仓库当前一样的内容，
+  // 这样 tree 那条只能靠类型检查拦下（#141 审查 P2-11）。OLD 也是真提交，但假的 git show 给不一样的内容
+  const revParse = r => spawnSync('git', ['-C', KIT, 'rev-parse', r], { encoding: 'utf8' }).stdout.trim();
+  const SAME = revParse('HEAD');
+  const TREE = revParse('HEAD^{tree}');
+  const OLD = SAME;
   const net = [];
+  let oldContent = false;
   const fake = (cmd, args, opts) => {
     if (['ls-remote', 'fetch'].includes(args[2])) net.push(args[2]);
-    for (const ref of [SAME, 'git-hooks-v9', 'main']) if (args[2] === 'show' && args[3].startsWith(`${ref}:`)) return { code: 0, stdout: fs.readFileSync(path.join(KIT, args[3].slice(ref.length + 1)), 'utf8'), stderr: '' };
+    if (args[2] === 'show' && oldContent && args[3].startsWith(`${OLD}:`)) return { code: 0, stdout: '旧版本\n', stderr: '' };
+    for (const ref of [SAME, TREE, 'git-hooks-v9', 'main']) if (args[2] === 'show' && args[3].startsWith(`${ref}:`)) return { code: 0, stdout: fs.readFileSync(path.join(KIT, args[3].slice(ref.length + 1)), 'utf8'), stderr: '' };
     return realRun(cmd, args, opts);
   };
   const ciCheck = () => byName(runDoctor({ home, env: {}, dir, run: fake, config: { workRoot: work, projectsFile } }), 'CI 用的共用规则检查版本');
   wf(SAME);
-  assert.equal(ciCheck().status, 'ok');
+  assert.equal(ciCheck().status, 'ok', ciCheck().detail.join('\n'));
   assert.deepEqual(net, [], '完整提交号不会动，不联网核对');
+  oldContent = true;
   wf(OLD);
   const stale = ciCheck();
   assert.equal(stale.status, 'warn');
-  assert.match(stale.detail[0], /CI仓库（\.github\/workflows\/check\.yml）用 agent-kit b{40}：git-hooks\/check-rules\.mjs、git-hooks\/config\.mjs 和本仓库当前的不一样.*改成 agent-kit main 当前的完整提交号/);
+  assert.match(stale.detail[0], /CI仓库（\.github\/workflows\/check\.yml）用 agent-kit [0-9a-f]{40}：git-hooks\/check-rules\.mjs、git-hooks\/config\.mjs 和本仓库当前的不一样.*改成 agent-kit main 当前的完整提交号/);
+  oldContent = false;
+  // 40 位但不是提交：tree 对象号内容比得上也报；本机找不到的报（#141 审查 P2-11）
+  wf(TREE);
+  assert.match(ciCheck().detail.join('\n'), /是 tree 对象，不是提交：CI 检出不了/);
+  wf('0'.repeat(39) + '1');
+  assert.match(ciCheck().detail.join('\n'), /在本机 agent-kit 里找不到：提交号写错，或本机没拉到这个提交/);
+  wf(SAME.toUpperCase());
+  assert.match(ciCheck().detail.join('\n'), /有大写字母：改成 git rev-parse 输出的小写写法/);
   // with: 里键的顺序随意、中间夹别的键也认；没写 ref 的报 ⚠（#141 审查）
   fs.writeFileSync(path.join(ci, '.github', 'workflows', 'check.yml'), `steps:\n  - uses: actions/checkout@v4\n    with:\n      ref: ${SAME}\n      token: x\n      repository: Natsukashii1997/agent-kit\n      path: .agent-kit\n`);
   assert.equal(ciCheck().status, 'ok');

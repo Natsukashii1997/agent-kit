@@ -618,16 +618,31 @@ function checkCiRefs(repos, run) {
   const noRef = used.filter(u => !u.ref);
   const files = ['git-hooks/check-rules.mjs', 'git-hooks/config.mjs'];
   const stale = [];
+  // ref 只认完整提交号（常浩 2026-11-29 定，#141 审查 P2-08）：分支会跟着动；标签名固定，GitHub 上也能被删了重建、指到别的提交，
+  // 本机比的那版就不是 CI 跑的那版。提交号不会变，不用联网核对。
+  // 40 位十六进制不一定是提交：tree 对象号也能 git show <号>:<文件>，内容比得上，CI 却检出不了，所以先查对象类型（#141 审查 P2-11）。
+  // 只认 git 输出的小写写法：大写本机 git 认，CI 的 checkout 认不认没核实过，按不认报
   for (const u of used.filter(u => u.ref)) {
+    const where = `${u.repo}（${u.file}）检出 agent-kit 用的 ref「${u.ref}」`;
+    if (!FIXED_REF.test(u.ref)) {
+      stale.push(/^[0-9a-f]{40}$/i.test(u.ref) ? `${where}有大写字母：改成 git rev-parse 输出的小写写法` : `${where}不是完整提交号：分支和标签都可能被移动，改成 40 位提交号`);
+      continue;
+    }
+    const type = run('git', ['-C', KIT, 'cat-file', '-t', u.ref]);
+    if (type.code !== 0) {
+      stale.push(`${where}在本机 agent-kit 里找不到：提交号写错，或本机没拉到这个提交（先 git -C "${KIT}" fetch 再查）`);
+      continue;
+    }
+    if (type.stdout.trim() !== 'commit') {
+      stale.push(`${where}是 ${type.stdout.trim()} 对象，不是提交：CI 检出不了，改成提交号（git rev-parse 某个提交得到的那个）`);
+      continue;
+    }
     const diff = files.filter(f => {
       const r = run('git', ['-C', KIT, 'show', `${u.ref}:${f}`]);
       return r.code !== 0 || r.stdout !== readText(path.join(KIT, f));
     });
     if (diff.length) stale.push(`${u.repo}（${u.file}）用 agent-kit ${u.ref}：${diff.join('、')} 和本仓库当前的不一样（取不到也算）。本机推送前查的和 CI 查的不是同一版：把这个仓库 CI 的 ref 改成 agent-kit main 当前的完整提交号`);
   }
-  // ref 只认完整提交号（常浩 2026-11-29 定，#141 审查 P2-08）：分支会跟着动；标签名固定，GitHub 上也能被删了重建、指到别的提交，
-  // 本机比的那版就不是 CI 跑的那版。提交号不会变，不用联网核对
-  for (const u of used.filter(u => u.ref && !FIXED_REF.test(u.ref))) stale.push(`${u.repo}（${u.file}）检出 agent-kit 用的 ref「${u.ref}」不是完整提交号：分支和标签都可能被移动，改成 40 位提交号`);
   for (const u of noRef) stale.push(`${u.repo}（${u.file}）检出 agent-kit 没写 ref：用的是默认分支的最新版，本机推送前查的和 CI 查的对不上时看不出来。写成完整提交号`);
   return stale.length ? { name, status: 'warn', detail: stale } : { name, status: 'ok', detail: [`${used.map(u => `${u.repo} 用 ${u.ref}`).join('、')}，和本仓库当前的共用实现一致`] };
 }
