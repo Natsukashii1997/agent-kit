@@ -232,3 +232,127 @@ test('大改动没写改前改后对照会报错；没到阈值、已新增对�
   write('scripts/hooks.json', JSON.stringify({ checkRules: { off: ['bigchange'] } }));
   assert.deepEqual(big(), [], '关掉了就不查');
 });
+
+// 只看本分支改动的检查（只做电脑版、改前改后对照）要一个临时 git 仓库。用例从 my-skills 骨架 #157（7d5beeb）搬来，scan 改由 hooks.json 配置（agent-kit#186）
+function gitRepo(t) {
+  const repo = tempRoot(t, 'check-rules-git-');
+  repo.git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo.root, stdio: 'pipe', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  repo.git('init', '-q', '-b', 'main');
+  return repo;
+}
+const only = (root, kind) => checkRules(root).filter(v => v.kind === kind).map(v => `${v.file}:${v.line} ${v.text}`).sort();
+
+test('只做电脑版：scan 里本分支新加的窄屏写法会报（中文、带空格的文件名，已跟踪和未跟踪都查）；已有的、点名要手机版的、scan 以外、没有 origin/main 时不报', t => {
+  const { root, write, git } = gitRepo(t);
+  const mobile = () => only(root, 'desktop');
+  // 已有项目里原本就有的响应式代码：不报
+  write('src/old.css', '.a { color: red; }\n@media (max-width: 768px) { .a { display: none; } }\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  write('src/old.css', '.a { color: blue; }\n@media (max-width: 768px) { .a { display: none; } }\n');
+  write('src/page.tsx', '<div className="grid grid-cols-1 md:grid-cols-3">\n<HamburgerMenu />\n<div className="grid grid-cols-3">\n<BottomTabBar /> {/* 手机版已点名 */}\n');
+  assert.deepEqual(mobile(), [], '没有 origin/main 时跳过');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  write('src/new.scss', '.b { width: 1440px; }\n@media screen and (max-width: 600px) { .b { width: 100%; } }\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'ui');
+  write('src/page.tsx', '<div className="grid grid-cols-1 md:grid-cols-3">\n<HamburgerMenu />\n<div className="grid grid-cols-3">\n<BottomTabBar /> {/* 手机版已点名 */}\n<BottomNav />\n');
+  write('src/首页 样式.css', '.c { color: red; }\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'zh');
+  write('src/首页 样式.css', '.c { color: red; }\n@media (max-width: 500px) { .c { color: blue; } }\n');
+  write('server/views/新 页面.vue', '<BottomNavBar />\n');
+  // scan 以外的（测试、文档里写的样例）、node_modules 里的不查
+  write('tests/ui.test.mjs', "const s = '<BottomNav />';\n");
+  write('docs/示例.html', '<style>@media (max-width: 600px) {}</style>\n');
+  write('src/node_modules/lib/x.css', '@media (max-width: 600px) {}\n');
+  const all = [
+    'server/views/新 页面.vue:1 <BottomNavBar />',
+    'src/new.scss:2 @media screen and (max-width: 600px) { .b { width: 100%; } }',
+    'src/page.tsx:1 <div className="grid grid-cols-1 md:grid-cols-3">',
+    'src/page.tsx:2 <HamburgerMenu />',
+    'src/page.tsx:5 <BottomNav />',
+    'src/首页 样式.css:2 @media (max-width: 500px) { .c { color: blue; } }',
+  ];
+  assert.deepEqual(mobile(), all);
+  // 用户全局开了 diff.noprefix（文件头没有 b/）也照样认出文件名
+  process.env.GIT_CONFIG_PARAMETERS = "'diff.noprefix=true' 'diff.mnemonicPrefix=true'";
+  try { assert.deepEqual(mobile(), all); } finally { delete process.env.GIT_CONFIG_PARAMETERS; }
+  // 范围跟别的检查一样读 hooks.json 的 checkRules.scan；off 能关掉
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { scan: ['server'] } }));
+  assert.deepEqual(mobile(), ['server/views/新 页面.vue:1 <BottomNavBar />']);
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { off: ['desktop'] } }));
+  assert.deepEqual(mobile(), [], '关掉了就不查');
+});
+
+test('只做电脑版（my-skills#157 审查）：放行标记要在注释里；新加的源码以「++ 」开头不打断解析；scan 支持多层目录', t => {
+  const { root, write, git } = gitRepo(t);
+  write('README.md', 'x\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  write('src/flag.tsx', [
+    "const label = '手机版已点名'; const m = <HamburgerMenu />;",
+    'const t = `手机版已点名 ${x}`; <BottomNav />',
+    '<BottomNav /> // 手机版已点名',
+    '<BottomTabBar /> {/* 手机版已点名 */}',
+  ].join('\n') + '\n');
+  write('src/flag.html', '<nav class="BottomNav"></nav> <!-- 手机版已点名 -->\n');
+  // 新加的第一行本身以「++ 」开头，diff 里显示成「+++ x;」，不能被当成文件头
+  write('src/inc.ts', '++ x;\n<HamburgerMenu />\n');
+  // 多层 scan 目录；同级的 tests、名字相近的 src2 不查
+  write('apps/web/src/App.tsx', '<HamburgerMenu />\n');
+  write('apps/web/tests/App.test.tsx', '<HamburgerMenu />\n');
+  write('apps/web/src2/Other.tsx', '<HamburgerMenu />\n');
+  git('add', '-A');
+  assert.deepEqual(only(root, 'desktop'), [
+    "src/flag.tsx:1 const label = '手机版已点名'; const m = <HamburgerMenu />;",
+    'src/flag.tsx:2 const t = `手机版已点名 ${x}`; <BottomNav />',
+    'src/inc.ts:2 <HamburgerMenu />',
+  ]);
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { scan: ['./apps/web/src/'] } }));
+  assert.deepEqual(only(root, 'desktop'), ['apps/web/src/App.tsx:1 <HamburgerMenu />']);
+});
+
+test('找不到本分支起点（origin/main 和 HEAD 不相连）：报 nobase，改前改后对照不再静默当成通过', t => {
+  const { root, write, git } = gitRepo(t);
+  for (let i = 0; i < 120; i += 1) write(`src/m${i}.js`, 'export const v = 1;\n');
+  write('src/page.tsx', '<HamburgerMenu />\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'big');
+  assert.deepEqual(only(root, 'nobase'), [], '没有 origin/main：新项目还没有远端，照旧跳过');
+  // origin/main 指向一段和 HEAD 不相连的历史（浅克隆、远端历史被改写）
+  git('switch', '-q', '--orphan', 'other');
+  git('commit', '-q', '--allow-empty', '-m', 'unrelated');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git('switch', '-q', '-f', 'main');
+  const found = checkRules(root).filter(v => ['nobase', 'bigchange', 'desktop'].includes(v.kind));
+  assert.deepEqual(found.map(v => v.kind), ['nobase']);
+  assert.match(found[0].rule, /不能当成通过/);
+  // 两条依赖起点的检查都关掉了，就不用找起点；nobase 自己也能关
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { off: ['bigchange', 'desktop'] } }));
+  assert.deepEqual(only(root, 'nobase'), []);
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { off: ['nobase'] } }));
+  assert.deepEqual(only(root, 'nobase'), []);
+});
+
+test('浅克隆的 CI（actions/checkout 默认只拉一层）：推到 main、拉取请求两种检出都不报 nobase', t => {
+  const { root: up, write, git } = gitRepo(t);
+  write('src/a.js', 'export const v = 1;\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'one');
+  write('src/a.js', 'export const v = 2;\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'two');
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: up, encoding: 'utf8' }).trim();
+  // 照 actions/checkout 的做法：init、fetch --depth=1 一个提交到指定的远端引用、检出
+  for (const ref of ['refs/remotes/origin/main', 'refs/remotes/pull/1/merge']) {
+    const { root } = tempRoot(t, 'check-rules-ci-');
+    const run = (...args) => execFileSync('git', args, { cwd: root, stdio: 'pipe', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+    run('init', '-q');
+    run('fetch', '-q', '--depth=1', `file://${up}`, `+${sha}:${ref}`);
+    run('checkout', '-q', '--detach', ref);
+    assert.deepEqual(checkRules(root).map(v => v.kind), [], ref);
+  }
+});
+
+test('默认扩展名含 .vue、.svelte：组件里的时间截取也查（agent-kit#186 评论）', t => {
+  const { root, write } = tempRoot(t);
+  write('src/List.vue', '<template>{{ item.createdAt.slice(0, 16) }}</template>\n');
+  write('src/Row.svelte', '<span>{row.updatedAt.slice(11, 16)}</span> <!-- 北京时间 -->\n');
+  write('src/Row2.svelte', '<span>{row.updatedAt.slice(11, 16)}</span>\n');
+  assert.deepEqual(kinds(root), ['src/List.vue:1 time', 'src/Row2.svelte:1 time']);
+});
