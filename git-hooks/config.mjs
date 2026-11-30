@@ -5,9 +5,9 @@
 //   "prePushTests": "npm test",                 推送前跑的测试命令，交给 sh -c；全量超过 3 分钟的只放快的部分
 //   "checkRules": false,                        不跑规则检查；或写成下面的对象，只写和默认值不同的项
 //   "checkRules": {
-//     "scan": ["src", "server"],                扫 G-02、G-07 的源码目录，不存在的跳过
+//     "scan": ["src", "server"],                扫 G-02、G-07 和「只做电脑版」的源码目录，不存在的跳过；可以写多层路径如 apps/web/src
 //     "scanSh": ["scripts", "bin"],             扫 G-08 的 shell 脚本目录
-//     "exts": [".js", ".ts"],                   源码扩展名
+//     "exts": [".js", ".ts"],                   源码扩展名（「只做电脑版」另外还查 .css .scss .less .vue .svelte .html）
 //     "skipDirs": ["node_modules"],             目录名等于这些的整个跳过
 //     "allowedDeps": ["@playwright/test"],      package.json 依赖白名单，要加依赖先改这里并在交接里说明理由
 //     "off": ["listen", "origin"]               关掉的规则（名字见 check-rules.mjs 的 RULES），在「说明」里写为什么
@@ -36,7 +36,7 @@ export const DEFAULTS = {
   checkRules: {
     scan: ['src', 'server'],
     scanSh: ['scripts', 'bin'],
-    exts: ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx'],
+    exts: ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.vue', '.svelte'],
     skipDirs: ['node_modules'],
     allowedDeps: [],
     off: [],
