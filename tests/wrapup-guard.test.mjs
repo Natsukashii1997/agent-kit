@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { asksReply, closing, hasWrapTool, judge, lastTurn, LOG_FILE, OFF_FILE, run } from '../hooks/wrapup-guard.mjs';
+import { asksReply, asksReplyBeyondStart, closing, hasWrapTool, judge, lastTurn, LOG_FILE, OFF_FILE, run } from '../hooks/wrapup-guard.mjs';
 
 const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'wrapup-guard.mjs');
 const WRAP = 'mcp__ccd_turn__wrap_up';
@@ -127,6 +127,16 @@ test('交接卡：待点击的卡成功创建才放行；自动启动失败后�
   assert.equal(verdict([user('x'), card, said(close('等你操作', next))]), 'block', '没有工具结果');
   const other = used(START, { title: '驿窗｜新任务' }, 'u-other');
   assert.equal(verdict([user('x'), other, result('u-other'), said(close('等你决定'))]), 'block', '不是【交接】卡');
+});
+
+test('待点击的交接卡只豁免「开始」的按钮：别的要回的事仍要按钮框（2026-12-02）', () => {
+  const card = used(START, { title: '【交接】驿窗｜收尾', initiation: 'own_initiative' }, 'u-card');
+  assert.equal(asksReplyBeyondStart('回复「开始」'), false);
+  assert.equal(asksReplyBeyondStart('回复「开始」或「你自己启动」'), false);
+  assert.equal(asksReplyBeyondStart('回复「开始」；另外 PR #12 要不要合并，回复「合并」'), true);
+  assert.equal(verdict([user('x'), card, result('u-card'), said(close('等你决定', '回复「开始」；另外 PR #12 要不要合并，回复「合并」'))]), 'block', '卡不能替代别的批准按钮');
+  assert.equal(verdict([user('x'), card, result('u-card'), buttons(), result('u-wrap'), said(close('等你决定', '回复「开始」；另外回复「合并」'))]), 'pass:has-buttons');
+  assert.equal(verdict([user('x'), card, result('u-card', true), said(close('受阻', '回复「开始」'))]), 'block', '出卡也失败：不放行，要按实际结果带按钮框');
 });
 
 test('交接会话已自己启动（user_asked）不是待点击的卡：不代替要常浩回话的按钮框（2026-12-02）', () => {

@@ -75,6 +75,13 @@ export function asksReply(next) {
   });
 }
 
+// 「下一步」要他回的话里，把只为「开始」那张交接卡写的（回复「开始」「你自己启动」）去掉后，还有没有别的要他回的话
+export function asksReplyBeyondStart(next) {
+  const text = String(next || '');
+  const rest = text.replace(REPLY, m => (/[「『“"](开始|你自己启动)[」』”"]/.test(m) ? '' : m));
+  return asksReply(rest);
+}
+
 // 从会话记录里取本轮：{ texts[], tools[{id,name,input}], results{id:{isError}} }；找不到开头返回 null
 export function lastTurn(lines) {
   let start = -1;
@@ -143,8 +150,8 @@ export function judge(turn, { lastMessage, capable = true } = {}) {
   if (turn.tools.some(t => t.name === WRAP && String(t.input?.ask || '').trim() && goodActions(t.input?.actions) && ok(t))) return { status, verdict: 'pass:has-buttons' };
   // 只有「出了一张待点击的交接卡」才算收尾的出口（自动启动失败后的退路：initiation 不是 user_asked）。
   // initiation=user_asked 是会话已经自己启动了新会话，不是待点击的卡：它不代替要常浩回话的按钮框，
-  // 同轮还有别的要他回的事，照样要 wrap_up 带 ask 和按钮（2026-12-02，agent-kit#203 审查）
-  if (turn.tools.some(t => t.name === START && String(t.input?.title || '').trim().startsWith('【交接】') && t.input?.initiation !== 'user_asked' && ok(t))) return { status, verdict: 'pass:handoff-card' };
+  // 同轮还有别的要他回的事，照样要 wrap_up 带 ask 和按钮；出卡的退路也只豁免「开始」那一个按钮，「下一步」里还有别的要回的话，同样要按钮框（2026-12-02，agent-kit#203 审查）
+  if (turn.tools.some(t => t.name === START && String(t.input?.title || '').trim().startsWith('【交接】') && t.input?.initiation !== 'user_asked' && ok(t)) && !asksReplyBeyondStart(next)) return { status, verdict: 'pass:handoff-card' };
   return { status, verdict: 'block' };
 }
 

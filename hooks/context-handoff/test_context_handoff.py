@@ -54,6 +54,8 @@ class ContextHandoff(unittest.TestCase):
         self.assertIn("initiation=own_initiative", text)
         self.assertIn("## 交接卡格式", text)
         self.assertIn("启动失败（工具报错）", text)
+        self.assertIn("这张卡只代替「开始」那一个按钮", text)
+        self.assertIn("出卡也失败", text)
         # 瘦身 B 节：交接卡格式和接手开工规则从全局搬到钩子旁，原文附在提醒后面
         self.assertIn("⑦ 把本文件「接手会话怎么开工」一节原样附在最后", text)
         self.assertIn("## 接手会话怎么开工", text)
