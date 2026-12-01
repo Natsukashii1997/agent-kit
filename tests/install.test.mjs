@@ -139,7 +139,9 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   fs.writeFileSync(transcript, `${JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 600000 } } })}\n`);
   const reminded = spawnSync('/bin/sh', ['-c', postHandoff.command], { input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 'h-1', transcript_path: transcript }), encoding: 'utf8' });
   assert.match(reminded.stdout, /交接卡是唯一的开始入口/);
-  assert.equal(fs.readdirSync(path.join(handoffDir, 'state')).length, 1, '提醒记录写在状态目录');
+  const handoffStateFiles = fs.readdirSync(path.join(handoffDir, 'state'));
+  assert.equal(handoffStateFiles.filter(name => name.endsWith('.json')).length, 1, '提醒记录写在状态目录');
+  assert.equal(handoffStateFiles.filter(name => name.endsWith('.lock')).length, 1, '会话锁写在状态目录');
 
   assert.equal(quiet(() => main(args(['--apply']), home, env)), 0, '重复安装');
   assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), after, '重复安装不改设置');
