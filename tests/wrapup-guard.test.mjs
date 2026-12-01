@@ -137,6 +137,13 @@ test('待点击的交接卡只豁免「开始」的按钮：别的要回的事�
   assert.equal(verdict([user('x'), card, result('u-card'), said(close('等你决定', '回复「开始」；另外 PR #12 要不要合并，回复「合并」'))]), 'block', '卡不能替代别的批准按钮');
   assert.equal(verdict([user('x'), card, result('u-card'), buttons(), result('u-wrap'), said(close('等你决定', '回复「开始」；另外回复「合并」'))]), 'pass:has-buttons');
   assert.equal(verdict([user('x'), card, result('u-card', true), said(close('受阻', '回复「开始」'))]), 'block', '出卡也失败：不放行，要按实际结果带按钮框');
+  // 退路只在〔等你操作〕且只要求回「开始」时放行；〔等你决定〕、〔受阻〕、并列回话都不放行
+  assert.equal(verdict([user('x'), card, result('u-card'), said(close('等你决定', '回复「开始」'))]), 'block', '〔等你决定〕不放行');
+  assert.equal(verdict([user('x'), card, result('u-card'), said(close('受阻', '回复「开始」'))]), 'block', '〔受阻〕不放行');
+  assert.equal(asksReplyBeyondStart('回复『开始』或『合并』'), true, '并列写法');
+  assert.equal(asksReplyBeyondStart('回复「开始」或「你自己启动」'), false);
+  assert.equal(verdict([user('x'), card, result('u-card'), said(close('等你操作', '回复『开始』或『合并』'))]), 'block', '并列回话不放行');
+  assert.equal(verdict([user('x'), card, result('u-card'), said(close('等你操作', '回复『开始』'))]), 'pass:handoff-card');
 });
 
 test('交接会话已自己启动（user_asked）不是待点击的卡：不代替要常浩回话的按钮框（2026-12-02）', () => {

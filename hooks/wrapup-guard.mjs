@@ -76,9 +76,12 @@ export function asksReply(next) {
 }
 
 // 「下一步」要他回的话里，把只为「开始」那张交接卡写的（回复「开始」「你自己启动」）去掉后，还有没有别的要他回的话
+const START_WORDS = new Set(['开始', '你自己启动']);
+const REPLY_LIST = new RegExp(REPLY.source + '(?:\\s*[、，,或和及/]\\s*[「『“"][^」』”"\\n]+[」』”"])*', 'g');
 export function asksReplyBeyondStart(next) {
   const text = String(next || '');
-  const rest = text.replace(REPLY, m => (/[「『“"](开始|你自己启动)[」』”"]/.test(m) ? '' : m));
+  // 并列写法「回复『开始』或『合并』」：REPLY 只认第一个引号，后面用「或、和、/」连着的引号话也算同一句回话，全是「开始」类才去掉
+  const rest = text.replace(REPLY_LIST, m => ([...m.matchAll(/[「『“"]([^」』”"\n]+)[」』”"]/g)].every(q => START_WORDS.has(q[1].trim())) ? '' : m));
   return asksReply(rest);
 }
 
@@ -151,7 +154,7 @@ export function judge(turn, { lastMessage, capable = true } = {}) {
   // 只有「出了一张待点击的交接卡」才算收尾的出口（自动启动失败后的退路：initiation 不是 user_asked）。
   // initiation=user_asked 是会话已经自己启动了新会话，不是待点击的卡：它不代替要常浩回话的按钮框，
   // 同轮还有别的要他回的事，照样要 wrap_up 带 ask 和按钮；出卡的退路也只豁免「开始」那一个按钮，「下一步」里还有别的要回的话，同样要按钮框（2026-12-02，agent-kit#203 审查）
-  if (turn.tools.some(t => t.name === START && String(t.input?.title || '').trim().startsWith('【交接】') && t.input?.initiation !== 'user_asked' && ok(t)) && !asksReplyBeyondStart(next)) return { status, verdict: 'pass:handoff-card' };
+  if (turn.tools.some(t => t.name === START && String(t.input?.title || '').trim().startsWith('【交接】') && t.input?.initiation !== 'user_asked' && ok(t)) && status === '等你操作' && !asksReplyBeyondStart(next)) return { status, verdict: 'pass:handoff-card' };
   return { status, verdict: 'block' };
 }
 
