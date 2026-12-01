@@ -120,8 +120,8 @@ test('要去别的会话回话的：本会话不放按钮（#151-P1-03）', () =
 });
 
 test('交接卡：成功创建才放行（#151-P2-04）', () => {
-  const card = used(START, { title: '【交接】驿窗｜收尾', initiation: 'own_initiative' }, 'u-card');
-  const next = '点交接卡上的 Start';
+  const card = used(START, { title: '【交接】驿窗｜收尾', initiation: 'user_asked' }, 'u-card');
+  const next = '新会话已自动启动，接着做收尾';
   assert.equal(verdict([user('x'), card, result('u-card'), said(close('等你决定', next))]), 'pass:handoff-card');
   assert.equal(verdict([user('x'), card, result('u-card', true), said(close('等你决定', next))]), 'block', '工具报错，卡没出来');
   assert.equal(verdict([user('x'), card, said(close('等你决定', next))]), 'block', '没有工具结果');

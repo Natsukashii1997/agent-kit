@@ -46,8 +46,9 @@ class ContextHandoff(unittest.TestCase):
         self.assertEqual(out["hookEventName"], "UserPromptSubmit")
         text = out["additionalContext"]
         self.assertIn("约 52%", text)
-        self.assertIn("交接卡是唯一的开始入口", text)  # agent-kit#88
-        self.assertIn("点交接卡上的 Start 开始", text)
+        self.assertIn("会话自己启动，不等常浩点「开始」", text)  # 2026-12-02：不再等常浩点开始（原 agent-kit#88 的唯一开始入口作废）
+        self.assertIn("initiation=user_asked", text)
+        self.assertIn("已自动启动新会话接着做", text)
         # 瘦身 B 节：交接卡格式和接手开工规则从全局搬到钩子旁，原文附在提醒后面
         self.assertIn("⑦ 把本文件「接手会话怎么开工」一节原样附在最后", text)
         self.assertIn("## 接手会话怎么开工", text)

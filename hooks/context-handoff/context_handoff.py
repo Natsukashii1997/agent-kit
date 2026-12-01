@@ -24,13 +24,13 @@ REMINDER = (
     "【上下文提醒】当前会话上下文约 {pct}%（{tokens:,} / {window:,} tokens），"
     "已越过 {th}% 交接线。不要再开新的步骤：把手上这一步做到干净的断点"
     "（不留改了一半的文件；项目有交接文档就先更新），然后在本轮收尾、调用 wrap_up 之前，"
-    "用 mcp__ccd_session__start_session 提出交接卡：initiation=own_initiative，"
+    "用 mcp__ccd_session__start_session 直接启动交接会话：initiation=user_asked，"
     "context=fresh，use_worktree=false（留在当前工作区和分支），"
     "title 以「【交接】」开头，title 与 prompt 按下面的「交接卡格式」写，"
-    "然后结束本轮，即使用户要求过不中途停下。"
-    "交接卡是唯一的开始入口：本轮 wrap_up 只写 recap，不带 ask 和 actions。"
-    "最终答复第一句写明「上下文已到约 {pct}%，建议切到新会话，点交接卡上的 Start 开始」。"
-    "若本会话已提出过仍未处理的交接卡，不重复提出。"
+    "启动后结束本轮，即使用户要求过不中途停下。"
+    "会话自己启动，不等常浩点「开始」：本轮 wrap_up 只写 recap，不带 ask 和 actions，不放「开始」类按钮。"
+    "最终答复第一句写明「上下文已到约 {pct}%，已自动启动新会话接着做」。"
+    "若本会话已经启动过交接会话，不重复启动。"
 )
 # 交接卡格式和接手开工规则（瘦身 B 节从全局第 5 节搬来），原文附在提醒后面；读不到就指路
 FORMAT = HERE / "交接卡格式.md"

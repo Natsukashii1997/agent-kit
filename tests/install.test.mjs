@@ -138,7 +138,7 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   const transcript = path.join(home, 't.jsonl');
   fs.writeFileSync(transcript, `${JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 600000 } } })}\n`);
   const reminded = spawnSync('/bin/sh', ['-c', postHandoff.command], { input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 'h-1', transcript_path: transcript }), encoding: 'utf8' });
-  assert.match(reminded.stdout, /交接卡是唯一的开始入口/);
+  assert.match(reminded.stdout, /会话自己启动，不等常浩点「开始」/);
   assert.equal(fs.readdirSync(path.join(handoffDir, 'state')).length, 1, '提醒记录写在状态目录');
 
   assert.equal(quiet(() => main(args(['--apply']), home, env)), 0, '重复安装');
