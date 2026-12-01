@@ -3,6 +3,7 @@
 // {
 //   "说明": "给人看的备注，字符串或字符串数组，程序不读",
 //   "prePushTests": "npm test",                 推送前跑的测试命令，交给 sh -c；全量超过 3 分钟的只放快的部分
+//   "prePushTimeoutSec": 600,                    推送前测试的总超时，正整数秒，默认 600
 //   "checkRules": false,                        不跑规则检查；或写成下面的对象，只写和默认值不同的项
 //   "checkRules": {
 //     "scan": ["src", "server"],                扫 G-02、G-07 和「只做电脑版」的源码目录，不存在的跳过；可以写多层路径如 apps/web/src
@@ -36,6 +37,7 @@ export const HOOK_NAMES = ['pre-push', 'commit-msg'];
 
 export const DEFAULTS = {
   prePushTests: 'node --test tests/*.test.mjs',
+  prePushTimeoutSec: 600,
   checkRules: {
     scan: ['src', 'server'],
     scanSh: ['scripts', 'bin'],
@@ -73,9 +75,11 @@ export function readConfig(root, ruleNames = []) {
       if (!isNote(value)) throw bad('「说明」要是字符串或字符串数组');
     } else if (key === 'prePushTests') {
       if (typeof value !== 'string' || !value.trim()) throw bad('prePushTests 要是非空字符串（交给 sh -c 跑的命令）');
+    } else if (key === 'prePushTimeoutSec') {
+      if (!Number.isSafeInteger(value) || value <= 0) throw bad('prePushTimeoutSec 要是正整数秒');
     } else if (key === 'checkRules') {
       if (value !== false && (!value || typeof value !== 'object' || Array.isArray(value))) throw bad('checkRules 要是 false 或对象');
-    } else throw bad(`不认识的键「${key}」，能写的只有 说明、prePushTests、checkRules`);
+    } else throw bad(`不认识的键「${key}」，能写的只有 说明、prePushTests、prePushTimeoutSec、checkRules`);
   }
   let checkRules = false;
   if (raw.checkRules !== false) {
@@ -101,5 +105,9 @@ export function readConfig(root, ruleNames = []) {
     const unknown = checkRules.off.filter(name => ruleNames.length && !ruleNames.includes(name));
     if (unknown.length) throw bad(`checkRules.off 里有不认识的规则 ${unknown.join('、')}，能关的只有 ${ruleNames.join('、')}`);
   }
-  return { prePushTests: raw.prePushTests ?? DEFAULTS.prePushTests, checkRules };
+  return {
+    prePushTests: raw.prePushTests ?? DEFAULTS.prePushTests,
+    prePushTimeoutSec: raw.prePushTimeoutSec ?? DEFAULTS.prePushTimeoutSec,
+    checkRules,
+  };
 }
