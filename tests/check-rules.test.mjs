@@ -85,8 +85,12 @@ test('G-08：引号里的 && ; # 不切、不当注释（#141 审查 P2-01）：
     '[ -n "$REAL" ]',
     'echo "转义 \\" && ESC=1"',
     '[ -n "$ESC" ]',
+    'echo "跨行文字开始',
+    'MULTILINE=1',
+    '文字结束"',
+    '[ -n "$MULTILINE" ]',
   ].join('\n') + '\n');
-  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:9 optvar']);
+  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:9 optvar', 'scripts/a.sh:13 optvar']);
 });
 
 test('G-08：只给一条命令设的 X=1 cmd、命令替换和子 shell 里的、here-doc 正文都不算赋过值（#141 审查第 2 轮 P2-01）', t => {
@@ -108,6 +112,117 @@ test('G-08：只给一条命令设的 X=1 cmd、命令替换和子 shell 里的�
     'V=`date`; [ -n "$V" ]',
   ].join('\n') + '\n');
   assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:9 optvar', 'scripts/a.sh:11 optvar']);
+});
+
+test('G-08：跨行命令替换、case、未调用函数和先引用后赋值均不算已赋值（#176）', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'OUT=$(', 'DEBUG=1', 'printf x', ')', '[ -n "$DEBUG" ]',
+    'case "$mode" in', 'fast) TRACE=1 ;;', 'esac', '[ -n "$TRACE" ]',
+    'setup() { DEBUG=1; }', '[ -n "$DEBUG" ]',
+    '[ -n "$LATE" ]', 'LATE=1',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:6 optvar', 'scripts/a.sh:10 optvar', 'scripts/a.sh:12 optvar', 'scripts/a.sh:13 optvar']);
+});
+
+test('G-08：块内先赋后用有效，&& 右侧赋值无效（#176）', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'f() { local X=1; [ -n "$X" ]; }',
+    'case "$mode" in',
+    'fast) Y=1; [ -n "$Y" ] ;;',
+    'slow) [ -n "$Y" ] ;;',
+    'esac',
+    'for Z in a b; do [ -n "$Z" ]; done',
+    'while IFS= read -r line; do [ -n "$line" ]; done',
+    'cond && MAYBE=1',
+    '[ -n "$MAYBE" ]',
+    'cond || MAYBE_OR=1',
+    '[ -n "$MAYBE_OR" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:5 optvar', 'scripts/a.sh:10 optvar', 'scripts/a.sh:12 optvar']);
+});
+
+test('G-08：if 每个分支赋值才对块后有效；if 条件赋值有效（#176）', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'if test -n "$mode"; then A=1; elif test -n "$other"; then A=2; else A=3; fi',
+    '[ -n "$A" ]',
+    'if test -n "$mode"; then B=1; fi',
+    '[ -n "$B" ]',
+    'if ! C=$(cmd); then echo failed; fi',
+    '[ -n "$C" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:5 optvar']);
+});
+
+test('G-08：函数体引用允许整个文件的顶层赋值；先于引用的顶层赋值有效（#176）', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'check() { [ -n "$LATER" ]; }',
+    'LATER=1',
+    'DEBUG=0',
+    '[ -n "$DEBUG" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), []);
+});
+
+test('G-08：屏蔽命令替换与 here-doc 中的嵌套赋值；保留外层赋值（#176 返修）', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'OUT=$(', 'DEBUG=$(date)', ')', '[ -n "$DEBUG" ]',
+    'cat <<EOF', 'DEBUG=$(date)', 'EOF', '[ -n "$DEBUG" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:5 optvar', 'scripts/a.sh:9 optvar']);
+});
+
+test('G-08：参数展开花括号不是块；同类 and-or 链保证赋值已执行（#176 返修）', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'echo ${A:-x}; B=1', '[ -n "$B" ]',
+    'if [ "${GITHUB_EVENT_NAME:-}" != pull_request ] ||',
+    '  ! files=$(git diff) || [ -z "$files" ]; then echo skip; fi',
+    'false || true && X=1 || [ -n "$X" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:6 optvar']);
+});
+
+test('G-08：and-or 串第一段赋值对串外有效，后续段赋值无效（#176 返修第 2 次）', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'X=$(cmd) || exit 1', '[ -n "$X" ]',
+    'Y=$(cmd) && echo ok', '[ -n "$Y" ]',
+    'cond && Z=1', '[ -n "$Z" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:7 optvar']);
+});
+
+test('G-08：elif 条件赋值只在该 elif 分支有效（#176 返修第 2 次）', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'if a; then :; elif X=$(cmd); then [ -n "$X" ]; fi',
+    '[ -n "$X" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar']);
+});
+
+test('G-08：跨行 if 条件扫描到 then，串内可用但第 2 段赋值不外溢（#176 返修第 2 次）', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'if a ||',
+    '  ! X=$(cmd) || [ -z "$X" ]; then echo skip; fi',
+    '[ -n "$X" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:4 optvar']);
 });
 
 test('各仓库的差异写在 scripts/hooks.json：扫哪些目录、扩展名、跳过的目录、依赖白名单、关掉的规则', t => {
