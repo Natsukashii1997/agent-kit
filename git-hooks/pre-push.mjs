@@ -2,7 +2,7 @@
 // 各仓库的 scripts/hooks/pre-push 只是转发；跑哪些测试、扫哪些目录写在那个仓库的 scripts/hooks.json（写法见 config.mjs）。
 // 全量测试超过 3 分钟的仓库，prePushTests 只放快的部分；全量照《工程流程》第 5 节，合并前在干净 worktree 跑。
 // 不用 --no-verify 绕过（agent-kit 的 guard-git 会拦）；检查本身有问题就在 agent-kit 修这一份。
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { CONFIG_FILE, isEntry, readConfig } from './config.mjs';
 import { RULES, checkRules } from './check-rules.mjs';
 
@@ -24,7 +24,49 @@ export function cleanEnv(env, localVars, execPath) {
   return out;
 }
 
-function main() {
+// 测试命令放进独立进程组（agent-kit#192）：超时结束整组（sh 下面的 npm、node 一起），先 SIGTERM，一秒后 SIGKILL，按失败返回 1。
+// 独立进程组收不到终端的 Ctrl+C，所以钩子自己收到 SIGINT / SIGTERM / SIGHUP 时也照样结束整组、按失败返回。
+// 不直接转发 SIGINT：sh 里用 & 放到后台的命令会忽略 SIGINT，转过去结束不掉。
+// setTimeout 最长约 24.8 天，超出的按上限算。
+export function runWithTimeout(command, { cwd, timeoutSec }) {
+  return new Promise(resolve => {
+    const child = spawn('sh', ['-c', command], { cwd, stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+    const signalGroup = signal => {
+      try {
+        process.kill(-child.pid, signal);
+      } catch (err) {
+        if (err.code !== 'ESRCH') console.error(`[pre-push] 结束测试进程组失败：${err.message}`);
+      }
+    };
+    let stopping = false;
+    let timer;
+    const finish = code => {
+      clearTimeout(timer);
+      for (const signal of SIGNALS) process.off(signal, onSignal);
+      resolve(code);
+    };
+    // sh 先退了也要等这一秒：组里不理 SIGTERM 的子进程靠 SIGKILL 收尾
+    const stop = message => {
+      if (stopping) return;
+      stopping = true;
+      clearTimeout(timer);
+      console.error(message);
+      signalGroup('SIGTERM');
+      timer = setTimeout(() => { signalGroup('SIGKILL'); finish(1); }, 1000);
+    };
+    const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+    const onSignal = signal => stop(`[pre-push] 收到 ${signal}，已结束测试进程组，推送已拦下`);
+    for (const signal of SIGNALS) process.on(signal, onSignal);
+    timer = setTimeout(
+      () => stop(`[pre-push] 测试超过 ${timeoutSec} 秒没结束，已结束整个进程组，按失败处理（可在 scripts/hooks.json 的 prePushTimeoutSec 调整）`),
+      Math.min(timeoutSec * 1000, 2_147_483_647),
+    );
+    child.once('error', () => { if (!stopping) finish(1); });
+    child.once('close', code => { if (!stopping) finish(code ?? 1); });
+  });
+}
+
+async function main() {
   const root = git('rev-parse', '--show-toplevel');
   const env = cleanEnv(process.env, git('rev-parse', '--local-env-vars').split('\n').filter(Boolean), git('--exec-path'));
   for (const name of Object.keys(process.env)) if (!(name in env)) delete process.env[name];
@@ -42,14 +84,14 @@ function main() {
     console.error('通用规则检查通过');
   }
   console.error(`[pre-push] 测试：${config.prePushTests}`);
-  return spawnSync('sh', ['-c', config.prePushTests], { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] }).status ?? 1;
+  return runWithTimeout(config.prePushTests, { cwd: root, timeoutSec: config.prePushTimeoutSec });
 }
 
 if (isEntry(import.meta.url)) {
-  try {
-    process.exitCode = main();
-  } catch (err) {
-    console.error(`[pre-push] 推送前检查跑不起来，推送已拦下：${err.message}`);
-    process.exitCode = 1;
-  }
+  main()
+    .then(code => { process.exitCode = code; })
+    .catch(err => {
+      console.error(`[pre-push] 推送前检查跑不起来，推送已拦下：${err.message}`);
+      process.exitCode = 1;
+    });
 }

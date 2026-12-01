@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkMessage } from '../git-hooks/commit-msg.mjs';
-import { cleanEnv } from '../git-hooks/pre-push.mjs';
+import { cleanEnv, runWithTimeout } from '../git-hooks/pre-push.mjs';
+import { DEFAULTS, readConfig } from '../git-hooks/config.mjs';
 
 // 共用的 git 钩子（agent-kit#133）：各仓库 scripts/hooks/ 里只放 git-hooks/forward/ 的转发，转发 exec 运行目录里的 git-hooks/。
 // 真跑的用例：临时运行目录（AGENT_KIT_STATE_DIR）装一份 git-hooks/，临时仓库装转发，不碰本机运行目录和本项目的 .git。
@@ -64,6 +65,82 @@ test('pre-push 还原 git 改过的环境：去掉本仓库位置、libexec 和 
   const env = { GIT_DIR: '/r/.git/worktrees/w', GIT_INDEX_FILE: 'x', GIT_EXEC_PATH: '/g/libexec/git-core', PATH: '/g/libexec/git-core:/opt/homebrew/bin:/usr/bin', HOME: '/h' };
   assert.deepEqual(cleanEnv(env, ['GIT_DIR', 'GIT_INDEX_FILE'], '/g/libexec/git-core'), { PATH: '/opt/homebrew/bin:/usr/bin', HOME: '/h' });
   assert.deepEqual(cleanEnv({ NODE_TEST_CONTEXT: 'child-v8', HOME: '/h' }, [], ''), { HOME: '/h' }, 'NODE_TEST_CONTEXT 也去掉（#141 审查 P1-05）');
+});
+
+test('hooks.json 的 prePushTimeoutSec 默认 600 秒，只接受正整数', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'git-hooks-config-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (relative, contents) => {
+    const file = path.join(root, relative);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, contents);
+  };
+  assert.equal(readConfig(root).prePushTimeoutSec, 600);
+  assert.equal(DEFAULTS.prePushTimeoutSec, 600);
+  for (const value of [0, -1, 1.5, '1', null]) {
+    write('scripts/hooks.json', JSON.stringify({ prePushTimeoutSec: value }));
+    assert.throws(() => readConfig(root), /prePushTimeoutSec 要是正整数秒/, String(value));
+  }
+  write('scripts/hooks.json', JSON.stringify({ prePushTimeoutSec: 2 }));
+  assert.equal(readConfig(root).prePushTimeoutSec, 2);
+});
+
+test('带总超时运行测试：结束整个进程组，正常退出码保持不变', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'git-hooks-timeout-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(await runWithTimeout('exit 0', { cwd: dir, timeoutSec: 3 }), 0);
+  assert.equal(await runWithTimeout('exit 7', { cwd: dir, timeoutSec: 3 }), 7);
+
+  const pidFile = path.join(dir, 'child.pid');
+  const command = `${process.execPath} -e "setInterval(() => {}, 1000)" & echo $! > '${pidFile}'; wait`;
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...args) => errors.push(args.join(' '));
+  let code;
+  try {
+    code = await runWithTimeout(command, { cwd: dir, timeoutSec: 1 });
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(code, 1);
+  assert.match(errors.join('\n'), /超过 1 秒/);
+  const pid = Number(readFileSync(pidFile, 'utf8').trim());
+  assert.ok(Number.isInteger(pid) && pid > 0, '假测试子进程已写入 pid');
+  const isAlive = () => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      if (err.code === 'ESRCH') return false;
+      throw err;
+    }
+  };
+  const deadline = Date.now() + 2000;
+  while (isAlive() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(isAlive(), false, '超时后子进程也已退出');
+});
+
+test('带总超时运行测试：钩子被 Ctrl+C 时把信号转给整组，不留下测试进程（#192）', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'git-hooks-sigint-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pidFile = path.join(dir, 'child.pid');
+  const hook = new URL('../git-hooks/pre-push.mjs', import.meta.url).href;
+  const script = `import { runWithTimeout } from ${JSON.stringify(hook)};
+process.exitCode = await runWithTimeout(${JSON.stringify(`${process.execPath} -e "setInterval(() => {}, 1000)" & echo $! > '${pidFile}'; wait`)}, { cwd: ${JSON.stringify(dir)}, timeoutSec: 60 });`;
+  const parent = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'ignore' });
+  const deadline = Date.now() + 5000;
+  while (!existsSync(pidFile) || !readFileSync(pidFile, 'utf8').trim()) {
+    assert.ok(Date.now() < deadline, '假测试没在 5 秒内写出 pid');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  const pid = Number(readFileSync(pidFile, 'utf8').trim());
+  const exited = new Promise(resolve => parent.once('exit', code => resolve(code)));
+  parent.kill('SIGINT');
+  assert.equal(await exited, 1, '钩子按失败退出');
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const until = Date.now() + 2000;
+  while (alive() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(alive(), false, 'Ctrl+C 后测试子进程也已退出');
 });
 
 // 这份测试可能在推送前钩子里跑，git 在钩子里带着本项目仓库的位置（GIT_DIR 等）。下面的 git 一律不继承它，只动临时目录。
