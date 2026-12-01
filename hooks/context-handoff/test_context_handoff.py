@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """上下文提醒钩子（agent-kit#105）的单元测试：用临时会话记录驱动脚本，只看输出和提醒记录。"""
 import json
+import hashlib
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, BrokenBarrierError
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+
+import context_handoff
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "context_handoff.py"
@@ -87,6 +93,52 @@ class ContextHandoff(unittest.TestCase):
                               "--state-dir", str(self.state)],
                              input="not json", capture_output=True, text=True, timeout=10)
         self.assertEqual((res.returncode, res.stdout), (0, ""))
+
+    def test_bad_state_recovers_and_reminds(self):
+        self.write(assistant(520_000))
+        self.state.mkdir(parents=True)
+        marker = self.state / (hashlib.sha256(b"s-1").hexdigest()[:16] + ".json")
+        marker.write_text("[0.5,", encoding="utf-8")
+        out = self.run_hook()
+        self.assertIn("约 52%", out["additionalContext"])
+        self.assertEqual(json.loads(marker.read_text(encoding="utf-8")), [0.5])
+
+    def test_concurrent_hooks_remind_once_and_keep_all_thresholds(self):
+        workers = 12
+        start = Barrier(workers)
+        read_barrier = Barrier(workers)
+        original_read_state = context_handoff.read_state
+
+        def synchronized_read(path):
+            state = original_read_state(path)
+            try:
+                read_barrier.wait(timeout=1)
+            except BrokenBarrierError:
+                pass
+            return state
+
+        def run_one():
+            start.wait(timeout=5)
+            return context_handoff.record_due_thresholds(
+                self.state, "s-1", 0.9, [0.5, 0.7])
+
+        with mock.patch.object(context_handoff, "read_state", synchronized_read):
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(lambda _: run_one(), range(workers)))
+        self.assertEqual(sum(bool(due) for due in results), 1,
+                         "同一阈值只应由一个并发调用领取")
+        marker = self.state / (hashlib.sha256(b"s-1").hexdigest()[:16] + ".json")
+        self.assertEqual(json.loads(marker.read_text(encoding="utf-8")), [0.5, 0.7])
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()),
+                         [marker.name, marker.stem + ".lock"])
+
+    def test_atomic_state_write_leaves_no_temporary_file(self):
+        self.write(assistant(520_000))
+        self.assertIsNotNone(self.run_hook())
+        files = list(self.state.iterdir())
+        self.assertEqual(len(files), 2)
+        self.assertTrue(any(path.suffix == ".json" for path in files))
+        self.assertTrue(any(path.suffix == ".lock" for path in files))
 
 
 if __name__ == "__main__":
