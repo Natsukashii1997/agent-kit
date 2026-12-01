@@ -359,9 +359,13 @@ function tallyHits(rows) {
   const sessions = new Set();
   for (const row of rows) {
     sessions.add(row.session);
-    for (const id of row.ids || []) (by[id] ||= { matched: 0, reminded: 0, sessions: new Set() }).matched += 1;
+    for (const id of row.ids || []) {
+      const e = (by[id] ||= { matched: 0, reminded: 0, projects: new Set(), sessions: new Set() });
+      e.matched += 1;
+      if (row.cwd) e.projects.add(path.basename(row.cwd));
+    }
     for (const id of row.reminded || []) {
-      const e = (by[id] ||= { matched: 0, reminded: 0, sessions: new Set() });
+      const e = (by[id] ||= { matched: 0, reminded: 0, projects: new Set(), sessions: new Set() });
       e.reminded += 1;
       e.sessions.add(row.session);
     }
@@ -371,13 +375,14 @@ function tallyHits(rows) {
   return { list, total, sessions: sessions.size, perSession: (total / Math.max(sessions.size, 1)).toFixed(1) };
 }
 
-function checkLessonHits({ now, dir }) {
+// doctor 和每周整理共用命中行读取、时间窗口、重装切点及计数口径。
+export function summarizeLessonHits({ dir, now }) {
   const since = now - 7 * 864e5;
   const rows = (readText(path.join(dir, 'lessons-hits.jsonl')) || '').split('\n').flatMap(line => {
     try {
       const row = JSON.parse(line);
       const at = Date.parse(row.time);
-      return at >= since && at <= now ? [{ ...row, at }] : [];
+      return Number.isFinite(at) && at >= since && at <= now ? [{ ...row, at }] : [];
     } catch {
       return [];
     }
@@ -387,16 +392,21 @@ function checkLessonHits({ now, dir }) {
   const changed = Date.parse(manifest.remindChangedAt || manifest.installedAt);
   const cut = changed > since && changed <= now ? changed : null;
   const after = tallyHits(cut ? rows.filter(r => r.at >= cut) : rows);
-  const name = '近 7 天坑提醒';
+  const before = cut ? tallyHits(rows.filter(r => r.at < cut)) : null;
   const day = ms => new Date(ms + 8 * 3600e3).toISOString().slice(5, 16).replace('T', ' '); // 北京时间
+  // 两边共用的说明文字：主数前的「规则哪天重装后」抬头，和重装前的对照行（没有就是 null）
   const head = cut ? `提醒规则 ${day(cut)} 重装后（${((now - cut) / 864e5).toFixed(1)} 天）：` : '';
+  const beforeLine = cut && before.sessions ? `重装前（同一窗口里的 ${((cut - since) / 864e5).toFixed(1)} 天，旧规则）：平均每会话 ${before.perSession} 条，只作对照` : null;
+  return { since, cut, after, before, head, beforeLine };
+}
+
+function checkLessonHits({ now, dir }) {
+  const { after, head, beforeLine } = summarizeLessonHits({ dir, now });
+  const name = '近 7 天坑提醒';
   const detail = after.list.length
     ? [`${head}一共提醒 ${after.total} 次，${after.sessions} 个会话，平均每会话 ${after.perSession} 条`, after.list.map(([id, e]) => `${id} 提醒 ${e.reminded} 次（${e.sessions.size} 个会话）/ 匹配 ${e.matched} 次`).join('、')]
     : [`${head}没有命中（或 hook 还没装）`];
-  if (cut) {
-    const before = tallyHits(rows.filter(r => r.at < cut));
-    if (before.sessions) detail.push(`重装前（同一窗口里的 ${((cut - since) / 864e5).toFixed(1)} 天，旧规则）：平均每会话 ${before.perSession} 条，只作对照`);
-  }
+  if (beforeLine) detail.push(beforeLine);
   return { name, status: 'info', detail };
 }
 
