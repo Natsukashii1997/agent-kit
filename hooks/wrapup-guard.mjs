@@ -141,7 +141,10 @@ export function judge(turn, { lastMessage, capable = true } = {}) {
   // 工具调用要有结果且不是错误，才算按钮框或交接卡真的出来了
   const ok = t => turn.results[t.id] && !turn.results[t.id].isError;
   if (turn.tools.some(t => t.name === WRAP && String(t.input?.ask || '').trim() && goodActions(t.input?.actions) && ok(t))) return { status, verdict: 'pass:has-buttons' };
-  if (turn.tools.some(t => t.name === START && String(t.input?.title || '').trim().startsWith('【交接】') && ok(t))) return { status, verdict: 'pass:handoff-card' };
+  // 只有「出了一张待点击的交接卡」才算收尾的出口（自动启动失败后的退路：initiation 不是 user_asked）。
+  // initiation=user_asked 是会话已经自己启动了新会话，不是待点击的卡：它不代替要常浩回话的按钮框，
+  // 同轮还有别的要他回的事，照样要 wrap_up 带 ask 和按钮（2026-12-02，agent-kit#203 审查）
+  if (turn.tools.some(t => t.name === START && String(t.input?.title || '').trim().startsWith('【交接】') && t.input?.initiation !== 'user_asked' && ok(t))) return { status, verdict: 'pass:handoff-card' };
   return { status, verdict: 'block' };
 }
 

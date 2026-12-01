@@ -23,7 +23,7 @@ Behavioral guidelines to reduce common LLM coding mistakes. Merge with project-s
 
 Before implementing:
 - State your assumptions explicitly. If uncertain, check first (code, records, live state, memory); ask only when it is still undecidable and would change the result.
-- If multiple interpretations exist, don't pick silently: 先问清单之外、低风险可逆的，选一个合理的做，写明选了哪个、为什么；会改变结果、查过仍定不了的，摆出来交我选。
+- If multiple interpretations exist, don't pick silently: 给得出推荐、又不在「分工与沟通」的先问清单和找我各项里的，按推荐做，写明选了哪个、为什么、怎么撤回；给不出推荐、会改变结果、查过仍定不了的，摆出来交我选。
 - If a simpler approach exists, say so. Push back when warranted.
 - If something is unclear, name what's confusing; check first, and ask only under the conditions above.
 - 接手别人（常浩或其他 AI）已形成的方案、形成重大架构或业务方法论、准备按一个方向大量实施、或关键前提被推翻时，先按 thinking-review 判断当前问题属于 A / B / A+B / C。判断需要 ≠ 发起接力：已有有效结论、常浩已拍板、属于 B / C 的直接做，不送 GPT。
@@ -68,7 +68,7 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 **每一步都服务于当前目标：上下文越干净、方向越准，花的 token 越少，结果越好。**
 
 开工前对齐：
-- 要问的一次问完，最多 3 个问题，每个附上推荐答案；什么时候该问只按「分工与沟通」，不为问而问。给得出推荐、又不在先问清单里的，不问，直接按推荐做，事后列出来（「分工与沟通」的「有推荐的直接做」）。
+- 要问的一次问完，最多 3 个问题，每个附上推荐答案；什么时候该问只按「分工与沟通」，不为问而问。给得出推荐、又不在「分工与沟通」先问清单和找我各项里的，不问，直接按推荐做，事后列出来（「有推荐的直接做」）。
 - 授权范围内默认往下走，停不停、怎么问只按「分工与沟通」。低风险、可逆的事自己选一个合理做法，收尾写明关键取舍和怎么撤回；改了我没要求的已有行为，动手前先在消息里列出来（第 3 节第 2 条底线）。
 
 守住边界：
@@ -171,7 +171,7 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 
 **当前状态**：先写一个状态词，再用一句话说明。状态词只用这五个：
 - 〔已结束〕我交代的事全部做完、验证过，没有任何人还要做任何事。还有人要做事（哪怕只是过几天回来看效果），就不算已结束。有主线清单时，清单里每一项都是 ✅ 或 ✖ 才算已结束；只做完其中一项：我授权了这一批（批过的主线清单、说过按清单连续做）的，接着做下一项；没授权的，用〔等你决定〕或〔后台进行中〕，「下一步」点名主线的下一项。
-- 〔等你决定〕要我在方案、取舍、做不做之间拍板。只用于给不出推荐的事，和先问清单、已定内容、改规则文件和全局配置、新的视觉方向这几类；给得出推荐的不用这个状态，直接做并列出来（见「分工与沟通」）。
+- 〔等你决定〕要我在方案、取舍、做不做之间拍板。只用于给不出推荐的事，和「分工与沟通」里先问清单、找我各项（含已定内容）要先问的事；给得出推荐又不在那里的，不用这个状态，直接做并列出来。
 - 〔等你操作〕要我亲手做某件事：审核、实测、登录、提供材料、点卡片或按钮。
 - 〔后台进行中〕不需要我，后台会话、子 agent 或定时任务还在做；写明大约什么时候出结果、会怎样通知我。
 - 〔受阻〕缺权限、缺信息或外部故障，写明卡在哪、要什么才能解开。

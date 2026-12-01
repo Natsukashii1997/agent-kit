@@ -49,6 +49,11 @@ class ContextHandoff(unittest.TestCase):
         self.assertIn("会话自己启动，不等常浩点「开始」", text)  # 2026-12-02：不再等常浩点开始（原 agent-kit#88 的唯一开始入口作废）
         self.assertIn("initiation=user_asked", text)
         self.assertIn("已自动启动新会话接着做", text)
+        # 启动失败的退路：退回出卡加请回复「开始」，用 own_initiative，且说明收尾钩子认这张卡
+        self.assertIn("自动启动失败，请回复「开始」", text)
+        self.assertIn("initiation=own_initiative", text)
+        self.assertIn("## 交接卡格式", text)
+        self.assertIn("启动失败（工具报错）", text)
         # 瘦身 B 节：交接卡格式和接手开工规则从全局搬到钩子旁，原文附在提醒后面
         self.assertIn("⑦ 把本文件「接手会话怎么开工」一节原样附在最后", text)
         self.assertIn("## 接手会话怎么开工", text)

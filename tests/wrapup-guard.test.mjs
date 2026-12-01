@@ -119,14 +119,22 @@ test('要去别的会话回话的：本会话不放按钮（#151-P1-03）', () =
   assert.equal(verdict([user('x'), said(close('等你操作', '去新协调会话 `local_6ac33625` 回「380 直接合」'))]), 'pass:other-session');
 });
 
-test('交接卡：成功创建才放行（#151-P2-04）', () => {
-  const card = used(START, { title: '【交接】驿窗｜收尾', initiation: 'user_asked' }, 'u-card');
-  const next = '新会话已自动启动，接着做收尾';
-  assert.equal(verdict([user('x'), card, result('u-card'), said(close('等你决定', next))]), 'pass:handoff-card');
-  assert.equal(verdict([user('x'), card, result('u-card', true), said(close('等你决定', next))]), 'block', '工具报错，卡没出来');
-  assert.equal(verdict([user('x'), card, said(close('等你决定', next))]), 'block', '没有工具结果');
+test('交接卡：待点击的卡成功创建才放行；自动启动失败后的退路（#151-P2-04，2026-12-02）', () => {
+  const card = used(START, { title: '【交接】驿窗｜收尾', initiation: 'own_initiative' }, 'u-card');
+  const next = '回复「开始」';
+  assert.equal(verdict([user('x'), card, result('u-card'), said(close('等你操作', next))]), 'pass:handoff-card');
+  assert.equal(verdict([user('x'), card, result('u-card', true), said(close('等你操作', next))]), 'block', '工具报错，卡没出来');
+  assert.equal(verdict([user('x'), card, said(close('等你操作', next))]), 'block', '没有工具结果');
   const other = used(START, { title: '驿窗｜新任务' }, 'u-other');
   assert.equal(verdict([user('x'), other, result('u-other'), said(close('等你决定'))]), 'block', '不是【交接】卡');
+});
+
+test('交接会话已自己启动（user_asked）不是待点击的卡：不代替要常浩回话的按钮框（2026-12-02）', () => {
+  const started = used(START, { title: '【交接】驿窗｜收尾', initiation: 'user_asked' }, 'u-card');
+  const tail = '另有一件事要他定，回复「合并」';
+  assert.equal(verdict([user('x'), started, result('u-card'), said(close('等你决定', tail))]), 'block', '同轮另有要回话的事，没带按钮框');
+  assert.equal(verdict([user('x'), started, result('u-card'), buttons(), result('u-wrap'), said(close('等你决定', tail))]), 'pass:has-buttons');
+  assert.equal(verdict([user('x'), started, result('u-card'), said(close('后台进行中', '新会话已自动启动，接着做收尾'))]), 'pass:not-needed', '只启动了新会话、没有要他回的事：不拦');
 });
 
 test('会话里没有 wrap_up：放行，即使继承了 claude-desktop 入口（#151-P2-05）', () => {
