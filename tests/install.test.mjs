@@ -28,8 +28,8 @@ test('合并 hook：保留别人的 hook，重复安装不会叠加', () => {
   assert.equal(once.model, 'x');
   assert.deepEqual(once.hooks.Stop, start.hooks.Stop);
   assert.deepEqual(once.hooks.PreToolUse[0], theirs);
-  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 4, 'guard-git、lessons-remind、thinking-review-nudge、bash-precheck');
-  assert.equal(mergeHooks(start, ourHookGroups('codex', '/n')).hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 2, 'Codex 没有 thinking-review 和 bash-precheck');
+  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(h => isOurHook(h))).length, 4, 'guard-git、lessons-remind、thinking-review-nudge、bash-precheck');
+  assert.equal(mergeHooks(start, ourHookGroups('codex', '/n')).hooks.PreToolUse.filter(g => g.hooks.some(h => isOurHook(h))).length, 2, 'Codex 没有 thinking-review 和 bash-precheck');
   const removed = mergeHooks(once, [], { remove: true });
   assert.deepEqual(removed, start);
 });
@@ -219,7 +219,7 @@ test('首轮整理只装 Claude；命令带 --config 和 --state-dir', () => {
   assert.deepEqual(ourPromptGroups('codex', '/n', '/s/runtime', '/py'), []);
   const [start] = ourStartGroups('claude', '/py', '/s/runtime');
   assert.equal(start.hooks[0].command, '"/py" "/s/runtime/hooks/session-organize-once/session_organize_once.py" --config "/s/session-organize-once/config.json" --state-dir "/s/session-organize-once/state"');
-  assert.ok(isOurHook(start.hooks[0]));
+  assert.ok(isOurHook(start.hooks[0], { state: '/s' }));
   assert.deepEqual(ourPromptGroups('claude', '/n', '/s/runtime', '/py')[1].hooks, start.hooks);
 });
 
@@ -227,7 +227,20 @@ test('Python 换成不随版本变的入口', async () => {
   const { stablePython } = await import('../tools/install.mjs');
   assert.equal(stablePython(p => p.includes('Versions/Current') || p === '/opt/homebrew/bin/python3'), '/Library/Frameworks/Python.framework/Versions/Current/bin/python3');
   assert.equal(stablePython(p => p === '/usr/bin/python3'), '/usr/bin/python3');
-  assert.equal(stablePython(() => false), 'python3');
+  assert.throws(() => stablePython(() => false), /请安装 Python/);
+});
+
+test('isOurHook 按规范化后的脚本位置识别，不认别处同名脚本', () => {
+  const state = path.join(os.tmpdir(), 'doctor-state');
+  const script = path.join(state, 'runtime', 'hooks', 'guard-git.mjs');
+  assert.equal(isOurHook({ command: `node "/tmp/other/hooks/guard-git.mjs"` }, { state }), false);
+  for (const spelling of [script, script.replace('/runtime/', '/runtime/./'), script.replace('/runtime/hooks/', '/runtime/x/../hooks/'), script.replace('/hooks/', '//hooks/')]) {
+    assert.equal(isOurHook({ command: `"/usr/bin/node" "${spelling}"` }, { state }), true, spelling);
+  }
+  const kit = path.join(os.tmpdir(), 'agent-kit');
+  assert.equal(isOurHook({ command: `node "${path.join(kit, '.claude/worktrees/topic/hooks/guard-git.mjs')}"` }, { kit, state }), true);
+  assert.equal(isOurHook({ command: `python3 "${path.join(os.tmpdir(), 'home/.claude/hooks/other/guard-git.mjs')}"` }, { home: path.join(os.tmpdir(), 'home'), state }), false);
+  assert.equal(isOurHook({ command: `python3 "${path.join(os.tmpdir(), 'home/.claude/hooks/context-handoff/context_handoff.py')}"` }, { home: path.join(os.tmpdir(), 'home'), state }), true);
 });
 
 test('重装：以前装时加的、配置里已去掉的先问规则一并去掉，你自己的不动', () => {
@@ -299,7 +312,7 @@ test('坑提醒规则的变化时间（#133）：LESSONS.md 或 lessons-remind.m
   assert.equal(remindChangedAt(path.join(runtime, '没有'), {}, now, kit), now, '第一次装');
 });
 
-test('上下文提醒（#105）：旧路径条目重装时换成 runtime 副本；配置和提醒记录从旧位置迁移，已有的不覆盖、旧目录不删', () => {
+test('上下文提醒（#105）：旧路径条目重装时换成 runtime 副本；合并记录后旧 state 备份并链接共用', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
   const state = path.join(home, 'state');
   const settings = path.join(home, '.claude', 'settings.json');
@@ -314,12 +327,12 @@ test('上下文提醒（#105）：旧路径条目重装时换成 runtime 副本�
     UserPromptSubmit: [{ hooks: [{ type: 'command', command: legacyCmd, timeout: 5, statusMessage: '检查上下文用量' }, theirs] }],
     PostToolUse: [{ hooks: [{ type: 'command', command: legacyCmd, timeout: 5 }] }],
   } }));
-  // 状态目录里已有一条同名记录：不被旧的覆盖
+  // 状态目录里已有一条同名记录：与旧位置取阈值并集
   fs.mkdirSync(path.join(state, 'context-handoff', 'state'), { recursive: true });
   fs.writeFileSync(path.join(state, 'context-handoff', 'state', 'bbb.json'), '[0.5]');
   const run = extra => quiet(() => main([...extra, '--only', 'claude', '--allow-any-branch'], home, { AGENT_KIT_STATE_DIR: state }));
 
-  assert.match(ensureHandoffConfig(state, home), /迁移[\s\S]*1 条提醒记录/);
+  assert.match(ensureHandoffConfig(state, home), /迁移[\s\S]*2 条提醒记录/);
   assert.equal(run(['--apply']), 0);
   const after = JSON.parse(fs.readFileSync(settings, 'utf8'));
   const all = ev => after.hooks[ev].flatMap(g => g.hooks.map(h => h.command));
@@ -331,14 +344,74 @@ test('上下文提醒（#105）：旧路径条目重装时换成 runtime 副本�
   const dir = path.join(state, 'context-handoff');
   assert.equal(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'), '{"context_window":200000,"thresholds":[0.6]}', '配置从旧位置迁过来');
   assert.equal(fs.readFileSync(path.join(dir, 'state', 'aaa.json'), 'utf8'), '[0.5]', '旧记录拷过来');
-  assert.equal(fs.readFileSync(path.join(dir, 'state', 'bbb.json'), 'utf8'), '[0.5]', '已有的同名记录不覆盖');
-  assert.ok(fs.existsSync(path.join(legacy, 'state', 'aaa.json')) && fs.existsSync(path.join(legacy, 'config.json')), '旧目录不删');
+  assert.equal(fs.readFileSync(path.join(dir, 'state', 'bbb.json'), 'utf8'), '[0.5,0.7]', '已有同名记录与旧记录取并集');
+  assert.ok(fs.lstatSync(path.join(legacy, 'state')).isSymbolicLink(), '旧 state 改成符号链接');
+  assert.equal(fs.realpathSync(path.join(legacy, 'state')), fs.realpathSync(path.join(dir, 'state')), '旧位置和新位置共用记录');
+  const backupRoot = path.join(state, 'backups');
+  assert.ok(fs.readdirSync(backupRoot).some(stamp => fs.existsSync(path.join(backupRoot, stamp, 'context-handoff-state', 'aaa.json'))), '旧记录目录留在备份中');
+  fs.writeFileSync(path.join(legacy, 'state', 'written-through-legacy.json'), '[0.6]');
+  assert.equal(fs.readFileSync(path.join(dir, 'state', 'written-through-legacy.json'), 'utf8'), '[0.6]', '经旧路径写入，新路径立即可读');
+  const target = fs.realpathSync(path.join(legacy, 'state'));
+  assert.equal(run(['--apply']), 0);
+  assert.equal(fs.realpathSync(path.join(legacy, 'state')), target, '再次安装保持链接目标不变');
   assert.match(ensureHandoffConfig(state, home), /已在[^；]*，不动$/, '再装一次：配置不动，没有要拷的记录');
 
   assert.equal(run(['--uninstall', '--apply']), 0);
   const removed = JSON.parse(fs.readFileSync(settings, 'utf8'));
   assert.deepEqual(removed.hooks.UserPromptSubmit, [{ hooks: [theirs] }]);
   assert.equal(removed.hooks.PostToolUse, undefined, '卸载会一并去掉上下文提醒');
+});
+
+test('提醒记录迁移：同名记录阈值取并集、排序后写入', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
+  const sd = path.join(home, 'state');
+  const legacy = path.join(home, '.claude/hooks/context-handoff/state');
+  const current = path.join(sd, 'context-handoff/state');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.mkdirSync(current, { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'same.json'), '[0.7,0.5]');
+  fs.writeFileSync(path.join(current, 'same.json'), '[0.6,0.5]');
+  ensureHandoffConfig(sd, home, { write: true });
+  assert.equal(fs.readFileSync(path.join(current, 'same.json'), 'utf8'), '[0.5,0.6,0.7]');
+});
+
+test('提醒记录迁移：单边坏 JSON 或非数字列表时保留好的一份', () => {
+  for (const [oldText, newText, expected] of [['{坏', '[0.6,0.5]', '[0.6,0.5]'], ['["坏"]', '[0.6,0.5]', '[0.6,0.5]'], ['[0.8]', '{坏', '[0.8]']]) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
+    const sd = path.join(home, 'state');
+    const legacy = path.join(home, '.claude/hooks/context-handoff/state');
+    const current = path.join(sd, 'context-handoff/state');
+    fs.mkdirSync(legacy, { recursive: true });
+    fs.mkdirSync(current, { recursive: true });
+    fs.writeFileSync(path.join(legacy, 'same.json'), oldText);
+    fs.writeFileSync(path.join(current, 'same.json'), newText);
+    ensureHandoffConfig(sd, home, { write: true });
+    assert.equal(fs.readFileSync(path.join(current, 'same.json'), 'utf8'), expected);
+  }
+});
+
+test('提醒记录迁移：新旧两边都坏时保留新位置原样', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
+  const sd = path.join(home, 'state');
+  const legacy = path.join(home, '.claude/hooks/context-handoff/state');
+  const current = path.join(sd, 'context-handoff/state');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.mkdirSync(current, { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'same.json'), '{旧坏');
+  fs.writeFileSync(path.join(current, 'same.json'), '{新坏');
+  ensureHandoffConfig(sd, home, { write: true });
+  assert.equal(fs.readFileSync(path.join(current, 'same.json'), 'utf8'), '{新坏');
+});
+
+test('提醒记录迁移：新位置没有同名文件时复制并规范化旧记录', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
+  const sd = path.join(home, 'state');
+  const legacy = path.join(home, '.claude/hooks/context-handoff/state');
+  const current = path.join(sd, 'context-handoff/state');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'only.json'), '[0.7,0.5,0.7]');
+  ensureHandoffConfig(sd, home, { write: true });
+  assert.equal(fs.readFileSync(path.join(current, 'only.json'), 'utf8'), '[0.5,0.7]');
 });
 
 test('上下文提醒配置：没有旧位置时拷示例；预览不写', () => {

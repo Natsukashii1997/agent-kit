@@ -13,6 +13,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isEntry, stateDir } from '../hooks/lib/common.mjs';
 import { inspect } from './global-instructions.mjs';
@@ -99,6 +100,15 @@ export function pushLeakFixture(run = defaultRun, ahead = 3) {
 function checkHooks({ home, run, env, dir }) {
   const results = [];
   const settings = jsonOr(readText(path.join(home, '.claude', 'settings.json')));
+  if (settings.hooks !== undefined && (!settings.hooks || typeof settings.hooks !== 'object' || Array.isArray(settings.hooks))) {
+    results.push({ name: '上下文提醒实跑', status: 'fail', detail: ['Claude 设置里的 hooks 必须是按事件名分组的对象'] });
+    return results;
+  }
+  const malformedHookEvent = Object.entries(settings.hooks || {}).find(([, groups]) => !Array.isArray(groups) || groups.some(group => !Array.isArray(group?.hooks)));
+  if (malformedHookEvent) {
+    results.push({ name: '上下文提醒实跑', status: 'fail', detail: [`Claude 设置里的 hooks.${malformedHookEvent[0]} 必须是数组，且每组的 hooks 也必须是数组`] });
+    return results;
+  }
   const cfg = JSON.parse(readText(path.join(KIT, 'config', 'claude-permissions.json')));
   const missing = [...cfg.deny.filter(r => !(settings.permissions?.deny || []).includes(r)), ...cfg.ask.filter(r => !(settings.permissions?.ask || []).includes(r))];
   const hookCmds = (settings.hooks?.PreToolUse || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
@@ -121,6 +131,64 @@ function checkHooks({ home, run, env, dir }) {
   const handoffOk = cmds => cmds.some(c => c.includes(HANDOFF) && c.includes(runtimeHooks));
   const hasHandoff = handoffOk(promptCmds) && handoffOk(postCmds);
   const handoffConfig = fs.existsSync(path.join(dir, 'context-handoff', 'config.json'));
+  const contextEvents = [
+    ['发消息（UserPromptSubmit）', 'UserPromptSubmit'],
+    ['工具调用后（PostToolUse）', 'PostToolUse'],
+  ];
+  const contextProblems = [];
+  const contextCommands = [];
+  for (const [label, event] of contextEvents) {
+    const groups = settings.hooks?.[event];
+    if (!Array.isArray(groups)) {
+      contextProblems.push(`${label}：hooks.${event} 不是数组`);
+      continue;
+    }
+    const commands = groups.flatMap(g => Array.isArray(g?.hooks) ? g.hooks.map(h => h?.command).filter(c => typeof c === 'string' && c.includes('context_handoff.py')) : []);
+    if (groups.some(g => !Array.isArray(g?.hooks))) contextProblems.push(`${label}：hook 组里的 hooks 不是数组`);
+    if (commands.length !== 1) contextProblems.push(`${label}：应有且仅有一条上下文提醒命令，实际 ${commands.length} 条`);
+    else contextCommands.push([label, event, commands[0]]);
+  }
+  if (!contextProblems.length && contextCommands.length === 2) {
+    const configFile = path.join(dir, 'context-handoff', 'config.json');
+    let window = 0;
+    try {
+      const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+      if (!Number.isFinite(config.context_window) || config.context_window <= 0) throw new Error('context_window 不是正数');
+      window = config.context_window;
+    } catch (err) {
+      contextProblems.push(`读取 context-handoff/config.json 失败：${err.message}`);
+    }
+    for (const [label, event, command] of contextCommands) {
+      const stateMatch = /(?:^|\s)--state-dir\s+"([^"]+)"/.exec(command);
+      if (!stateMatch) {
+        contextProblems.push(`${label}：命令缺少可识别的 --state-dir 参数`);
+        continue;
+      }
+      const statePath = path.resolve(stateMatch[1]);
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-doctor-context-'));
+      const session = `doctor-context-${Date.now()}-${randomUUID()}`;
+      const transcript = path.join(tmp, 'session.jsonl');
+      // 记录文件名同 context_handoff.py：会话号 sha256 的前 16 位；加锁后还有同名 .lock（#110）
+      const digest = createHash('sha256').update(session).digest('hex').slice(0, 16);
+      try {
+        fs.writeFileSync(transcript, `${JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: window } } })}\n`);
+        const result = run('/bin/sh', ['-c', command], {
+          input: JSON.stringify({ hook_event_name: event, session_id: session, transcript_path: transcript }),
+          env: { AGENT_KIT_STATE_DIR: dir },
+        });
+        if (result.code !== 0) contextProblems.push(`${label}：命令退出码 ${result.code}；${result.stderr || result.stdout || '无错误输出'}`);
+        else if (!result.stdout.includes('【上下文提醒】')) contextProblems.push(`${label}：命令退出码为 0，但输出里没有上下文提醒`);
+      } catch (err) {
+        contextProblems.push(`${label}：执行命令失败：${err.message}`);
+      } finally {
+        for (const ext of ['.json', '.lock']) fs.rmSync(path.join(statePath, digest + ext), { force: true });
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+  }
+  results.push(contextProblems.length
+    ? { name: '上下文提醒实跑', status: 'fail', detail: contextProblems }
+    : { name: '上下文提醒实跑', status: 'ok', detail: ['按设置中的 UserPromptSubmit 和 PostToolUse 命令分别实跑，均在 100% 用量输出提醒；临时记录已清理'] });
   // 收尾按钮框兜底（#150）
   const stopCmds = (settings.hooks?.Stop || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
   // 只认安装写进去的那种形状：「"<node>" "<runtime>/hooks/wrapup-guard.mjs"」，脚本路径要是解释器的参数，不能只出现在注释里
