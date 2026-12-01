@@ -51,6 +51,37 @@ test('装好、两份指令一致：hook 检查和指令比对都通过', () => 
   assert.equal(byName(res, 'Claude 自动记忆').status, 'info');
 });
 
+test('thinking-review-nudge 只装在发消息时：不报缺失', () => {
+  const home = fakeHome();
+  const file = path.join(home, '.claude', 'settings.json');
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const event of Object.keys(settings.hooks)) {
+    if (event === 'UserPromptSubmit') continue;
+    settings.hooks[event] = settings.hooks[event]
+      .map(g => ({ ...g, hooks: g.hooks.filter(h => !h.command.includes('thinking-review-nudge.mjs')) }))
+      .filter(g => g.hooks.length);
+    if (!settings.hooks[event].length) delete settings.hooks[event];
+  }
+  fs.writeFileSync(file, JSON.stringify(settings));
+  const r = byName(runDoctor({ home, env: {}, dir: stateOf(home), run: realRun, config: {} }), 'Claude 权限规则');
+  assert.ok(!r.detail.some(d => d.includes('没装 thinking-review-nudge')));
+});
+
+test('thinking-review-nudge 两处都没装：仍报告缺失', () => {
+  const home = fakeHome();
+  const file = path.join(home, '.claude', 'settings.json');
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const event of Object.keys(settings.hooks)) {
+    settings.hooks[event] = settings.hooks[event]
+      .map(g => ({ ...g, hooks: g.hooks.filter(h => !h.command.includes('thinking-review-nudge.mjs')) }))
+      .filter(g => g.hooks.length);
+    if (!settings.hooks[event].length) delete settings.hooks[event];
+  }
+  fs.writeFileSync(file, JSON.stringify(settings));
+  const r = byName(runDoctor({ home, env: {}, dir: stateOf(home), run: realRun, config: {} }), 'Claude 权限规则');
+  assert.ok(r.detail.some(d => d.includes('没装 thinking-review-nudge')));
+});
+
 test('没装、两份指令不一致：分别报警告和失败，并指出哪一行不同', () => {
   const home = fakeHome({ codexSection: '内容 B', installed: false });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-state-'));

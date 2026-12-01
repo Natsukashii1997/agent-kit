@@ -106,7 +106,7 @@ function checkHooks({ home, run, env, dir }) {
   const hasRemind = hookCmds.some(c => c.includes('hooks/lessons-remind.mjs'));
   const hasSkill = (settings.hooks?.PostToolUse || []).some(g => (g.hooks || []).some(h => (h.command || '').includes('hooks/skill-usage.mjs')));
   const promptCmds = (settings.hooks?.UserPromptSubmit || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
-  const hasNudge = hookCmds.some(c => c.includes('hooks/thinking-review-nudge.mjs')) && promptCmds.some(c => c.includes('hooks/thinking-review-nudge.mjs'));
+  const hasNudge = promptCmds.some(c => c.includes('hooks/thinking-review-nudge.mjs'));
   const hasPrecheck = hookCmds.some(c => c.includes('hooks/bash-precheck.mjs'));
   // 首轮整理（#65）：启动和发消息两处都要指向 runtime 副本，真实配置要在状态目录
   const ORGANIZE = 'hooks/session-organize-once/session_organize_once.py';
@@ -137,7 +137,7 @@ function checkHooks({ home, run, env, dir }) {
         ...(!hasGuard ? ['没装 guard-git'] : []),
         ...(!hasRemind ? ['没装 lessons-remind'] : []),
         ...(!hasSkill ? ['没装 skill-usage（skill 调用日志）'] : []),
-        ...(!hasNudge ? ['没装 thinking-review-nudge（思维评审准入提醒，改文件前和发消息时两处都要有）'] : []),
+        ...(!hasNudge ? ['没装 thinking-review-nudge（思维评审准入提醒，发消息时触发）'] : []),
         ...(!hasPrecheck ? ['没装 bash-precheck（Bash 预检，防会话卡在没人点的安全检查批准上）'] : []),
         ...(!hasWrapup ? ['没装 wrapup-guard（收尾按钮框兜底，Stop 钩子），或命令不是「"<node>" "<runtime 副本>/hooks/wrapup-guard.mjs"」'] : []),
         ...(!hasOrganize ? ['首轮整理钩子没装，或还指向 ~/.claude/hooks 下的旧位置（启动和发消息两处都要指向 runtime 副本）'] : []),
