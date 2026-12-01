@@ -51,6 +51,46 @@ test('装好、两份指令一致：hook 检查和指令比对都通过', () => 
   assert.equal(byName(res, 'Claude 自动记忆').status, 'info');
 });
 
+test('doctor 按设置原样实跑两处上下文提醒命令并清理体检记录', () => {
+  const home = fakeHome();
+  const dir = stateOf(home);
+  const records = path.join(dir, 'context-handoff', 'state');
+  const result = runDoctor({ home, env: {}, dir, run: realRun, config: {} });
+  const check = byName(result, '上下文提醒实跑');
+  assert.equal(check.status, 'ok', check.detail.join('；'));
+  assert.deepEqual(fs.readdirSync(records), [], '真实记录目录没有留下体检会话记录');
+});
+
+test('doctor 上下文提醒：设置命令中的 Python 路径失效时报 ✗ 并清理临时记录', () => {
+  const home = fakeHome();
+  const dir = stateOf(home);
+  const file = path.join(home, '.claude', 'settings.json');
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const event of ['UserPromptSubmit', 'PostToolUse']) {
+    for (const group of settings.hooks[event]) for (const hook of group.hooks) {
+      if (hook.command.includes('context_handoff.py')) hook.command = hook.command.replace(/^"[^"]+"/, '"/no/such/python3"');
+    }
+  }
+  fs.writeFileSync(file, JSON.stringify(settings));
+  const check = byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), '上下文提醒实跑');
+  assert.equal(check.status, 'fail');
+  assert.ok(check.detail.some(d => d.includes('退出码') || d.includes('执行命令失败')));
+  const records = path.join(dir, 'context-handoff', 'state');
+  assert.deepEqual(fs.existsSync(records) ? fs.readdirSync(records) : [], []);
+});
+
+test('doctor 上下文提醒：hooks 结构损坏时报 ✗', () => {
+  const home = fakeHome();
+  const dir = stateOf(home);
+  const file = path.join(home, '.claude', 'settings.json');
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  settings.hooks = [];
+  fs.writeFileSync(file, JSON.stringify(settings));
+  const check = byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), '上下文提醒实跑');
+  assert.equal(check.status, 'fail');
+  assert.ok(check.detail[0].includes('hooks'));
+});
+
 test('没装、两份指令不一致：分别报警告和失败，并指出哪一行不同', () => {
   const home = fakeHome({ codexSection: '内容 B', installed: false });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-state-'));
