@@ -310,11 +310,13 @@ test('仓库钩子查真生效（#133）：目录不在、不能执行报 ✗，
   repo('不能执行', { mode: 0o644 });
   repo('副本', { hooks: 'copy', checkRules: true });
   const frozen = repo('冻结的副本', { hooks: 'copy', checkRules: true });
+  const parked = repo('移出名册的冻结副本', { hooks: 'copy', checkRules: true }); // 2026-12-02 起冻结项目在 inventory 里
   repo('停用', { hooksPath: '/dev/null' });
   repo('不带钩子', { hooks: false, hooksPath: '' });
   fs.mkdirSync(path.join(work, '不是仓库'));
   const projectsFile = path.join(work, 'projects.json');
-  fs.writeFileSync(projectsFile, JSON.stringify({ projects: [{ id: 'f', path: frozen, category: '冻结' }, { id: 'g', path: good, category: '活跃' }] }));
+  fs.writeFileSync(projectsFile, JSON.stringify({ projects: [{ id: 'f', path: frozen, category: '冻结' }, { id: 'g', path: good, category: '活跃' }],
+    inventory: [{ id: 'p', path: parked, category: '冻结' }, { path: 'github:me/only-on-github', category: '待删' }] }));
   const doctor = (d = dir, run = realRun) => byName(runDoctor({ home, env: {}, dir: d, run, config: { workRoot: work, projectsFile } }), '仓库钩子生效');
 
   const r = doctor();
@@ -326,7 +328,7 @@ test('仓库钩子查真生效（#133）：目录不在、不能执行报 ✗，
   assert.match(text, /没设：带了 scripts\/hooks 却没设 core\.hooksPath.*git -C .*没设.* config core\.hooksPath scripts\/hooks/);
   assert.match(text, /副本：pre-push、commit-msg、scripts\/check-rules\.mjs 还是仓库自己的副本/);
   assert.match(text, /停用：core\.hooksPath 指向 \/dev\/null/);
-  assert.doesNotMatch(text, /冻结的副本|不带钩子|不是仓库|wt-在项目目录里：|运行目录/);
+  assert.doesNotMatch(text, /冻结的副本|移出名册|不带钩子|不是仓库|wt-在项目目录里：|运行目录/);
   assert.ok(text.indexOf('目录没了') < text.indexOf('没设：'), '✗ 的排在 ⚠ 前面');
 
   // 运行目录里没有共用实现：转发仓库推送、提交都会被拦下
@@ -347,7 +349,7 @@ test('仓库钩子查真生效（#133）：目录不在、不能执行报 ✗，
   git(good, 'worktree', 'remove', '--force', path.join(good, '.claude', 'worktrees', 'old'));
   const ok = doctor();
   assert.equal(ok.status, 'ok', ok.detail.join('\n'));
-  assert.match(ok.detail[0], /3 处设了 core\.hooksPath 的检出都能跑，其中转发 4 个/);
+  assert.match(ok.detail[0], /4 处设了 core\.hooksPath 的检出都能跑，其中转发 4 个/);
 
   // CI 检出 agent-kit 固定提交跑规则检查：那个提交里的共用实现和本仓库当前的不一样就报 ⚠
   const ci = repo('CI仓库');

@@ -460,7 +460,8 @@ function checkRepos({ config, run }) {
 // - 项目目录下每个仓库的每个 worktree（git worktree list，含 .claude/worktrees 下的）：设了 core.hooksPath 的，
 //   这个检出里得有那个目录、目录里的钩子得能执行，否则推送前、提交前检查悄悄不跑 → ✗；带钩子却没设 → ⚠（有意停用时可忽略）。
 // - 转发找的共用实现（状态目录 runtime/git-hooks）不在 → ✗：所有转发仓库推送、提交都会被拦下。
-// - 冻结项目（digital-twin projects.json 里 category 为「冻结」）只报会坏事的（上面两条），不报「还是旧副本」。
+// - 冻结项目（digital-twin projects.json 里 category 为「冻结」的条目，projects 和 inventory 都认；2026-12-02 起冻结项目移到 inventory）
+//   只报会坏事的（上面两条），不报「还是旧副本」。
 // 只读，不替你装。项目目录默认 ~/Documents/ChatGPT/个人/work，可用 doctor.json 的 workRoot 或 AGENT_KIT_WORK_ROOT 覆盖（同 weekly-review）；
 // 名册默认 <项目目录>/digital-twin/projects.json，可用 doctor.json 的 projectsFile 覆盖。
 export const FORWARD_MARK = 'runtime/git-hooks/';
@@ -501,7 +502,8 @@ function frozenRepos(file, home) {
   const data = jsonOr(readText(file), null);
   if (!data) return { set: new Set(), note: `读不到名册 ${file}，冻结项目按普通仓库查` };
   const expand = p => path.resolve(String(p || '').replace(/^~(?=\/|$)/, home));
-  return { set: new Set((data.projects || []).filter(p => p.category === '冻结').map(p => expand(p.path))) };
+  const entries = [...(data.projects || []), ...(data.inventory || [])];
+  return { set: new Set(entries.filter(p => p.category === '冻结' && p.path).map(p => expand(p.path))) };
 }
 
 // git worktree list --porcelain → [{ path, branch }]，第一个是主检出；目录已经不在的跳过。
