@@ -5,6 +5,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { CONFIG_FILE, isEntry, readConfig } from './config.mjs';
 import { RULES, checkRules } from './check-rules.mjs';
+import { analyze } from './change-guard.mjs';
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -41,8 +42,20 @@ function main() {
     }
     console.error('通用规则检查通过');
   }
+  noticeBehavior(root);
   console.error(`[pre-push] 测试：${config.prePushTests}`);
   return spawnSync('sh', ['-c', config.prePushTests], { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] }).status ?? 1;
+}
+
+// 改变了已有行为的项（删改原有测试、断言、快照等，判定见 change-guard.mjs）不拦推送：推上去才能开 PR。
+// 这里只提示还有几项没审；合并前由 hooks/guard-git.mjs 核对 PR 正文的改动清单（agent-kit#210）。分析本身出错不影响推送
+function noticeBehavior(root) {
+  let a;
+  try { a = analyze(root); } catch { return; }
+  if (a.error || !a.review.length) return;
+  const where = a.review.slice(0, 5).map(r => `${r.file}${r.line ? `:${r.line}` : ''}`).join('、') + (a.review.length > 5 ? ` 等 ${a.review.length} 处` : '');
+  const todo = a.pending.length + a.failed.length;
+  console.error(`[pre-push] 改变了已有行为 ${a.review.length} 项（${where}），${todo ? `${todo} 项还没审过或审查不通过。推送照常，合并前要另一家模型审过：node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs review` : '都已审过通过'}`);
 }
 
 if (isEntry(import.meta.url)) {
