@@ -9,12 +9,16 @@
 // 还没推到 origin/main 的提交，就拒绝（2026-10-27 digital-twin 从本地 main 拉 PR 分支，把别的会话没推的提交一起推上了 GitHub）。
 // 只看本机已有的引用、不 fetch；没有 origin/main、分离头指针、不在仓库里、git 出错都不拦。
 // 跳过钩子（复盘 P6，2026-11-20）：git push --no-verify、git commit --no-verify / -n 一律拒绝，钩子是各仓库的必经检查。
+// 全局暂停（#211）：状态目录里有 autonomy.paused 时，落地动作一律拒绝：git push、gh pr create / merge、gh release、
+// gh workflow run、gh api 里的合并、交合并执行器（merge_act.py）、装机（install.mjs / global-instructions.mjs --apply）、
+// npm 等的 publish、launchctl 装载；会话自己解除暂停（owner-ledger.mjs resume、删开关文件）也拒绝。
+// 认的是命令写法，防的是会话没注意到暂停继续往下做，不防故意绕开（python -c 删文件这类）。恢复由常浩本人在终端做。
 // 出错时不拦（退出码 1，hook 默认放行），只往 stderr 写原因；`node tools/doctor.mjs` 会自检这个 hook。
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isEntry, parseJson, readStdin, segments, splitHeredocs, stripWrappers, tokenize } from './lib/common.mjs';
+import { isEntry, parseJson, pauseNote, PAUSE_FILE, readStdin, segments, splitHeredocs, stripWrappers, tokenize } from './lib/common.mjs';
 
 const PROTECTED = new Set(['main', 'master']);
 const isProtected = ref => PROTECTED.has(String(ref).replace(/^refs\/heads\//, ''));
@@ -82,6 +86,28 @@ export function skipsHooks(sub, args) {
 }
 const NO_VERIFY_REASON = '已拦下：--no-verify 会跳过仓库的提交前、推送前检查（规则检查和测试）。检查不过就修到过；钩子本身有问题就修钩子。确需跳过请常浩本人在终端里操作。';
 
+// 这条命令是不是落地动作（会把改动送出本机、合进主线、装到本机运行环境或发布出去），或是在解除暂停：返回动作名，不是返回 null
+const GH_LANDING = { pr: ['create', 'merge'], release: ['create', 'upload', 'edit', 'delete'], workflow: ['run'] };
+export function landingAction(tokens) {
+  if (!tokens.length) return null;
+  const cmd = path.basename(tokens[0]);
+  const names = tokens.map(t => path.basename(t));
+  if (gitArgs(tokens)?.sub === 'push') return '推送';
+  if (cmd === 'gh' && GH_LANDING[tokens[1]]?.includes(tokens[2])) return tokens[1] === 'pr' ? (tokens[2] === 'merge' ? '合并' : '开 PR') : '发布';
+  if (cmd === 'gh' && tokens[1] === 'api' && tokens.some(t => /\/merges?(?:$|[/?])/.test(t))) return '合并';
+  if (names.includes('merge_act.py')) return '交合并执行器';
+  if ((names.includes('install.mjs') || names.includes('global-instructions.mjs')) && tokens.includes('--apply')) return '装机';
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(cmd) && tokens.includes('publish')) return '发布';
+  if (cmd === 'launchctl' && ['load', 'bootstrap', 'kickstart', 'enable'].includes(tokens[1])) return '装载后台任务';
+  if (names.includes('owner-ledger.mjs') && tokens.includes('resume')) return '解除暂停';
+  if (['rm', 'mv', 'unlink', 'trash'].includes(cmd) && tokens.some(t => t.includes(PAUSE_FILE))) return '解除暂停';
+  return null;
+}
+const pausedReason = (act, note) =>
+  `已拦下：自主执行已全局暂停（${note || '没写原因'}），暂停期间不推送、不开 PR、不合并、不装机、不发布，这条命令是「${act}」。` +
+  '停下手上的落地动作，照实告诉常浩做到哪了、还差哪一步，等他回话；常浩点名要做的也一样，请他先恢复。' +
+  '恢复只能由常浩本人在终端运行 node tools/owner-ledger.mjs resume，会话不要自己解除。';
+
 // gh pr create 开的是哪个分支：--head / -H 写了就用它（owner:branch 取冒号后面），没写就是当前分支
 function prHead(tokens) {
   for (let i = 3; i < tokens.length; i++) {
@@ -121,15 +147,16 @@ function leakReason(verb, src, leak) {
 }
 
 // 返回 { decision: 'deny', reason } 或 null（不管）。deny：强推或删除 main/master；推送会带出本地 main 没推的提交（#76）。
+// paused：全局暂停开关里的说明（没暂停是 null）；暂停时落地动作一律 deny。
 // currentBranch(dir) 用来判断没写分支名、或写 HEAD 时推的是哪个分支；leakedCommits(dir, src) 查 src 带着本地 main 的哪些没推的提交。
-export function decide(command, { cwd, currentBranch = defaultCurrentBranch, leakedCommits = defaultLeakedCommits, depth = 0 } = {}) {
+export function decide(command, { cwd, currentBranch = defaultCurrentBranch, leakedCommits = defaultLeakedCommits, paused = null, depth = 0 } = {}) {
   // 只看真正会执行的命令（挂起 8，2026-11-20）：heredoc 正文、引号里的提交说明和 PR 正文是文本，
   // 里面写着 git push -f 也不拦。heredoc 喂给 shell 的（cat <<EOF | bash、bash <<EOF）正文就是命令，照样判断。
   const { text, bodies } = splitHeredocs(command);
   if (depth < 3)
     for (const { opener, body } of bodies) {
       if (!segments(opener).some(feedsShell)) continue;
-      const inner = decide(body, { cwd, currentBranch, leakedCommits, depth: depth + 1 });
+      const inner = decide(body, { cwd, currentBranch, leakedCommits, paused, depth: depth + 1 });
       if (inner) return inner;
     }
   let dirNow = cwd;
@@ -143,9 +170,13 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
     // bash -c "…"、sh -c "…"：拆出里面那条命令再判断
     if (tokens.length && SHELLS.has(path.basename(tokens[0])) && depth < 3) {
       const i = tokens.findIndex((t, k) => k > 0 && /^-[a-z]*c[a-z]*$/.test(t));
-      const inner = i > 0 && tokens[i + 1] !== undefined ? decide(tokens[i + 1], { cwd: dirNow, currentBranch, leakedCommits, depth: depth + 1 }) : null;
+      const inner = i > 0 && tokens[i + 1] !== undefined ? decide(tokens[i + 1], { cwd: dirNow, currentBranch, leakedCommits, paused, depth: depth + 1 }) : null;
       if (inner) return inner;
       continue;
+    }
+    if (paused !== null) {
+      const act = landingAction(tokens);
+      if (act) return { decision: 'deny', reason: pausedReason(act, paused) };
     }
     // gh pr create：开 PR 的分支带着本地 main 没推的提交就拒绝（gh 会顺手把分支推上去）
     if (tokens.length >= 3 && path.basename(tokens[0]) === 'gh' && tokens[1] === 'pr' && tokens[2] === 'create') {
@@ -252,7 +283,7 @@ if (isEntry(import.meta.url)) {
     const input = parseJson(readStdin()) || {};
     const command = input.tool_input?.command;
     if (typeof command === 'string') {
-      const out = hookOutput(decide(command, { cwd: input.cwd }));
+      const out = hookOutput(decide(command, { cwd: input.cwd, paused: pauseNote() }));
       if (out) process.stdout.write(out);
     }
   } catch (err) {

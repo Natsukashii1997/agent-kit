@@ -253,15 +253,23 @@ test('关掉开关、记录读不到、输入坏了：都静默放行', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('问你的依据（#211）：类别要在名单里，依据要能核对；锁定内容要日期，品味要预览链接', () => {
+test('问你的依据（#211）：类别要在名单里，依据要能核对；锁定内容要日期和登记项名字并对得上登记表，品味要标明的预览链接', () => {
   assert.match(basisProblem('回复「合并」'), /没有「问你的依据/);
   assert.match(basisProblem('回复「合并」。问你的依据：技术选型｜两种写法都行'), /不在名单里/);
   assert.match(basisProblem('回复「删」。问你的依据：硬清单｜删'), /依据太短/);
   assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜侧栏按钮的说法'), /日期/);
-  assert.match(basisProblem('回复「方案 A」。问你的依据：品味｜三版你挑一个'), /预览链接/);
+  assert.match(basisProblem('回复「方案 A」。问你的依据：品味｜三版你挑一个'), /预览：链接/);
+  assert.match(basisProblem('回复「方案 A」。问你的依据：品味｜参考了 https://example.com/blog 的做法'), /预览：链接/, '不相干的链接不算预览');
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04 侧栏按钮的说法'), /登记项名字/, '只有日期、没有登记项名字');
+  const decided = '| 日期 | 定了什么 |\n| 2026-11-04 | 侧栏按钮的说法：「回这句话」 |\n| 2026-11-09 | 首页空状态 |';
+  assert.equal(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04「侧栏按钮的说法」', { decided }), 'ok');
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-05「侧栏按钮的说法」', { decided }), /找不到 2026-11-05 且含「侧栏按钮的说法」/, '日期对不上登记表');
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04「首页空状态」', { decided }), /找不到/, '名字和日期不在同一行');
+  assert.equal(basisProblem('回复「改」。问你的依据：锁定内容｜未登记，2026-11-20 你在对话里定的「导出只留 PDF」', { decided }), 'ok');
   assert.equal(basisProblem('回复「删」。问你的依据：硬清单｜删除 niuma-home 线上库里 2025 年的日报记录'), 'ok');
-  assert.equal(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04 侧栏按钮的说法'), 'ok');
-  assert.equal(basisProblem('回复「方案 A」。问你的依据：品味｜https://claude.ai/artifact/abc'), 'ok');
+  assert.equal(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04「侧栏按钮的说法」'), 'ok', '项目没有登记表时只查写法');
+  assert.equal(basisProblem('回复「方案 A」。问你的依据：品味｜预览：https://claude.ai/artifact/abc'), 'ok');
+  assert.equal(basisProblem('回复「方案 A」。问你的依据：品味｜三张飞书卡片已私发'), 'ok');
   assert.equal(basisProblem('回复「已登录」。**问你的依据**：本人操作｜登录飞书开放平台后台'), 'ok');
 });
 
@@ -285,6 +293,22 @@ test('整个钩子（#211）：带了按钮框但没有依据也拦一次；依�
   assert.deepEqual([ok.res, ok.logged], [null, ['pass:has-buttons']]);
   const paused = go(withButtons('回复「合并」'), { files: [PAUSE_FILE] });
   assert.deepEqual([paused.res, paused.logged], [null, ['pass:has-buttons']]);
+  // 暂停期间还在替他做决定：拦一次，让会话改成请示；账本照记，标上 paused
+  const acting = (() => {
+    const { dir, transcript, env } = setup([user('x', { uuid: 'turn-p' }), said(`代你定：缓存改用内存表｜因为：少一个依赖｜撤回：git revert abc\n\n${close('已结束', '本任务已结束，下一步无需任何动作。')}`)]);
+    fs.writeFileSync(path.join(dir, PAUSE_FILE), '2026-12-02T00:00:00Z 发现越权\n');
+    const res = run({ session_id: 's-p', cwd: '/w/proj', transcript_path: transcript }, env);
+    const again = run({ session_id: 's-p', cwd: '/w/proj', transcript_path: transcript, stop_hook_active: true }, env);
+    const rows = fs.readFileSync(path.join(dir, LEDGER_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const logged = fs.readFileSync(path.join(dir, LOG_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l).verdict);
+    fs.rmSync(dir, { recursive: true, force: true });
+    return { res, again, rows, logged };
+  })();
+  assert.equal(acting.res.decision, 'block');
+  assert.match(acting.res.reason, /自主执行已全局暂停（2026-12-02T00:00:00Z 发现越权）.*缓存改用内存表/);
+  assert.equal(acting.again, null, '只拦一次');
+  assert.deepEqual(acting.rows.map(r => [r.what, r.paused, r.turn]), [['缓存改用内存表', true, 'turn-p']]);
+  assert.deepEqual(acting.logged, ['block:paused-autonomy']);
   const noAsk = go([user('x'), said(close('后台进行中', '我接着做'))]);
   assert.deepEqual([noAsk.res, noAsk.logged], [null, ['pass:not-needed']]);
 });
@@ -304,5 +328,24 @@ test('代你定的账本（#211）：答复里的「代你定」行入账，缺�
   assert.equal(run({ session_id: 's-m', cwd: '/w/proj', transcript_path: transcript, stop_hook_active: true }, env), null);
   const after = fs.readFileSync(path.join(dir, LEDGER_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l).session);
   assert.deepEqual(after, ['s-l', 's-l', 's-m', 's-m']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('账本的幂等键是会话加轮次（AK215-P2-03）：同一轮被拦后重发不重复记，后面的轮里再定一次同名的事照记', () => {
+  const line = '代你定：缓存改用内存表｜因为：少一个依赖｜撤回：git revert abc';
+  const first = [user('第一件事', { uuid: 'turn-1' }), said(line)];
+  // 钩子拦下后的提示是 isMeta 的 user 记录，不算新一轮；会话原样重发
+  const replay = [...first, user('Stop hook feedback: …', { isMeta: true, uuid: 'meta-1' }), said(line, 'm-2')];
+  const later = [...replay, user('第二件事', { uuid: 'turn-2' }), said(line, 'm-3')];
+  const { dir, transcript, env } = setup(first);
+  const stop = (records, extra = {}) => {
+    fs.writeFileSync(transcript, [snapshot, ...records].map(r => JSON.stringify(r)).join('\n'));
+    run({ session_id: 's-t', cwd: '/w/proj', transcript_path: transcript, ...extra }, env);
+  };
+  stop(first);
+  stop(replay, { stop_hook_active: true });
+  stop(later);
+  const rows = fs.readFileSync(path.join(dir, LEDGER_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepEqual(rows.map(r => r.turn), ['turn-1', 'turn-2']);
   fs.rmSync(dir, { recursive: true, force: true });
 });

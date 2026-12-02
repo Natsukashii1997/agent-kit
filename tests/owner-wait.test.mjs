@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { collect, formatSummary, parseCli, readLines, reasonOf, replyClass, summarize, turnOpener, waitsOf, windowOf } from '../tools/owner-wait.mjs';
+import { collect, formatSummary, parseCli, readLines, reasonOf, replyClass, SHOULD_ASK, summarize, turnOpener, waitsOf, windowOf } from '../tools/owner-wait.mjs';
 
 const T0 = Date.parse('2026-11-20T02:00:00Z');
 const at = min => new Date(T0 + min * 6e4).toISOString();
@@ -56,6 +56,8 @@ test('归类：原因按第一个命中的算；回话分推荐、放行、另�
   assert.equal(reasonOf('要删数据吗'), '不可撤回或碰外部');
   assert.equal(reasonOf('选哪一版？'), '品味');
   assert.equal(reasonOf('这个改动确认你回一下'), '已定内容');
+  // 已定内容整栏算该问（AK215-P2-01）：锁定内容必须等他，关键词分不出档位时不能算进「可以不问」
+  for (const q of ['这个改动确认你回一下', '已验收的界面要改，回复「改」', '侧栏说法是你定过的，要改吗']) assert.ok(SHOULD_ASK.has(reasonOf(q)), q);
   assert.equal(reasonOf('按这个计划开工吗'), '其他');
   assert.equal(replyClass('都按推荐', ['a', 'b']), 'recommended');
   assert.equal(replyClass('继续', []), 'release');

@@ -22,6 +22,17 @@ export function stateDir(env = process.env, platform = process.platform, home = 
   return path.join(env.XDG_STATE_HOME || path.join(home, '.local', 'state'), 'agent-kit');
 }
 
+// 全局暂停自主执行的开关（#211）：状态目录里的 autonomy.paused，内容是「时间 原因」。
+// 在就返回里面的说明（空文件返回空串），不在返回 null。guard-git 据此拦落地动作，wrapup-guard 据此拦「代你定」。
+export const PAUSE_FILE = 'autonomy.paused';
+export function pauseNote(dir = stateDir()) {
+  try {
+    return fs.readFileSync(path.join(dir, PAUSE_FILE), 'utf8').trim();
+  } catch {
+    return null;
+  }
+}
+
 export function readStdin() {
   try {
     return fs.readFileSync(0, 'utf8');

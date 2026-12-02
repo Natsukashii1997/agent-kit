@@ -62,6 +62,53 @@ test('正常操作：不管', () => {
     assert.ok(!denied(cmd), cmd);
 });
 
+test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，别的命令照常；没暂停时这些命令不受影响', () => {
+  const paused = { ...onBranch('claude/x'), paused: '2026-12-02T00:00:00Z 发现越权' };
+  const landing = [
+    'git push -u origin claude/x',
+    'cd /tmp && git -C repo push',
+    'gh pr create --fill',
+    'gh pr merge 12 --squash',
+    'gh api -X PUT repos/o/r/pulls/12/merge',
+    'gh release create v1',
+    'gh workflow run deploy.yml',
+    '/usr/bin/python3 ~/.hermes/scripts/merge_act.py auto agent-kit#215@abc',
+    'node tools/install.mjs --apply',
+    'node tools/global-instructions.mjs --apply',
+    'npm publish',
+    'launchctl bootstrap gui/501 x.plist',
+    'bash -c "git push"',
+    'echo ok && timeout 60 git push',
+    'node tools/owner-ledger.mjs resume',
+    'rm "$HOME/Library/Application Support/agent-kit/autonomy.paused"',
+  ];
+  for (const cmd of landing) {
+    const r = decide(cmd, paused);
+    assert.equal(r?.decision, 'deny', cmd);
+    assert.match(r.reason, /自主执行已全局暂停（2026-12-02T00:00:00Z 发现越权）/, cmd);
+    assert.match(r.reason, /常浩本人在终端运行 node tools\/owner-ledger\.mjs resume/, cmd);
+  }
+  for (const cmd of ['git status', 'git commit -m "先不推，等恢复后再 git push"', 'node --test tests/*.test.mjs', 'node tools/install.mjs', 'node tools/owner-ledger.mjs status', 'gh pr view 12', 'gh api repos/o/r/pulls/12', 'npm test'])
+    assert.equal(decide(cmd, paused), null, cmd);
+  // 恢复后（paused 为 null）原来能做的照常能做
+  for (const cmd of landing) assert.equal(decide(cmd, onBranch('claude/x')), null, cmd);
+});
+
+test('全局暂停：作为 hook 真跑，开关文件在就拦、删掉就放行（空文件也算暂停）', () => {
+  const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'guard-git.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-pause-'));
+  const run = command => spawnSync(process.execPath, [file], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir }), encoding: 'utf8', env: { ...process.env, AGENT_KIT_STATE_DIR: dir } });
+  assert.equal(run('gh pr merge 12').stdout, '');
+  fs.writeFileSync(path.join(dir, 'autonomy.paused'), '');
+  const out = JSON.parse(run('gh pr merge 12').stdout);
+  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /没写原因.*「合并」/);
+  assert.equal(run('git status').stdout, '');
+  fs.rmSync(path.join(dir, 'autonomy.paused'));
+  assert.equal(run('gh pr merge 12').stdout, '');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('输出是 PreToolUse 的 deny JSON；不拦时不输出', () => {
   const out = JSON.parse(hookOutput({ decision: 'deny', reason: 'x' }));
   assert.equal(out.hookSpecificOutput.hookEventName, 'PreToolUse');
