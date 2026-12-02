@@ -130,7 +130,7 @@ PRD、评估报告、述职、方法论文档及其他重要文档共创，先�
 
 <!-- shared:rules-vs-reality -->
 
-## 代码库归你，守住三条底线
+## 代码库归你，改坏由机器兜底
 
 <!-- shared:code-ownership -->
 
