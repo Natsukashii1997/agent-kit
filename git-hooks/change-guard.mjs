@@ -142,7 +142,8 @@ export function behaviorChanges(git, base, head, files = changedFiles(git, base,
       if (moved.get(k)) { moved.set(k, moved.get(k) - 1); continue; }
       items.push({ kind: 'assertion', file: d.old || file, line: r.line, text: k });
     }
-    for (const a of d.added) if (SKIP.test(a.text)) items.push({ kind: 'skip', file, line: a.line, text: norm(a.text) });
+    // 新加跳过只查原有的测试文件：新建的测试文件谈不上改已有行为
+    if (d.old) for (const a of d.added) if (SKIP.test(a.text)) items.push({ kind: 'skip', file, line: a.line, text: norm(a.text) });
   }
   return items;
 }

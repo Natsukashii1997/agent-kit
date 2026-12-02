@@ -72,15 +72,16 @@ test('行为变化：断言被改、用例被删、测试文件被删、新加�
   ]);
 });
 
-test('只改代码、不动测试：没有行为变化；测试只加不删也不算', t => {
+test('只改代码、不动测试：没有行为变化；测试只加不删、新建测试文件里的跳过也不算', t => {
   const r = repo(t);
   r.write('src/a.js', lines(30));
   r.write('tests/a.test.mjs', "import '../src/a.js';\ntest('a', () => {\n  assert.ok(1);\n});\n");
   const base = startBranch(r);
   r.write('src/a.js', lines(30, i => `export const v${i} = ${i} + 0;`));
   r.write('tests/a.test.mjs', "import '../src/a.js';\ntest('a', () => {\n  assert.ok(1);\n  assert.ok(2);\n});\n");
+  r.write('tests/new.test.mjs', "test.skip('新写的用例先跳过', () => {\n  assert.ok(0);\n});\n");
   const head = r.commit('refactor');
-  assert.deepEqual(behaviorChanges(gitIn(r.root), base, head), []);
+  assert.deepEqual(behaviorChanges(gitIn(r.root), base, head), [], '新建的测试文件里有跳过也不算');
 });
 
 test('没有测试保护的大改：改之前没有测试提到它就拦；先单独提交测试再改就放行；没到阈值、新文件、删文件不拦', t => {
