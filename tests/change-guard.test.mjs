@@ -10,7 +10,7 @@ import path from 'node:path';
 const STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'change-guard-state-'));
 process.env.AGENT_KIT_STATE_DIR = STATE;
 process.on('exit', () => fs.rmSync(STATE, { recursive: true, force: true }));
-const { analyze, behaviorChanges, changedFiles, gitIn, isDoc, isTest, mergeCheck, parseBlock, parseDiff, probeName, refersTo, renderBlock, untestedChanges, upsertBlock } = await import('../git-hooks/change-guard.mjs');
+const { analyze, behaviorChanges, changedFiles, gitIn, isDoc, isTest, mergeCheck, parseBlock, parseDiff, probeName, readAliases, refersTo, renderBlock, untestedChanges, upsertBlock } = await import('../git-hooks/change-guard.mjs');
 const { checkRules } = await import('../git-hooks/check-rules.mjs');
 
 function repo(t) {
@@ -60,8 +60,29 @@ test('测试引用了代码文件才算有保护：按引用的真实路径认�
     ['# import price', 'shop/price.py', 'tests/test_shop.py', false],
     ['run ./deploy.sh', 'scripts/deploy.sh', 'tests/deploy.bats', true],
     ['# deploy.sh 以前的写法', 'scripts/deploy.sh', 'tests/deploy.bats', false],
+    // 第 3 轮：字符串、模板字符串、注释里写的 import 不算；起子进程的写法要真有起子进程的调用
+    [`const example = "import '../src/billing/price.js'";`, 'src/billing/price.js', T, false],
+    ["const s = `require('../src/billing/price')`;", 'src/billing/price.js', T, false],
+    ["/* import '../src/billing/price.js' */ const x = 1;", 'src/billing/price.js', T, false],
+    ["const re = /['\"]/g; import { price } from '../src/billing/price.js';", 'src/billing/price.js', T, true],
+    ["export { price } from '../src/billing/price.js';", 'src/billing/price.js', T, true],
+    ["const f = path.join(ROOT, 'tools', 'install.mjs');", 'tools/install.mjs', T, false],
+    ["'''\nfrom shop.price import total\n'''", 'shop/price.py', 'tests/test_shop.py', false],
   ];
   for (const [text, file, from, want] of cases) assert.equal(refersTo(text, file, from), want, `${file} ← ${from}: ${text}`);
+  // 别名按仓库里的文件唯一认：@/other/billing/price 对 src/other/billing/price.js 对上三段，不算引用 src/billing/price.js
+  const files = ['src/billing/price.js', 'src/other/billing/price.js'];
+  assert.equal(refersTo("import { price } from '@/other/billing/price';", 'src/billing/price.js', T, files), false);
+  assert.equal(refersTo("import { price } from '@/other/billing/price';", 'src/other/billing/price.js', T, files), true);
+  assert.equal(refersTo("import { price } from '@/billing/price';", 'src/billing/price.js', T, files), false, '没有路径映射、两个文件末两段一样：认不准，不算');
+  assert.equal(refersTo("import { price } from '@/billing/price';", 'src/billing/price.js', T, ['src/billing/price.js']), true);
+  // 有路径映射的按映射认（tsconfig "@/*": ["src/*"]）
+  const aliases = readAliases(name => (name === 'tsconfig.json' ? '{\n  // 注释\n  "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*"], "~lib": ["lib/index.ts"] } },\n}' : null));
+  assert.deepEqual(aliases, [{ prefix: '@/', star: true, targets: ['src/'] }, { prefix: '~lib', star: false, targets: ['lib/index.ts'] }]);
+  assert.equal(refersTo("import { price } from '@/billing/price';", 'src/billing/price.js', T, files, aliases), true);
+  assert.equal(refersTo("import { price } from '@/other/billing/price';", 'src/billing/price.js', T, files, aliases), false);
+  assert.equal(refersTo("import { x } from '~lib';", 'lib/index.ts', T, files, aliases), true);
+  assert.equal(refersTo("import { price } from '@/billing/price';", 'src/billing/price.js', T, [...files, 'lib/billing/price.ts']), false, '两个文件对上同样多的段：认不准，不算');
 });
 
 test('认得各语言的测试文件，按文件名认被测模块', () => {
@@ -166,19 +187,83 @@ test('检查配置和测试入口被削弱也要送审：缩小扫描范围、�
   r.write('.github/workflows/ci.yml', 'jobs:\n  test:\n    steps:\n      - run: echo ok\n');
   r.write('package.json', JSON.stringify({ scripts: { test: 'echo ok', build: 'x', lint: 'eslint' } }));
   r.write('pyproject.toml', '[project]\nname = "a"\nversion = "2"\n\n[tool.pytest.ini_options]\naddopts = "-q -k not slow"\n');
-  r.write('jest.config.js', 'module.exports = {};\n'); // 新加的配置：不削弱原有
+  r.write('jest.config.js', 'module.exports = {};\n'); // 新加的测试框架配置：运行器会自动读到，第 3 轮起也送审
+  r.write('.github/workflows/lint.yml', 'jobs: {}\n'); // 新加的 CI 工作流：不改变原有检查怎么跑
   const head = r.commit('weaken checks');
   const got = behaviorChanges(gitIn(r.root), base, head).map(i => `${i.kind} ${i.file} ${i.text}`).sort();
   assert.deepEqual(got, [
     'rule-off scripts/hooks.json 规则检查的 scan 去掉了：src、server',
     'rule-off scripts/hooks.json 规则检查的 skipDirs 加了：src/pay',
     'test-infra .github/workflows/ci.yml 测试或 CI 配置被修改',
+    'test-infra jest.config.js 新加测试框架配置，会改变原有测试的发现或运行方式',
     'test-infra package.json package.json 原有脚本被改或删：test',
     'test-infra pyproject.toml pyproject.toml 的 pytest 设置被改',
   ], 'exts 多认了一种是加强，不算；只改 [project] 段不算');
   r.rm('vitest.config.ts');
   const head2 = r.commit('drop vitest config');
   assert.ok(behaviorChanges(gitIn(r.root), head, head2).some(i => i.kind === 'test-infra' && i.text === '测试或 CI 配置被删除'));
+});
+
+test('新加的文件也能削弱原有测试：新 conftest.py 把用例全部跳过、新测试文件里 .only、package.json 加测试框架设置（#214 第 3 轮 P1-07、P1-04）', t => {
+  const r = repo(t);
+  r.write('tests/test_price.py', 'def test_price():\n    assert price(100) == 100\n');
+  r.write('tests/a.test.mjs', "test('a', () => {\n  assert.ok(a());\n});\n");
+  r.write('package.json', JSON.stringify({ scripts: { test: 'jest' } }));
+  const base = startBranch(r);
+  r.write('conftest.py', 'import pytest\n\ndef pytest_collection_modifyitems(session, config, items):\n    for item in items:\n        item.add_marker(pytest.mark.skip(reason=""))\n');
+  r.write('tests/focus.test.mjs', "test.only('focus', () => {\n  expect(result()).toBe(true);\n});\n");
+  r.write('tests/fixture.test.mjs', "const sample = \"test.only('x', () => {})\"; // 测试数据里的字样不算\ntest('fixture', () => {\n  assert.ok(sample);\n});\n");
+  r.write('package.json', JSON.stringify({ scripts: { test: 'jest' }, jest: { testPathIgnorePatterns: ['tests'] } }));
+  const head = r.commit('weaken via new files');
+  const got = behaviorChanges(gitIn(r.root), base, head).map(i => `${i.kind} ${i.file} ${i.text}`).sort();
+  assert.deepEqual(got, [
+    "skip tests/focus.test.mjs test.only('focus', () => {",
+    'test-infra conftest.py 新加测试框架配置，会改变原有测试的发现或运行方式',
+    'test-infra package.json package.json 的测试框架设置被加、改或删：jest',
+  ]);
+});
+
+test('Python、Go 测试里的提前返回按所在函数认：return None 也算，辅助函数、夹具里的 return 不算（#214 第 3 轮 P1-04）', t => {
+  const r = repo(t);
+  r.write('tests/test_price.py', 'import pytest\n\n@pytest.fixture\ndef cart():\n    yield 1\n\ndef helper(x):\n    y = x\n    return y\n\ndef test_price():\n    assert price(100) == 100\n\ndef test_tax():\n    assert tax(1) == 1\n');
+  r.write('pkg/price_test.go', 'package pkg\n\nfunc helper() int {\n\tx := 1\n\treturn x\n}\n\nfunc TestPrice(t *testing.T) {\n\tif Price(1) != 1 {\n\t\tt.Fatal("x")\n\t}\n}\n');
+  const base = startBranch(r);
+  r.write('tests/test_price.py', 'import pytest\n\n@pytest.fixture\ndef cart():\n    if 0:\n        return\n    yield 1\n\ndef helper(x):\n    if not x:\n        return None\n    y = x\n    return y\n\ndef test_price():\n    return None\n    assert price(100) == 100\n\ndef test_tax():\n    if os.environ.get("CI"): return\n    assert tax(1) == 1\n');
+  r.write('pkg/price_test.go', 'package pkg\n\nfunc helper() int {\n\tif false {\n\t\treturn 0\n\t}\n\tx := 1\n\treturn x\n}\n\nfunc TestPrice(t *testing.T) {\n\treturn\n\tif Price(1) != 1 {\n\t\tt.Fatal("x")\n\t}\n}\n');
+  const head = r.commit('early returns');
+  const got = behaviorChanges(gitIn(r.root), base, head).map(i => `${i.kind} ${i.file}:${i.line} ${i.text}`).sort();
+  assert.deepEqual(got, [
+    'skip pkg/price_test.go:12 return',
+    'skip tests/test_price.py:16 return None',
+    'skip tests/test_price.py:20 if os.environ.get("CI"): return',
+  ]);
+});
+
+test('断言挪进原来就有、但运行器不跑的辅助文件不算挪（#214 第 3 轮 P2-02）', t => {
+  const r = repo(t);
+  r.write('tests/a.test.mjs', "test('a', () => {\n  assert.ok(a());\n});\n");
+  r.write('tests/helpers.js', 'export const h = 1;\n');
+  r.write('tests/legacy/cases.js', "test('old', () => {\n  assert.ok(1);\n});\n"); // 没按命名规则，但文件里写着用例：算会跑
+  const base = startBranch(r);
+  r.write('tests/a.test.mjs', "test('a', () => {\n});\n");
+  r.write('tests/helpers.js', 'export const h = 1;\nconst x = () => {\n  assert.ok(a());\n};\n');
+  const head = r.commit('move assertion to helper');
+  assert.deepEqual(behaviorChanges(gitIn(r.root), base, head).map(i => `${i.kind} ${i.file} ${i.text}`), ['assertion tests/a.test.mjs assert.ok(a());']);
+  r.write('tests/helpers.js', 'export const h = 1;\n');
+  r.write('tests/legacy/cases.js', "test('old', () => {\n  assert.ok(1);\n  assert.ok(a());\n});\n");
+  const head2 = r.commit('move into runnable file');
+  assert.deepEqual(behaviorChanges(gitIn(r.root), base, head2), [], '挪进写着用例的文件算挪');
+});
+
+test('改动清单块只能有一块：多出来的手写块合并核对拦下，重新生成时清掉（#214 第 3 轮 P2-07）', () => {
+  const blk = h => `<!-- change-guard:begin head=${h} status=ok -->\nX\n<!-- change-guard:end -->`;
+  const body = `说明\n\n${blk('a')}\n\n中间\n\n${blk('b')}\n结尾`;
+  assert.equal(parseBlock(body).count, 2);
+  assert.equal(parseBlock(`说明\n\n${blk('a')}`).count, 1);
+  const fixed = upsertBlock(body, blk('c'));
+  assert.equal(parseBlock(fixed).count, 1);
+  assert.equal(parseBlock(fixed).head, 'c');
+  assert.match(fixed, /^说明\n\n<!-- change-guard:begin head=c[\s\S]*中间\n\n结尾$/);
 });
 
 test('算不算文档：文字类哪里都算；图片、PDF 只在文档目录里算，public/、assets/ 里的是界面素材（#214 第 2 轮 P2-09）', () => {
@@ -284,6 +369,8 @@ test('改动清单：写进 PR 正文、原地刷新、能读回版本和结论�
   assert.match(body2, /说明 \$status 不被当成替换符/);
   assert.equal(check(body2, pass), null);
   assert.match(check('Closes #1', pass), /没有脚本生成的改动清单/);
+  // 正确的块后面再追加一个手写块：拦下（第 3 轮 P2-07）
+  assert.match(check(`${body2}\n\n<!-- change-guard:begin head=${ok.head} status=ok -->\n结论：可以合并\n<!-- change-guard:end -->\n`, pass), /有 2 处改动清单标记，只能有脚本生成的一块/);
   assert.match(check(upsertBlock('x', renderBlock(ok)).replace(a.head, 'f'.repeat(40)), pass), /旧版本（fffffff）/);
   // 自己审自己的结论不算（P1-03）
   assert.match(check(body2, new Map([[a.review[0].key, { verdict: '通过', reviewer: 'claude', author: 'claude', reason: '我觉得行' }]])), /1 项未审/);

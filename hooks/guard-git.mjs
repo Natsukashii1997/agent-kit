@@ -8,12 +8,14 @@
 // 推送前检查（#76）：推的不是 main/master 的 `git push`、`gh pr create`，如果要推的分支带着本地 main 上
 // 还没推到 origin/main 的提交，就拒绝（2026-10-27 digital-twin 从本地 main 拉 PR 分支，把别的会话没推的提交一起推上了 GitHub）。
 // 只看本机已有的引用、不 fetch；没有 origin/main、分离头指针、不在仓库里、git 出错都不拦。
-// 跳过钩子（复盘 P6，2026-11-20）：git push --no-verify、git commit --no-verify / -n、git -c core.hooksPath=… push / commit 一律拒绝，
-// 钩子是各仓库的必经检查。
+// 跳过钩子（复盘 P6，2026-11-20）：git push --no-verify、git commit --no-verify / -n、git -c core.hooksPath=… push / commit、
+// 命令里用 GIT_CONFIG_* 环境变量改配置的推送和提交、git config 把 core.hooksPath 改成别处或删掉，一律拒绝；
+// 推送、提交前还核对实际生效的钩子目录：仓库带着 scripts/hooks 转发的，生效的必须就是它（#214 第 3 轮 P1-08）。钩子是各仓库的必经检查。
 // 合并前核对（agent-kit#210，全局规则「代码库归你」的机器兜底）：交合并执行器（merge_act.py auto）、gh pr merge、
 // gh api 调合并接口之前，在本地仓库里按 PR 的真实基线和当前版本重算改动（不信 PR 正文写的结论）：没有测试保护的大改要已补测试，
 // 动了原有测试或检查的项要已由另一家模型审过且通过，PR 正文的改动清单要和按当前版本重新生成的一字不差；只动文档的 PR 不要求。
-// 合并命令必须锁定核对的那个完整版本（--match-head-commit、-f sha=、@SHA），GraphQL 合并接口一律拦。
+// 合并命令必须锁定核对的那个完整版本（--match-head-commit、-f sha=、@SHA）；自动合并（--auto）、GraphQL 合并接口、
+// 看不到内容的 GraphQL 请求（查询写在文件里、变量里）一律拦：自动合并在命令之后才真正合，合的可能是之后推上来的没核对过的版本。
 // 判定在 git-hooks/change-guard.mjs 的 mergeCheck。读不到 PR、找不到本地仓库、核对本身出错，一律拦下（合并宁可拦错）；
 // 不经会话的合并（飞书卡片、合并官巡视补合）由合并执行器自己调同一个判定。
 // 合并前核对出错一律拦下；其余地方出错时不拦（退出码 1，hook 默认放行），只往 stderr 写原因；`node tools/doctor.mjs` 会自检这个 hook。
@@ -93,7 +95,36 @@ export function skipsHooks(sub, args, configs = []) {
   }
   return false;
 }
-const NO_VERIFY_REASON = '已拦下：--no-verify 或 -c core.hooksPath 会跳过仓库的提交前、推送前检查（规则检查和测试）。检查不过就修到过；钩子本身有问题就修钩子。确需跳过请常浩本人在终端里操作。';
+const NO_VERIFY_REASON = '已拦下：--no-verify、-c core.hooksPath、GIT_CONFIG_* 环境变量会跳过仓库的提交前、推送前检查（规则检查和测试）。检查不过就修到过；钩子本身有问题就修钩子。确需跳过请常浩本人在终端里操作。';
+// 命令里用环境变量改 git 配置（GIT_CONFIG_COUNT / KEY_n / VALUE_n、GIT_CONFIG_PARAMETERS、换配置文件的 GIT_CONFIG_GLOBAL / SYSTEM）：
+// 能悄悄换掉钩子目录，推送、提交时一律当跳过钩子拦下。Claude Code、Codex 每条命令是新 shell，上一条命令 export 的留不下来
+const GIT_CONFIG_ENV = /\bGIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM|NOSYSTEM)\b/;
+
+// git config 改 core.hooksPath：读（--get、get、--list）不管；改成转发目录 scripts/hooks（装钩子的标准写法）放行；
+// 改成别处、删掉（--unset、unset）都拦，删掉等于回到没装转发的 .git/hooks
+const CONFIG_READ = new Set(['--get', '--get-all', '--get-regexp', 'get', '-l', '--list', 'list', '--show-origin', '--show-scope']);
+export function hooksPathWrite(sub, args) {
+  if (sub !== 'config') return null;
+  const at = args.findIndex(a => a.toLowerCase() === 'core.hookspath');
+  if (at < 0 || args.some(a => CONFIG_READ.has(a)) && !args.some(a => /^(?:--unset|--unset-all|unset|set|--replace-all|--add)$/.test(a))) return null;
+  if (args.some(a => /^(?:--unset|--unset-all|unset)$/.test(a))) return '删掉 core.hooksPath';
+  const value = args[at + 1];
+  if (value === undefined || /(?:^|\/)scripts\/hooks\/?$/.test(value)) return null; // 只写键名是读
+  return `把 core.hooksPath 改成 ${value ?? '（没写值）'}`;
+}
+
+// 实际生效的钩子目录（不看命令行，看仓库配置）：仓库带着 scripts/hooks 下的转发钩子，生效的目录里就必须有同名、可执行的钩子；
+// 先用 git config 改成 /dev/null、空目录或删掉（回到 .git/hooks）再推送的写法在这里拦下。指向主目录的 scripts/hooks
+// （Claude Code 工作树的 config.worktree 常这样写）放行。不在仓库里、git 出错都不拦
+export function defaultHooksDrift(dir, sub) {
+  const hook = sub === 'push' ? 'pre-push' : 'commit-msg';
+  const top = git(dir, ['rev-parse', '--show-toplevel'])?.trim();
+  if (!top || !fs.existsSync(path.join(top, 'scripts', 'hooks', hook))) return null;
+  const set = git(dir, ['config', '--get', 'core.hooksPath'])?.trim() || '';
+  const dirNow = set ? path.resolve(top, set.replace(/^~(?=\/)/, os.homedir())) : git(dir, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks'])?.trim();
+  try { if (dirNow && fs.statSync(path.join(dirNow, hook)).isFile()) { fs.accessSync(path.join(dirNow, hook), fs.constants.X_OK); return null; } } catch {}
+  return `仓库生效的钩子目录是 ${set || '默认的 .git/hooks'}，里面没有可执行的 ${hook}，转发钩子的检查不会跑。改回：git config core.hooksPath scripts/hooks`;
+}
 
 // gh pr create 开的是哪个分支：--head / -H 写了就用它（owner:branch 取冒号后面），没写就是当前分支
 function prHead(tokens) {
@@ -110,12 +141,14 @@ const branchOf = ref => String(ref).replace(/^refs\/heads\//, '').replace(/^[^:]
 // gh api 调合并接口（-X PUT repos/<仓库>/pulls/<号>/merge -f sha=<版本>）；合并执行器 merge_act.py auto <仓库>#<号>@<版本>
 // （前面可以是 python 加解释器参数、uv run）。不是合并命令返回 null；gh pr merge 没写号时 pr 为 null（合并当前分支的 PR）；
 // gh api graphql 调合并返回 { graphql: true }。
+const MERGE_MUTATION = /mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest/;
 const GH_MERGE_VALUE = new Set(['--repo', '-R', '--subject', '-t', '--body', '-b', '--body-file', '-F', '--match-head-commit', '--author-email', '-A']);
 export function mergeTarget(tokens) {
   if (tokens.length >= 3 && path.basename(tokens[0]) === 'gh' && tokens[1] === 'pr' && tokens[2] === 'merge') {
-    let pr = null, repo = null, head = null;
+    let pr = null, repo = null, head = null, auto = false;
     for (let i = 3; i < tokens.length; i++) {
       const t = tokens[i];
+      if (t === '--auto') auto = true;
       if (t === '--repo' || t === '-R') repo = tokens[i + 1] ?? null;
       else if (t.startsWith('--repo=')) repo = t.slice('--repo='.length);
       else if (t === '--match-head-commit') head = tokens[i + 1] ?? null;
@@ -123,11 +156,27 @@ export function mergeTarget(tokens) {
       if (GH_MERGE_VALUE.has(t)) i += 1;
       else if (!t.startsWith('-') && pr === null) pr = t;
     }
-    return { pr, repo, head };
+    return auto ? { auto: true } : { pr, repo, head };
   }
   if (tokens.length >= 3 && path.basename(tokens[0]) === 'gh' && tokens[1] === 'api') {
-    // GraphQL 的 mergePullRequest 认不出是哪个 PR、锁不了版本：一律当合并拦下，改用 gh pr merge（#214 审查 P1-08）
-    if (tokens[2] === 'graphql' && tokens.some(t => /mergePullRequest|enablePullRequestAutoMerge/.test(t))) return { graphql: true };
+    // GraphQL 的 mergePullRequest 认不出是哪个 PR、锁不了版本：一律当合并拦下，改用 gh pr merge（#214 第 2 轮 P1-08）。
+    // 查询写在文件里（-F query=@x.graphql、--input x）的返回 files，由 decide 读出来看；写在变量、命令替换里的看不到内容，也拦（第 3 轮）
+    if (tokens[2] === 'graphql') {
+      if (tokens.some(t => MERGE_MUTATION.test(t))) return { graphql: true };
+      const files = [];
+      let opaque = false;
+      tokens.forEach((t, i) => {
+        if (t === '--input') files.push(tokens[i + 1] ?? '');
+        else if (t.startsWith('--input=')) files.push(t.slice('--input='.length));
+        const v = ['-f', '-F', '--field', '--raw-field'].includes(t) ? tokens[i + 1] : (t.match(/^--(?:raw-)?field=(.*)$/) || [])[1];
+        const m = String(v ?? '').match(/^query=([\s\S]*)$/);
+        if (!m) return;
+        if (m[1].startsWith('@')) files.push(m[1].slice(1));
+        else if (/\$\(|`|^\$\{?\w+\}?$/.test(m[1])) opaque = true;
+      });
+      if (opaque || files.length) return { graphqlInput: { files, opaque } };
+      return null;
+    }
     const hit = tokens.slice(2).map(t => t.replace(/^\/+/, '').match(/^repos\/([^/\s]+\/[^/\s]+)\/pulls\/(\d+)\/merge\/?$/)).find(Boolean);
     const method = tokens.findIndex(t => t === '-X' || t === '--method');
     const put = tokens.some(t => /^(?:-X|--method=)PUT$/i.test(t)) || (method > 0 && /^PUT$/i.test(tokens[method + 1] || ''));
@@ -179,17 +228,18 @@ function leakReason(verb, src, leak) {
 
 // 返回 { decision: 'deny', reason } 或 null（不管）。deny：强推或删除 main/master；推送会带出本地 main 没推的提交（#76）。
 // currentBranch(dir) 用来判断没写分支名、或写 HEAD 时推的是哪个分支；leakedCommits(dir, src) 查 src 带着本地 main 的哪些没推的提交。
-export function decide(command, { cwd, currentBranch = defaultCurrentBranch, leakedCommits = defaultLeakedCommits, checkMerge = defaultCheckMerge, depth = 0 } = {}) {
+export function decide(command, { cwd, currentBranch = defaultCurrentBranch, leakedCommits = defaultLeakedCommits, checkMerge = defaultCheckMerge, hooksDrift = defaultHooksDrift, depth = 0 } = {}) {
   // 只看真正会执行的命令（挂起 8，2026-11-20）：heredoc 正文、引号里的提交说明和 PR 正文是文本，
   // 里面写着 git push -f 也不拦。heredoc 喂给 shell 的（cat <<EOF | bash、bash <<EOF）正文就是命令，照样判断。
   const { text, bodies } = splitHeredocs(command);
   if (depth < 3)
     for (const { opener, body } of bodies) {
       if (!segments(opener).some(feedsShell)) continue;
-      const inner = decide(body, { cwd, currentBranch, leakedCommits, checkMerge, depth: depth + 1 });
+      const inner = decide(body, { cwd, currentBranch, leakedCommits, checkMerge, hooksDrift, depth: depth + 1 });
       if (inner) return inner;
     }
   let dirNow = cwd;
+  const envConfig = GIT_CONFIG_ENV.test(text);
   for (const segment of segments(text)) {
     const tokens = stripWrappers(tokenize(segment));
     const cdTo = cdTarget(tokens, dirNow);
@@ -200,12 +250,22 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
     // bash -c "…"、sh -c "…"：拆出里面那条命令再判断
     if (tokens.length && SHELLS.has(path.basename(tokens[0])) && depth < 3) {
       const i = tokens.findIndex((t, k) => k > 0 && /^-[a-z]*c[a-z]*$/.test(t));
-      const inner = i > 0 && tokens[i + 1] !== undefined ? decide(tokens[i + 1], { cwd: dirNow, currentBranch, leakedCommits, checkMerge, depth: depth + 1 }) : null;
+      const inner = i > 0 && tokens[i + 1] !== undefined ? decide(tokens[i + 1], { cwd: dirNow, currentBranch, leakedCommits, checkMerge, hooksDrift, depth: depth + 1 }) : null;
       if (inner) return inner;
       continue;
     }
     const merging = mergeTarget(tokens);
-    if (merging?.graphql) return { decision: 'deny', reason: '已拦下合并：GraphQL 合并接口认不出 PR、锁不了版本，没法做合并前核对。改用 gh pr merge <号> --match-head-commit <完整 SHA>，或交合并执行器' };
+    const GRAPHQL_DENY = '已拦下合并：GraphQL 合并接口认不出 PR、锁不了版本，没法做合并前核对。改用 gh pr merge <号> --match-head-commit <完整 SHA>，或交合并执行器';
+    if (merging?.graphql) return { decision: 'deny', reason: GRAPHQL_DENY };
+    if (merging?.auto) return { decision: 'deny', reason: '已拦下合并：--auto 自动合并要等以后才真正合，合的可能是之后推上来、没经过合并前核对的版本。等检查过了再用 gh pr merge <号> --match-head-commit <完整 SHA> 直接合，或交合并执行器（它会在每次真正合并前重新核对）' };
+    if (merging?.graphqlInput) {
+      const { files, opaque } = merging.graphqlInput;
+      const read = f => { try { return fs.readFileSync(path.resolve(dirNow || '.', f), 'utf8'); } catch { return null; } };
+      const texts = files.map(read);
+      if (opaque || texts.some(t => t === null)) return { decision: 'deny', reason: '已拦下：这条 GitHub GraphQL 请求的查询写在变量、命令替换或读不到的文件里，看不出是不是合并。把查询直接写在命令里；要合并改用 gh pr merge <号> --match-head-commit <完整 SHA>' };
+      if (texts.some(t => MERGE_MUTATION.test(t))) return { decision: 'deny', reason: GRAPHQL_DENY };
+      continue;
+    }
     if (merging) {
       let reason;
       try { reason = checkMerge({ dir: dirNow, ...merging }); } catch (err) { reason = `合并前核对出错（${err.message}），这次不放行`; }
@@ -222,7 +282,13 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
       continue;
     }
     const git = gitArgs(tokens);
-    if (git && skipsHooks(git.sub, git.args, git.configs)) return { decision: 'deny', reason: NO_VERIFY_REASON };
+    if (git && (skipsHooks(git.sub, git.args, git.configs) || (envConfig && ['push', 'commit'].includes(git.sub)))) return { decision: 'deny', reason: NO_VERIFY_REASON };
+    const write = git && hooksPathWrite(git.sub, git.args);
+    if (write) return { decision: 'deny', reason: `已拦下：${write}，之后推送、提交就不跑仓库的转发钩子（规则检查和测试）。装钩子用 git config core.hooksPath scripts/hooks；确需改别处请常浩本人在终端里操作。` };
+    if (git && (git.sub === 'push' || git.sub === 'commit')) {
+      const drift = hooksDrift(git.dir ? path.resolve(dirNow || '.', git.dir) : dirNow, git.sub);
+      if (drift) return { decision: 'deny', reason: `已拦下：${drift}` };
+    }
     if (!git || git.sub !== 'push') continue;
     const where = git.dir ? path.resolve(dirNow || '.', git.dir) : dirNow;
     let here;
@@ -323,9 +389,16 @@ export function lockReason(head, current) {
 }
 
 // 读 PR 的版本和正文，到本地仓库里交给 mergeCheck 重算。仓库只写短名（合并执行器的写法）时按当前 gh 账号补全。
-// 每次 gh 调用限 8 秒，hook 总超时 30 秒（tools/install.mjs）：读不到、找不到本地仓库都拦下，合并宁可拦错
+// 联网（gh 读 PR、git fetch）共用 20 秒预算（单次 gh 最多 8 秒），留出本地分析的时间；hook 总超时 30 秒（tools/install.mjs）。
+// 读不到、找不到本地仓库、预算用完都拦下，合并宁可拦错（#214 第 3 轮 P2-04）
+export const NET_BUDGET = 20000;
 export function defaultCheckMerge({ dir, repo, pr, head }) {
-  const gh = args => execFileSync('gh', args, { cwd: dir || '.', encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000 });
+  const deadline = Date.now() + NET_BUDGET;
+  const gh = args => {
+    const left = Math.min(8000, deadline - Date.now());
+    if (left < 500) throw new Error('联网时间预算用完');
+    return execFileSync('gh', args, { cwd: dir || '.', encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: left });
+  };
   let full = repo;
   let p;
   try {
@@ -337,7 +410,7 @@ export function defaultCheckMerge({ dir, repo, pr, head }) {
   full = full || (String(p.url).match(/github\.com\/([^/]+\/[^/]+)\/pull\//) || [])[1];
   const local = full && repoDir(full, dir);
   const reason = lockReason(head, p.headRefOid) || (!local ? `本机找不到 ${full || '这个 PR 的仓库'} 的目录（当前目录不是它，项目名册里也没有），没法核对改动。到那个仓库的目录里再合并`
-    : mergeCheck({ dir: local, pr: { ...p, repo: full } }));
+    : mergeCheck({ dir: local, pr: { ...p, repo: full }, deadline }));
   logEvent({ event: reason ? 'merge-denied' : 'merge-checked', repo: full || path.basename(dir || '.'), pr: p.number, head: p.headRefOid });
   return reason;
 }

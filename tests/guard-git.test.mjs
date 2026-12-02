@@ -9,7 +9,7 @@ import { decide, hookOutput } from '../hooks/guard-git.mjs';
 import { pushLeakFixture } from '../tools/doctor.mjs';
 
 // 只测命令解析的用例不碰真仓库：推送前检查（#76）换成「没带出提交」的桩，结果不随本机仓库状态变
-const onBranch = b => ({ currentBranch: () => b, leakedCommits: () => null, checkMerge: () => null });
+const onBranch = b => ({ currentBranch: () => b, leakedCommits: () => null, checkMerge: () => null, hooksDrift: () => null });
 const denied = (cmd, opts = onBranch('feature')) => decide(cmd, opts)?.decision === 'deny';
 
 test('强推或删除 main/master：拦下', () => {
@@ -345,9 +345,82 @@ test('git -c core.hooksPath=… 推送、提交等于跳过仓库钩子，拦下
     'git --config-env=core.hooksPath=HP push', 'git -C /w -c CORE.HOOKSPATH=/dev/null push']) {
     const r = decide(cmd, opts);
     assert.equal(r?.decision, 'deny', cmd);
-    assert.match(r.reason, /core\.hooksPath 会跳过仓库/);
+    assert.match(r.reason, /-c core\.hooksPath.*会跳过仓库/);
   }
   for (const cmd of ['git -c user.name=x commit -m y', 'git -c core.hooksPath=/dev/null log', 'git -c core.quotePath=false status']) assert.equal(decide(cmd, opts), null, cmd);
+});
+
+test('自动合并要等以后才真正合，合的可能是之后推上来的没核对过的版本：--auto 一律拦（第 3 轮 P1-10）', async () => {
+  const { mergeTarget } = await import('../hooks/guard-git.mjs');
+  const { tokenize } = await import('../hooks/lib/common.mjs');
+  const full = 'a'.repeat(40);
+  assert.deepEqual(mergeTarget(tokenize(`gh pr merge 214 --auto --squash --match-head-commit ${full}`)), { auto: true });
+  const seen = [];
+  const r = decide(`gh pr merge 214 --auto --squash --match-head-commit ${full}`, { ...onBranch('feature'), checkMerge: t => (seen.push(t), null) });
+  assert.equal(r?.decision, 'deny');
+  assert.match(r.reason, /--auto 自动合并.*没经过合并前核对/);
+  assert.equal(seen.length, 0, '核对通过也不放行自动合并');
+  assert.equal(decide(`gh pr merge 214 --squash --match-head-commit ${full}`, onBranch('feature')), null, '直接合并照常交给核对');
+  assert.equal(decide('gh pr merge 214 --disable-auto', { ...onBranch('feature'), checkMerge: () => null }), null, '关掉自动合并不拦');
+});
+
+test('GraphQL 查询写在文件、变量、命令替换里也认：文件里是合并就拦，看不到内容的拦（第 3 轮 P1-08）', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-gql-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'merge.graphql'), 'mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }');
+  fs.writeFileSync(path.join(dir, 'read.graphql'), 'query { viewer { login } }');
+  fs.writeFileSync(path.join(dir, 'body.json'), JSON.stringify({ query: 'mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }' }));
+  const opts = { ...onBranch('feature'), cwd: dir };
+  for (const cmd of ['gh api graphql -F query=@merge.graphql', 'gh api graphql --input body.json', `gh api graphql -f query='mutation { enqueuePullRequest(input:{}) { x } }'`])
+    assert.match(decide(cmd, opts)?.reason || '', /GraphQL 合并接口/, cmd);
+  for (const cmd of ['gh api graphql -F query=@missing.graphql', 'gh api graphql -f query="$(cat merge.graphql)"', 'gh api graphql -f query=$Q', 'gh api graphql -f query=`cat merge.graphql`'])
+    assert.match(decide(cmd, opts)?.reason || '', /看不出是不是合并/, cmd);
+  for (const cmd of ['gh api graphql -F query=@read.graphql', `gh api graphql -f query='query($owner: String!) { repository(owner: $owner, name: "x") { id } }' -F owner=a`])
+    assert.equal(decide(cmd, opts), null, cmd);
+});
+
+test('先改仓库配置再推送也是跳过钩子：git config 改 core.hooksPath、GIT_CONFIG_* 环境变量都拦，装钩子的标准写法放行（第 3 轮 P1-08）', () => {
+  const opts = onBranch('feature');
+  for (const cmd of ['git config --local core.hooksPath /dev/null', 'git config core.hooksPath /tmp/empty', 'git -C /w config --unset core.hooksPath',
+    'git config set core.hooksPath /dev/null', 'git config --replace-all core.hooksPath x'])
+    assert.match(decide(cmd, opts)?.reason || '', /core\.hooksPath.*不跑仓库的转发钩子/, cmd);
+  for (const cmd of ['git config core.hooksPath scripts/hooks', 'git config --local core.hooksPath /Users/x/proj/scripts/hooks', 'git config --get core.hooksPath', 'git config core.hooksPath', 'git config --list --show-origin'])
+    assert.equal(decide(cmd, opts), null, cmd);
+  for (const cmd of ['GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git push origin feature',
+    `export GIT_CONFIG_PARAMETERS="'core.hookspath'='/dev/null'"; git commit -m x`, 'env GIT_CONFIG_GLOBAL=/tmp/g git push'])
+    assert.match(decide(cmd, opts)?.reason || '', /GIT_CONFIG_\* 环境变量/, cmd);
+  assert.equal(decide('GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=color.ui GIT_CONFIG_VALUE_0=never git log', opts), null, '不是推送、提交的不管');
+});
+
+test('推送、提交前核对实际生效的钩子目录：带 scripts/hooks 转发的仓库，生效的不是它就拦（第 3 轮 P1-08）', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-hooks-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...a) => execFileSync('git', a, { cwd: root, stdio: 'ignore', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  git('init', '-q');
+  const { hooksDrift, ...rest } = onBranch('feature');
+  const opts = { ...rest, cwd: root };
+  assert.equal(decide('git push origin feature', opts), null, '没有转发钩子的仓库不管');
+  fs.mkdirSync(path.join(root, 'scripts', 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'scripts', 'hooks', 'pre-push'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(root, 'scripts', 'hooks', 'commit-msg'), '#!/bin/sh\n', { mode: 0o755 });
+  git('config', 'core.hooksPath', '/dev/null');
+  assert.match(decide('git push origin feature', opts)?.reason || '', /生效的钩子目录是 \/dev\/null.*没有可执行的 pre-push/);
+  assert.match(decide('git commit -m x', opts)?.reason || '', /没有可执行的 commit-msg/);
+  git('config', '--unset', 'core.hooksPath');
+  assert.match(decide('git push origin feature', opts)?.reason || '', /默认的 \.git\/hooks/);
+  git('config', 'core.hooksPath', 'scripts/hooks');
+  assert.equal(decide('git push origin feature', opts), null);
+  git('config', 'core.hooksPath', path.join(root, 'scripts', 'hooks'));
+  assert.equal(decide(`git -C ${root} push origin feature`, { ...opts, cwd: os.tmpdir() }), null, '写绝对路径也认；git -C 按目标仓库判断');
+  // 指向别处（工作树指向主目录）的钩子目录，里面有同名可执行的钩子：放行；空目录、钩子没有执行权限：拦
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-hooks-main-'));
+  t.after(() => fs.rmSync(other, { recursive: true, force: true }));
+  git('config', 'core.hooksPath', other);
+  assert.match(decide('git push origin feature', opts)?.reason || '', /没有可执行的 pre-push/, '空目录');
+  fs.writeFileSync(path.join(other, 'pre-push'), '#!/bin/sh\n');
+  assert.match(decide('git push origin feature', opts)?.reason || '', /没有可执行的 pre-push/, '没有执行权限');
+  fs.chmodSync(path.join(other, 'pre-push'), 0o755);
+  assert.equal(decide('git push origin feature', opts), null, '主目录那份钩子');
 });
 
 test('合并前核对真跑 gh：在本地仓库按 PR 真实版本重算，正文手写的结论不算；旧清单、读不到 PR、本机没有仓库都拦下，只动文档的放行（用假的 gh）', async t => {
