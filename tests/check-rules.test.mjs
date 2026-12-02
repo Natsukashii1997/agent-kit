@@ -450,7 +450,7 @@ test('点名要手机版的文件列在 hooks.json 的 checkRules.mobileOk 里�
   assert.deepEqual(desk(), all, '注释写「手机版已点名」不再放行');
   // * 不跨目录；? 是一个字符；. 照字面
   write('scripts/hooks.json', JSON.stringify({ checkRules: { scan: ['web/src'], mobileOk: ['web/src/pages/m/*.vue', 'web/src/a?b.tsx'] } }));
-  assert.deepEqual(desk(), all.filter(l => !/^web\/src\/pages\/m\/Home\.vue:/.test(l)));
+  assert.deepEqual(desk(), all.filter(l => !/^web\/src\/(?:pages\/m\/Home\.vue|a\.b\.tsx):/.test(l)));
   // ** 跨任意层目录；./ 开头、已跟踪的文件也认
   write('scripts/hooks.json', JSON.stringify({ checkRules: { scan: ['web/src'], mobileOk: ['./web/src/pages/m/**', 'web/src/shared/Nav.tsx'] } }));
   assert.deepEqual(desk(), ['web/src/a.b.tsx:1 <BottomNav />', 'web/src/pages/Desk.tsx:1 <BottomNav /> {/* 手机版已点名 */}']);
