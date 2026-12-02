@@ -64,6 +64,7 @@ test('命令：权限档案（根目录不可读、只放开运行目录、断�
   assert.equal(fresh[fresh.indexOf('-C') + 1], '/wt');
   assert.ok(fresh.includes(MODEL) && fresh.includes(`model_reasoning_effort="${EFFORT}"`));
   assert.match(fresh.at(-1), /只修改当前工作树里的文件[\s\S]*---\n\nT$/);
+  assert.match(fresh.at(-1), /env -u GIT_COMMON_DIR/);
 
   const resumed = buildArgs({ task: 'T2', resume: 'sid', lastFile: '/x/last.md', dir: '/wt' });
   const at = resumed.indexOf('resume');
