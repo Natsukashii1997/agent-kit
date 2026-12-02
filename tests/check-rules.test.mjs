@@ -242,19 +242,19 @@ function gitRepo(t) {
 }
 const only = (root, kind) => checkRules(root).filter(v => v.kind === kind).map(v => `${v.file}:${v.line} ${v.text}`).sort();
 
-test('只做电脑版：scan 里本分支新加的窄屏写法会报（中文、带空格的文件名，已跟踪和未跟踪都查）；已有的、点名要手机版的、scan 以外、没有 origin/main 时不报', t => {
+test('只做电脑版：scan 里本分支新加的窄屏写法会报（中文、带空格的文件名，已跟踪和未跟踪都查）；已有的、scan 以外、没有 origin/main 时不报', t => {
   const { root, write, git } = gitRepo(t);
   const mobile = () => only(root, 'desktop');
   // 已有项目里原本就有的响应式代码：不报
   write('src/old.css', '.a { color: red; }\n@media (max-width: 768px) { .a { display: none; } }\n');
   git('add', '-A'); git('commit', '-q', '-m', 'base');
   write('src/old.css', '.a { color: blue; }\n@media (max-width: 768px) { .a { display: none; } }\n');
-  write('src/page.tsx', '<div className="grid grid-cols-1 md:grid-cols-3">\n<HamburgerMenu />\n<div className="grid grid-cols-3">\n<BottomTabBar /> {/* 手机版已点名 */}\n');
+  write('src/page.tsx', '<div className="grid grid-cols-1 md:grid-cols-3">\n<HamburgerMenu />\n<div className="grid grid-cols-3">\n');
   assert.deepEqual(mobile(), [], '没有 origin/main 时跳过');
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   write('src/new.scss', '.b { width: 1440px; }\n@media screen and (max-width: 600px) { .b { width: 100%; } }\n');
   git('add', '-A'); git('commit', '-q', '-m', 'ui');
-  write('src/page.tsx', '<div className="grid grid-cols-1 md:grid-cols-3">\n<HamburgerMenu />\n<div className="grid grid-cols-3">\n<BottomTabBar /> {/* 手机版已点名 */}\n<BottomNav />\n');
+  write('src/page.tsx', '<div className="grid grid-cols-1 md:grid-cols-3">\n<HamburgerMenu />\n<div className="grid grid-cols-3">\n<BottomNav />\n');
   write('src/首页 样式.css', '.c { color: red; }\n');
   git('add', '-A'); git('commit', '-q', '-m', 'zh');
   write('src/首页 样式.css', '.c { color: red; }\n@media (max-width: 500px) { .c { color: blue; } }\n');
@@ -268,7 +268,7 @@ test('只做电脑版：scan 里本分支新加的窄屏写法会报（中文、
     'src/new.scss:2 @media screen and (max-width: 600px) { .b { width: 100%; } }',
     'src/page.tsx:1 <div className="grid grid-cols-1 md:grid-cols-3">',
     'src/page.tsx:2 <HamburgerMenu />',
-    'src/page.tsx:5 <BottomNav />',
+    'src/page.tsx:4 <BottomNav />',
     'src/首页 样式.css:2 @media (max-width: 500px) { .c { color: blue; } }',
   ];
   assert.deepEqual(mobile(), all);
@@ -282,18 +282,11 @@ test('只做电脑版：scan 里本分支新加的窄屏写法会报（中文、
   assert.deepEqual(mobile(), [], '关掉了就不查');
 });
 
-test('只做电脑版（my-skills#157 审查）：放行标记要在注释里；新加的源码以「++ 」开头不打断解析；scan 支持多层目录', t => {
+test('只做电脑版（my-skills#157 审查）：新加的源码以「++ 」开头不打断解析；scan 支持多层目录', t => {
   const { root, write, git } = gitRepo(t);
   write('README.md', 'x\n');
   git('add', '-A'); git('commit', '-q', '-m', 'base');
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-  write('src/flag.tsx', [
-    "const label = '手机版已点名'; const m = <HamburgerMenu />;",
-    'const t = `手机版已点名 ${x}`; <BottomNav />',
-    '<BottomNav /> // 手机版已点名',
-    '<BottomTabBar /> {/* 手机版已点名 */}',
-  ].join('\n') + '\n');
-  write('src/flag.html', '<nav class="BottomNav"></nav> <!-- 手机版已点名 -->\n');
   // 新加的第一行本身以「++ 」开头，diff 里显示成「+++ x;」，不能被当成文件头
   write('src/inc.ts', '++ x;\n<HamburgerMenu />\n');
   // 多层 scan 目录；同级的 tests、名字相近的 src2 不查
@@ -301,13 +294,7 @@ test('只做电脑版（my-skills#157 审查）：放行标记要在注释里；
   write('apps/web/tests/App.test.tsx', '<HamburgerMenu />\n');
   write('apps/web/src2/Other.tsx', '<HamburgerMenu />\n');
   git('add', '-A');
-  // 第 3 行：标签后面的 // 在 JSX 正文里是文字不是注释（#187 审查 P2-05），要写 {/* 手机版已点名 */}
-  assert.deepEqual(only(root, 'desktop'), [
-    "src/flag.tsx:1 const label = '手机版已点名'; const m = <HamburgerMenu />;",
-    'src/flag.tsx:2 const t = `手机版已点名 ${x}`; <BottomNav />',
-    'src/flag.tsx:3 <BottomNav /> // 手机版已点名',
-    'src/inc.ts:2 <HamburgerMenu />',
-  ]);
+  assert.deepEqual(only(root, 'desktop'), ['src/inc.ts:2 <HamburgerMenu />']);
   write('scripts/hooks.json', JSON.stringify({ checkRules: { scan: ['./apps/web/src/'] } }));
   assert.deepEqual(only(root, 'desktop'), ['apps/web/src/App.tsx:1 <HamburgerMenu />']);
 });
@@ -368,7 +355,6 @@ test('浅克隆的 CI（actions/checkout 默认只拉一层）：推到 main、�
 test('默认扩展名含 .vue、.svelte：组件里的时间截取也查（agent-kit#186 评论）', t => {
   const { root, write } = tempRoot(t);
   write('src/List.vue', '<template>{{ item.createdAt.slice(0, 16) }}</template>\n');
-  write('src/Row.svelte', '<span>{row.updatedAt.slice(11, 16)}</span> <!-- 北京时间 -->\n');
   write('src/Row2.svelte', '<span>{row.updatedAt.slice(11, 16)}</span>\n');
   assert.deepEqual(kinds(root), ['src/List.vue:1 time', 'src/Row2.svelte:1 time']);
 });
@@ -384,35 +370,6 @@ test('只做电脑版（#187 审查 P1-01）：scan 写成「.」「./」时整�
     write('scripts/hooks.json', JSON.stringify({ checkRules: { scan } }));
     assert.deepEqual(only(root, 'desktop'), ['page.html:1 <style>@media (max-width: 600px) {}</style>', 'src/App.tsx:1 <HamburgerMenu />'], scan[0]);
   }
-});
-
-test('放行标记要在真注释里（#187 审查 P2-01）：字符串里写「<!-- 手机版已点名 -->」「// 北京时间」、前面另有注释的，都不放行', t => {
-  const { root, write, git } = gitRepo(t);
-  write('README.md', 'x\n');
-  git('add', '-A'); git('commit', '-q', '-m', 'base');
-  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-  write('src/m.tsx', [
-    "/* 普通说明 */ const label = '手机版已点名'; <HamburgerMenu />",
-    "const label = '<!-- 手机版已点名 -->'; <HamburgerMenu />",
-    'const u = "http://x"; <BottomNav /> // 手机版已点名',
-    "<BottomNav /> {/* 手机版已点名 */}",
-  ].join('\n') + '\n');
-  write('src/t.js', [
-    "const l = '<!-- 北京时间 -->'; show(item.createdAt.slice(0, 16));",
-    "show(item.createdAt.slice(0, 16)); const s = '// 北京时间';",
-    'show(item.createdAt.slice(0, 16)); // 北京时间',
-    "const u = 'http://x'; show(item.createdAt.slice(0, 16)); /* 北京时间 */",
-  ].join('\n') + '\n');
-  write('src/t.vue', '<span>{{ item.createdAt.slice(0, 16) }}</span> <!-- 北京时间 -->\n');
-  assert.deepEqual(only(root, 'desktop'), [
-    "src/m.tsx:1 /* 普通说明 */ const label = '手机版已点名'; <HamburgerMenu />",
-    "src/m.tsx:2 const label = '<!-- 手机版已点名 -->'; <HamburgerMenu />",
-    'src/m.tsx:3 const u = "http://x"; <BottomNav /> // 手机版已点名',
-  ]);
-  assert.deepEqual(only(root, 'time'), [
-    "src/t.js:1 const l = '<!-- 北京时间 -->'; show(item.createdAt.slice(0, 16));",
-    "src/t.js:2 show(item.createdAt.slice(0, 16)); const s = '// 北京时间';",
-  ]);
 });
 
 test('只做电脑版（#187 审查 P2-02）：文件名带引号、反斜杠（git 仍会加引号转义），已跟踪和未跟踪都查', t => {
@@ -468,62 +425,49 @@ test('.vue、.svelte 里的 .listen( 和 .js 里一样按 G-07 查（默认扩�
   assert.deepEqual(kinds(root), ['src/Bus.vue:1 listen', 'src/Bus.vue:1 origin']);
 });
 
-test('放行注释按语言认（#187 审查 P2-05）：CSS、HTML 里网址的 //、JSX 正文里的 /* */ 不是注释；.vue 的 <script>、<style> 按 js、css 认', t => {
+test('点名要手机版的文件列在 hooks.json 的 checkRules.mobileOk 里：名单里的不查 desktop，其余照查；不再认「手机版已点名」注释（常浩 2026-12-02 定）', t => {
   const { root, write, git } = gitRepo(t);
-  write('src/App.vue', '<template>\n  <div>ok</div>\n</template>\n<script>\nconst a = 1;\n</script>\n<style lang="scss">\n.a {}\n</style>\n');
+  write('README.md', 'x\n');
   git('add', '-A'); git('commit', '-q', '-m', 'base');
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-  // 已跟踪的 .vue：新加的行在哪个区域，要看整个文件
-  write('src/App.vue', [
-    '<template>',
-    '  <div>ok</div>',
-    '  <div>/* 手机版已点名 */<BottomNav /></div>',
-    '  <BottomNav /> <!-- 手机版已点名 -->',
-    '  <a href=https://example.com>手机版已点名</a><BottomNav />',
-    '</template>',
-    '<script>',
-    'const a = 1;',
-    'const m = h(HamburgerMenu); // 手机版已点名',
-    "const n = h(HamburgerMenu); const s = '// 手机版已点名';",
-    '</script>',
-    '<style lang="scss">',
-    '.a {}',
-    '@media (max-width: 1px) {} // 手机版已点名',
-    '@media (max-width: 2px) { .x { background: url(https://e.com/x) } } .y { content: "手机版已点名"; }',
-    '</style>',
-  ].join('\n') + '\n');
-  write('src/a.css', '@media (max-width: 600px) { .x { background: url(https://example.com/x); content: "手机版已点名"; } }\n@media (max-width: 601px) {} /* 手机版已点名 */\n@media (max-width: 602px) {} // 手机版已点名\n');
-  write('src/j.tsx', [
-    '<div>/* 手机版已点名 */<BottomNav /></div>',
-    '<div>{/* 手机版已点名 */}<BottomNav /></div>',
-    'const m = isMobile ? <BottomNav /> : null; // 手机版已点名',
-    '<div>text /* 手机版已点名 */ <BottomNav /></div>',
-  ].join('\n') + '\n');
-  write('src/p.html', '<p>说明</p><nav class="BottomNav"></nav> <!-- 手机版已点名 -->\n<a title="<!-- 手机版已点名 -->" class="BottomNav"></a>\n<style>@media (max-width: 1px) {} /* 手机版已点名 */</style>\n');
-  assert.deepEqual(only(root, 'desktop'), [
-    '@media (max-width: 600px) { .x { background: url(https://example.com/x); content: "手机版已点名"; } }',
-    '@media (max-width: 602px) {} // 手机版已点名',
-  ].map((text, i) => `src/a.css:${[1, 3][i]} ${text}`).concat([
-    'src/App.vue:15 @media (max-width: 2px) { .x { background: url(https://e.com/x) } } .y { content: "手机版已点名"; }',
-    'src/App.vue:3 <div>/* 手机版已点名 */<BottomNav /></div>',
-    'src/App.vue:5 <a href=https://example.com>手机版已点名</a><BottomNav />',
-    "src/App.vue:10 const n = h(HamburgerMenu); const s = '// 手机版已点名';",
-    'src/j.tsx:1 <div>/* 手机版已点名 */<BottomNav /></div>',
-    'src/j.tsx:4 <div>text /* 手机版已点名 */ <BottomNav /></div>',
-    'src/p.html:2 <a title="<!-- 手机版已点名 -->" class="BottomNav"></a>',
-  ]).sort());
+  write('web/src/pages/m/Home.vue', '<BottomNav />\n');
+  write('web/src/pages/m/sub/Deep.vue', '<BottomNav />\n');
+  write('web/src/pages/m/Home.css', '@media (max-width: 600px) {}\n');
+  write('web/src/shared/Nav.tsx', '<HamburgerMenu />\n');
+  write('web/src/pages/Desk.tsx', '<BottomNav /> {/* 手机版已点名 */}\n');
+  write('web/src/a.b.tsx', '<BottomNav />\n');
+  git('add', 'web/src/shared/Nav.tsx');
+  const desk = () => only(root, 'desktop');
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { scan: ['web/src'] } }));
+  const all = [
+    'web/src/a.b.tsx:1 <BottomNav />',
+    'web/src/pages/Desk.tsx:1 <BottomNav /> {/* 手机版已点名 */}',
+    'web/src/pages/m/Home.css:1 @media (max-width: 600px) {}',
+    'web/src/pages/m/Home.vue:1 <BottomNav />',
+    'web/src/pages/m/sub/Deep.vue:1 <BottomNav />',
+    'web/src/shared/Nav.tsx:1 <HamburgerMenu />',
+  ];
+  assert.deepEqual(desk(), all, '注释写「手机版已点名」不再放行');
+  // * 不跨目录；? 是一个字符；. 照字面
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { scan: ['web/src'], mobileOk: ['web/src/pages/m/*.vue', 'web/src/a?b.tsx'] } }));
+  assert.deepEqual(desk(), all.filter(l => !/^web\/src\/pages\/m\/Home\.vue:/.test(l)));
+  // ** 跨任意层目录；./ 开头、已跟踪的文件也认
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { scan: ['web/src'], mobileOk: ['./web/src/pages/m/**', 'web/src/shared/Nav.tsx'] } }));
+  assert.deepEqual(desk(), ['web/src/a.b.tsx:1 <BottomNav />', 'web/src/pages/Desk.tsx:1 <BottomNav /> {/* 手机版已点名 */}']);
+  // 名单只管 desktop，别的规则照查
+  write('web/src/pages/m/Time.vue', '{{ item.createdAt.slice(0, 16) }}\n');
+  assert.deepEqual(only(root, 'time'), ['web/src/pages/m/Time.vue:1 {{ item.createdAt.slice(0, 16) }}']);
 });
 
-test('时间截取的放行注释按语言认（#187 审查 P2-05）：Vue 模板里网址后面的「北京时间」不放行，<script> 里的 // 北京时间 放行', t => {
+test('checkRules.mobileOk 写错了直接报错：要是字符串数组，每项是相对仓库根目录的路径', t => {
   const { root, write } = tempRoot(t);
-  write('src/T.vue', [
-    '<template><span>{{ item.createdAt.slice(0, 16) }}</span><a href=https://example.com>北京时间</a></template>',
-    '<template><span>{{ item.createdAt.slice(0, 16) }}</span><a href=//北京时间.cn>链接</a></template>',
-    '<template><span>{{ item.createdAt.slice(0, 16) }}</span> <!-- 北京时间 --></template>',
-    '<script>',
-    'const t = item.createdAt.slice(0, 16); // 北京时间',
-    'const u = item.createdAt.slice(0, 16); // 先截取，北京时间',
-    '</script>',
-  ].join('\n') + '\n');
-  assert.deepEqual(kinds(root), ['src/T.vue:1 time', 'src/T.vue:2 time', 'src/T.vue:6 time']);
+  const names = Object.keys(RULES);
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { mobileOk: 'web/src/m/*.vue' } }));
+  assert.throws(() => readConfig(root, names), /checkRules\.mobileOk 要是字符串数组/);
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { mobileok: ['x.vue'] } }));
+  assert.throws(() => readConfig(root, names), /checkRules 里不认识的键「mobileok」/);
+  for (const bad of ['/abs/x.vue', '../x.vue', 'a/../x.vue', '']) {
+    write('scripts/hooks.json', JSON.stringify({ checkRules: { mobileOk: [bad] } }));
+    assert.throws(() => readConfig(root, names), /checkRules\.mobileOk 每项要是相对仓库根目录的路径/, bad);
+  }
 });
