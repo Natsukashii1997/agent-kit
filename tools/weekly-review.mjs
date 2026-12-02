@@ -6,6 +6,8 @@
 //      〔文字〕〔提醒〕层又再犯的单列为升级首选。这是规则写回后的效果数据，
 //      每周一份留在 weekly/，前后几期对比就是「改进前后对比」。项目目录默认 ~/Documents/ChatGPT/个人/work，可用 AGENT_KIT_WORK_ROOT 覆盖；
 //      worktree 目录（.git 是文件）不算单独的项目，免得同一份 LESSONS 算两遍（#76）。
+//   7. 改坏已有功能（agent-kit#210）：各仓库 main 上的回滚、事后修复改坏已有功能的次数和比例，加上机器兜底（推送拦下、送审、合并核对）
+//      的记录，按实际数字决定第 3 节「代码库归你」的授权放宽还是收紧。
 //   4. 等批的提升（#76）：各项目 LESSONS 里「升级」行写着「可提议提升 / 提议提升 / 未升级」、还没提升为全局 G-xx 的条目，
 //      按项目列出；没有「升级」行的单独计数。给「提案 7 天收口」（《工程流程》8.2）当清单用。
 // 会话复盘本身用 my-skills 的 session-retro（my-skills#28），这里不重复做。
@@ -22,6 +24,7 @@ import path from 'node:path';
 import { isEntry, stateDir } from '../hooks/lib/common.mjs';
 import { parseLessons, LESSONS_FILE } from '../hooks/lessons-remind.mjs';
 import { formatReport, runDoctor } from './doctor.mjs';
+import { isCode, isTest, parseDiff } from '../git-hooks/change-guard.mjs';
 
 // 真正提醒和关键词匹配分开数（和 doctor「近 7 天坑提醒」同口径，2026-11-21 常浩批）：同一会话同一条只提醒一次，
 // 只看匹配数会把常见词放大几十倍（G-03 一周匹配 3126 次、提醒 127 次）。按提醒次数排，项目按匹配到的目录算。
@@ -319,6 +322,130 @@ export function summarizeHotspots(root, now, git = defaultGit) {
   return lines;
 }
 
+// ---- 改坏已有功能（agent-kit#210，全局规则「代码库归你」的效果数据）----
+// 只看各仓库 main（有 origin/main 用它）上的第一父链：squash 合并后一个 PR 是一个提交，合进来之前在分支上修掉的不算。
+// - 分母：改动了已有代码的提交（代码文件有删改的行；测试、文档、锁文件不算）。
+// - 回滚：标题以 Revert 开头或「回滚」「撤回」开头的提交。
+// - 事后修复改坏已有功能：修复类提交（认法同提交检查）删改的行，逐行追到写下它的提交 X；X 在修复之前 BREAK_DAYS 天内、
+//   而且 X 写这几行时替换掉了原有的代码（不是新加的），就算 X 改坏了已有功能。新功能自己的 bug 不算。
+// 局限：没按修复类写标题的修复数不到；一次修复追到几个 X 只算一次。
+export const BREAK_DAYS = 30;
+const REVERT = /^(?:Revert\b|回滚|撤回)/;
+
+// 解析 git log --first-parent --diff-merges=first-parent --numstat 的输出
+export function parseNumstatLog(text) {
+  return String(text).split('\x1e').filter(Boolean).map(chunk => {
+    const [head, ...rest] = chunk.split('\n');
+    const [hash, at, subject = ''] = head.split('\x1f');
+    const files = rest.map(l => l.split('\t')).filter(x => x.length >= 3).map(([a, d, f]) => ({ file: f, added: Number(a) || 0, deleted: Number(d) || 0 }));
+    return { hash, time: Number(at) * 1000, subject, files };
+  }).filter(c => c.hash);
+}
+const codeOnly = f => isCode(f) && !isTest(f) && !HOTSPOT_SKIP.test(f);
+
+// git blame --line-porcelain 的输出：每行一段，段首是「<提交> <原行号> <现行号>」，以制表符开头的源码行结束
+export function blameEntries(text) {
+  const out = [];
+  let cur = null;
+  for (const line of String(text).split('\n')) {
+    const head = line.match(/^([0-9a-f]{40}) (\d+) \d+/);
+    if (head) { cur = { sha: head[1], orig: Number(head[2]), time: 0, file: '', summary: '' }; out.push(cur); continue; }
+    if (!cur) continue;
+    if (line.startsWith('author-time ')) cur.time = Number(line.slice(12)) * 1000;
+    else if (line.startsWith('filename ')) cur.file = line.slice(9);
+    else if (line.startsWith('summary ')) cur.summary = line.slice(8);
+  }
+  return out;
+}
+
+// 一个仓库在 [since, until] 内的数字。git(dir, args) 返回 { code, stdout }
+export function breakageOf(dir, since, until, git = defaultGit) {
+  const ref = ['origin/main', 'main'].find(r => git(dir, ['rev-parse', '--verify', '--quiet', `${r}^{commit}`]).code === 0);
+  if (!ref) return null;
+  const log = git(dir, ['log', ref, '--first-parent', '--diff-merges=first-parent', '--format=%x1e%H%x1f%at%x1f%s', '--numstat']);
+  if (log.code !== 0) return null;
+  const all = parseNumstatLog(log.stdout);
+  const byHash = new Map(all.map(c => [c.hash, c]));
+  const inWindow = all.filter(c => c.time >= since && c.time <= until);
+  const changed = inWindow.filter(c => c.files.some(f => codeOnly(f.file) && f.deleted > 0));
+  const reverts = inWindow.filter(c => REVERT.test(c.subject));
+  const diffCache = new Map();
+  const hunksOf = (sha, file) => {
+    const k = `${sha}\0${file}`;
+    if (!diffCache.has(k)) {
+      const r = git(dir, ['diff', '-U0', '--no-color', '--no-ext-diff', `${sha}^1`, sha, '--', file]);
+      diffCache.set(k, r.code === 0 ? [...r.stdout.matchAll(/^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(m => ({ oldCount: m[1] === undefined ? 1 : Number(m[1]), start: Number(m[2]), count: m[3] === undefined ? 1 : Number(m[3]) })) : []);
+    }
+    return diffCache.get(k);
+  };
+  const regressions = [];
+  for (const fix of inWindow.filter(c => isFixSubject(c.subject) && !REVERT.test(c.subject))) {
+    const culprits = new Map();
+    for (const f of fix.files.filter(x => codeOnly(x.file) && x.deleted > 0)) {
+      const d = git(dir, ['diff', '-U0', '--no-color', '--no-ext-diff', `${fix.hash}^1`, fix.hash, '--', f.file]);
+      if (d.code !== 0) continue;
+      // 删改的行按连续段一次追溯（--line-porcelain 每行都带完整的提交信息）
+      const lines = parseDiff(d.stdout).flatMap(x => x.removed.map(r => r.line));
+      const ranges = [];
+      for (const n of lines) {
+        const last = ranges[ranges.length - 1];
+        if (last && n === last[1] + 1) last[1] = n;
+        else ranges.push([n, n]);
+      }
+      for (const [from, to] of ranges) {
+        const b = git(dir, ['blame', '--line-porcelain', '-L', `${from},${to}`, `${fix.hash}^1`, '--', f.file]);
+        if (b.code !== 0) continue;
+        for (const e of blameEntries(b.stdout)) {
+          if (e.sha === fix.hash || !e.file || !(e.time < fix.time && fix.time - e.time <= BREAK_DAYS * 864e5)) continue;
+          if (hunksOf(e.sha, e.file).some(h => h.oldCount > 0 && e.orig >= h.start && e.orig < h.start + h.count))
+            culprits.set(e.sha, byHash.get(e.sha)?.subject || e.summary);
+        }
+      }
+    }
+    if (culprits.size) regressions.push({ fix, culprits: [...culprits].map(([hash, subject]) => ({ hash, subject })) });
+  }
+  return { changed: changed.length, reverts, regressions };
+}
+
+// 机器兜底自己的记录（状态目录 change-guard/events.jsonl）：推送拦下、送审、合并核对各几次
+export function summarizeGuard(dir, now, days = 7) {
+  let text = '';
+  try { text = fs.readFileSync(path.join(dir, 'change-guard', 'events.jsonl'), 'utf8'); } catch {}
+  const since = now - days * 864e5;
+  const rows = text.split('\n').map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(e => e && Date.parse(e.time) >= since && Date.parse(e.time) <= now);
+  const n = kind => rows.filter(e => e.event === kind);
+  const reviewed = n('reviewed');
+  return `机器兜底近 ${days} 天的记录：推送拦下没有测试保护的大改 ${n('untested-blocked').length} 次；送审 ${reviewed.length} 次、${reviewed.reduce((k, e) => k + (e.items || 0), 0)} 项，不通过 ${reviewed.reduce((k, e) => k + (e.failed || 0), 0)} 项，送审没成 ${n('review-failed').length} 次；合并核对 ${n('merge-checked').length + n('merge-denied').length} 次，拦下 ${n('merge-denied').length} 次。`;
+}
+
+export function summarizeBreakage(root, now, { git = defaultGit, days = 7, dir = stateDir() } = {}) {
+  const repos = gitRepos(root);
+  if (repos === null) return [`读不了项目目录 ${root}，这一节没算。`];
+  const since = now - days * 864e5;
+  let changed = 0;
+  const reverts = [], regressions = [], skipped = [];
+  for (const { project, dir: repo } of repos) {
+    const r = breakageOf(repo, since, now, git);
+    if (!r) { skipped.push(project); continue; }
+    changed += r.changed;
+    reverts.push(...r.reverts.map(c => ({ project, ...c })));
+    regressions.push(...r.regressions.map(x => ({ project, ...x })));
+  }
+  const broken = reverts.length + regressions.length;
+  const rate = changed ? `${((broken / changed) * 100).toFixed(1)}%` : '无从算起（分母为 0）';
+  const lines = [
+    `近 ${days} 天（按作者时间），${repos.length - skipped.length} 个仓库的 main：改动了已有代码的提交 ${changed} 次；回滚 ${reverts.length} 次，事后修复改坏已有功能 ${regressions.length} 次，改坏率 ${rate}。对照：官方在 Fable 5.2 上测的是约每 6～10 次一次（10%–17%）。`,
+    `认法：修复类提交删改的行追到写下它的提交，那次提交在 ${BREAK_DAYS} 天内、而且是替换原有代码（不是新加的）才算改坏已有功能；没按修复类写标题的修复数不到。`,
+    '',
+  ];
+  if (skipped.length) lines.push(`没有 main、没算进来的：${skipped.join('、')}。`, '');
+  for (const c of reverts.slice(0, 10)) lines.push(`- ${c.project} 回滚 \`${c.hash.slice(0, 7)}\`「${c.subject.slice(0, 60)}」`);
+  for (const x of regressions.slice(0, 10)) lines.push(`- ${x.project} 修复 \`${x.fix.hash.slice(0, 7)}\`「${x.fix.subject.slice(0, 50)}」改的是 ${x.culprits.slice(0, 3).map(c => `\`${c.hash.slice(0, 7)}\`「${c.subject.slice(0, 40)}」`).join('、')}${x.culprits.length > 3 ? ` 等 ${x.culprits.length} 次改动` : ''}重写过的旧代码`);
+  if (broken > 20) lines.push(`- 另有 ${broken - 20} 次没列出`);
+  lines.push('', summarizeGuard(dir, now, days), '', '怎么用这个数（只作材料，照「提案 7 天收口」定）：连续两周高于 10%，提议收紧授权（如降低「没有测试保护」的行数阈值）；连续四周低于 3%，可以提议放宽。');
+  return lines;
+}
+
 const defaultWorkRoot = () => process.env.AGENT_KIT_WORK_ROOT || path.join(os.homedir(), 'Documents', 'ChatGPT', '个人', 'work');
 
 // 全局 LESSONS 里每条坑的标题、层级、状态
@@ -374,6 +501,8 @@ export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWo
   lines.push('## 5. 会话复盘', '', '用 my-skills 的 session-retro（my-skills#28）：纯本地、只出提案。把它的提案和上面第 2 部分对照着看：被 hook 提醒过、复盘里又出了事的坑，是升级的首选。', '');
 
   lines.push('## 6. 同一处修到第三次', '', ...summarizeHotspots(workRoot, now), '');
+
+  lines.push('## 7. 改坏已有功能', '', ...summarizeBreakage(workRoot, now, { dir }), '');
   return { day, text: `${lines.join('\n')}\n` };
 }
 

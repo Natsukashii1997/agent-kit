@@ -1,6 +1,7 @@
 Closes #
 
 ## 做了什么
+<!-- 写目的和取舍。改动清单不手写：有代码改动的，跑 node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs pr，脚本会把文件清单、改变了已有行为的项和审查结论写在正文末尾，合并前核对认它 -->
 
 ## 测试
 <!-- 命令和原样结果；没跑就写「未跑」和原因 -->
