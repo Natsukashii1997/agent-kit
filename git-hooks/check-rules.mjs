@@ -17,7 +17,7 @@ export const RULES = {
   bigchange: '一次改动 100 个文件及以上（当前分支相对 origin/main，含未提交和未跟踪的），CURRENT.md 的交接里要新增一节「### 改前改后功能对照」：逐项写原有功能、改后还在不在、怎么核对的（docs/templates/handoff.md）',
   desktop: '产品界面只做电脑版（全局规则「产品界面只做电脑版」）：不新加窄屏断点、先手机后电脑的类、汉堡菜单和底部标签栏。常浩点名要手机版的页面，把文件写进 scripts/hooks.json 的 checkRules.mobileOk（可用 * ** ?），并在「说明」里写哪天点的名；已有的响应式代码不动，这条只查本分支新加的行；项目写明支持手机的，在 scripts/hooks.json 的 checkRules.off 关掉 desktop 并在「说明」里写依据',
   budget: `规则文件有篇幅上限（AGENTS.md、CLAUDE.md 各 20,000 字节，别的文件和别的数字写在 ${CONFIG_FILE} 的 checkRules.budgets）：超了上限的文件不能再比 origin/main 上大，要加先减，把过期、重复、已由机器强制的内容删掉、合并或挪进归档文件（如 docs/history/），腾出地方再加。调高上限要常浩同意，并在 ${CONFIG_FILE} 的「说明」里写哪天同意的`,
-  admission: `规则文件（AGENTS.md、CLAUDE.md 和 ${CONFIG_FILE} 的 checkRules.ruleFiles）变大时，本分支的提交说明里要有一行写明新规则靠什么强制执行：「强制：<检查、钩子或测试的名字和位置>」。只能靠 AI 自觉的规则默认不收，确实没法交给机器的写「强制：只靠文字，<为什么机器判不了>」；加的不是规则（事实、导航、说明）写「强制：不适用，<加的是什么>」`,
+  admission: `规则文件（AGENTS.md、CLAUDE.md 和 ${CONFIG_FILE} 的 checkRules.ruleFiles）变大时，本分支每个让它变大的提交都要在提交说明里对应一行，写明新规则靠什么强制执行：「强制：<检查、钩子或测试的名字和位置>」（写漏了，后面补一次提交写上就行）。只能靠 AI 自觉的规则默认不收，确实没法交给机器的写「强制：只靠文字，<为什么机器判不了>」；加的不是规则（事实、导航、说明）写「强制：不适用，<加的是什么>」`,
   nobase: '找不到本分支的起点：origin/main 存在，但和 HEAD 没有共同提交（常见于浅克隆，或远端历史被改写）。只看本分支改动的几项检查（只做电脑版、改前改后对照、篇幅预算、新规则准入）没法执行，不能当成通过；浅克隆的先 git fetch --unshallow 再重跑',
 };
 // 截取 *At 字段当日期时间显示，或把 ISO 的 T 换成空格：多半把 UTC 当成了北京时间
@@ -363,31 +363,50 @@ function checkBudget(root, hit, git, base, { budgets }) {
   }
 }
 
-// 新规则准入：规则文件加起来变大了，本分支的提交说明里就要有一行「强制：…」。
+// 新规则准入：规则文件加起来比起点大了，就看本分支每个让它变大的提交：有几个这样的提交，提交说明里就要有几行写清的「强制：…」。
 // 按总量算：把一段话从一个规则文件挪到另一个不算变大；删旧的换新的（一进一出）也不算。
+// 按提交数对行数，不是「分支里有一行就行」：不然先写一行申报，后面再加多少条规则都放行。
+// 前面写漏、写坏的不用改历史，后面补一次提交（可以是空提交）写对就行。
 const ENFORCED = /^强制[：:][ \t]*(.*)$/gm;
 const NEEDS_REASON = /^(只靠文字|不适用)(?:[，,：:\s]+(.*))?$/;
-export function admissionProblem(messages) {
-  const lines = [...String(messages).matchAll(ENFORCED)].map(m => m[1].trim());
-  if (!lines.length) return '提交说明里没有「强制：」一行';
-  // 有一行写清了就算数：前面写坏的那次提交不用改历史，再补一次提交写对就行
-  const problems = lines.map(line => {
+// 提交说明里的「强制：」行：{ ok: 写清的几行, bad: 最近一个没写清的怎么不对（git log 新的在前） }
+export function admissionLines(messages) {
+  let ok = 0, bad = '';
+  for (const [, raw] of String(messages).matchAll(ENFORCED)) {
+    const line = raw.trim();
     const m = line.match(NEEDS_REASON);
-    if (m ? (m[2] || '').trim().length >= 4 : line.length >= 4) return '';
-    return `「强制：${line}」没写清：${m ? `「${m[1]}」后面要跟原因` : '要写出检查、钩子或测试的名字和位置'}`;
-  });
-  return problems.includes('') ? '' : problems.at(-1);
+    if (m ? (m[2] || '').trim().length >= 4 : line.length >= 4) ok += 1;
+    else if (!bad) bad = `「强制：${line}」没写清：${m ? `「${m[1]}」后面要跟原因` : '要写出检查、钩子或测试的名字和位置'}`;
+  }
+  return { ok, bad };
 }
 function checkAdmission(root, hit, git, base, { ruleFiles }) {
   const named = ['AGENTS.md', 'CLAUDE.md', ...ruleFiles].map(globRe);
   const isRule = file => named.some(r => r.test(file));
+  // 某一版里规则文件一共多少字节（ls-tree -l 直接给出每个文件的大小）
+  const totals = new Map();
+  const totalAt = rev => {
+    if (!totals.has(rev)) totals.set(rev, git('ls-tree', '-r', '-l', '-z', rev, '.').split('\0').reduce((sum, row) => {
+      const m = row.match(/^\S+ blob \S+\s+(\d+)\t(.*)$/s);
+      return m && isRule(m[2]) ? sum + Number(m[1]) : sum;
+    }, 0));
+    return totals.get(rev);
+  };
   const now = [...new Set([...git('ls-files', '-z').split('\0'), ...untrackedFiles(git)])].filter(f => f && isRule(f));
-  const before = git('ls-tree', '-r', '-z', '--name-only', base, '.').split('\0').filter(f => f && isRule(f));
   const total = now.reduce((n, f) => n + sizeNow(root, f), 0);
-  const totalBefore = before.reduce((n, f) => n + sizeAt(git, base, f), 0);
-  if (total <= totalBefore) return;
-  const problem = admissionProblem(git('log', '--format=%B', `${base}..HEAD`));
-  if (problem) hit(path.join(root, now[0] ?? 'AGENTS.md'), 1, 'admission', `规则文件比 origin/main 上多了 ${total - totalBefore} 字节（${now.filter(f => sizeNow(root, f) > sizeAt(git, base, f)).join('、')}），${problem}`);
+  if (total <= totalAt(base)) return;
+  // 让规则文件变大的提交。中途又减回到不比起点大的，之前的不算：那些加的已经删掉了
+  let grew = [];
+  for (const [sha, title] of git('log', '--no-merges', '--reverse', '--format=%H%x1f%h %s', `${base}..HEAD`).split('\n').filter(Boolean).map(l => l.split('\x1f'))) {
+    if (totalAt(sha) <= totalAt(base)) grew = [];
+    else if (totalAt(sha) > totalAt(`${sha}^`)) grew.push([sha, title]);
+  }
+  const { ok, bad } = admissionLines(git('log', '--format=%B', `${base}..HEAD`));
+  // 变大的部分还没提交（或是合并带进来的）：也要有一行
+  const need = Math.max(grew.length, 1);
+  if (ok >= need) return;
+  const where = grew.length ? `本分支有 ${grew.length} 个提交让它变大（${grew.map(g => g[1]).join('；')}）` : '变大的部分还没提交';
+  hit(path.join(root, now.find(f => sizeNow(root, f) > sizeAt(git, base, f)) ?? now[0] ?? 'AGENTS.md'), 1, 'admission', `规则文件比 origin/main 上多了 ${total - totalAt(base)} 字节，${where}，提交说明里写清的「强制：」只有 ${ok} 行${bad ? `（${bad}）` : ''}`);
 }
 
 // 打印结果，返回退出码。root 是被检查的仓库根目录

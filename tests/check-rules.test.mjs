@@ -530,40 +530,50 @@ test('checkRules.budgets、ruleFiles 写错了直接报错', t => {
   assert.deepEqual(readConfig(root, names).checkRules.budgets, { ...DEFAULTS.checkRules.budgets, 'LESSONS.md': 9 }, '和默认值合并');
 });
 
-test('新规则准入：规则文件变大时，提交说明里要有「强制：…」；只靠文字要写原因；一进一出、别的文件不查', t => {
+test('新规则准入：规则文件变大的每个提交都要有一行「强制：…」；只靠文字要写原因；一进一出、别的文件不查', t => {
   const { root, write, git } = gitRepo(t);
   const adm = () => only(root, 'admission');
   const commit = (...lines) => { git('add', '-A'); git('commit', '-q', '--allow-empty', ...lines.flatMap(l => ['-m', l])); };
+  const rebase = () => git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   write('AGENTS.md', '# 规则\n\n- 改脚本跑全量测试。\n');
   write('global/shared/a.md', '甲\n');
   write('docs/guide.md', '说明\n');
   write('scripts/hooks.json', JSON.stringify({ checkRules: { ruleFiles: ['global/**/*.md'] } }));
   commit('base');
-  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  rebase();
   // 构造样本，照常浩 2026-12-02 点名的那类：全局规则第 3 节用两条文字底线兜「改坏已有功能」
   write('AGENTS.md', '# 规则\n\n- 改脚本跑全量测试。\n- 改变已有功能的行为，必须先列出来。\n');
-  assert.match(adm()[0], /^AGENTS\.md:1 规则文件比 origin\/main 上多了 \d+ 字节（AGENTS\.md），提交说明里没有「强制：」一行$/);
+  assert.match(adm()[0], /^AGENTS\.md:1 规则文件比 origin\/main 上多了 \d+ 字节，变大的部分还没提交，提交说明里写清的「强制：」只有 0 行$/);
   commit('加一条规则');
-  assert.equal(adm().length, 1, '提交了但没写「强制：」照样拦');
+  assert.match(adm()[0], /本分支有 1 个提交让它变大（[0-9a-f]+ 加一条规则），提交说明里写清的「强制：」只有 0 行$/, '提交了但没写「强制：」照样拦');
   commit('补说明', '强制：只靠文字');
-  assert.match(adm()[0], /「强制：只靠文字」没写清：「只靠文字」后面要跟原因/);
+  assert.match(adm()[0], /只有 0 行（「强制：只靠文字」没写清：「只靠文字」后面要跟原因）$/);
   commit('补说明', '强制：只靠文字，行为变没变要读懂需求才能判');
   assert.deepEqual(adm(), [], '后面补一次提交写清就放行，不用改历史');
-  // 新的起点：写了机制名字的放行；写得太短的不算
-  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  // 同一条分支再加一条规则：前面那一行不能管两条（2026-12-02 自验时发现「分支里有一行就行」会放过第二条）
   write('global/shared/a.md', '甲\n乙：推送前跑规则检查。\n');
-  assert.match(adm()[0], /（global\/shared\/a\.md），提交说明里没有/);
-  commit('加乙', '强制：有');
-  assert.match(adm()[0], /要写出检查、钩子或测试的名字和位置/);
-  commit('加乙', '强制：git-hooks/check-rules.mjs 的 budget 规则（推送前）');
+  commit('加乙');
+  assert.match(adm()[0], /^AGENTS\.md:1 .*本分支有 2 个提交让它变大（[0-9a-f]+ 加一条规则；[0-9a-f]+ 加乙），提交说明里写清的「强制：」只有 1 行/);
+  commit('补说明', '强制：有');
+  assert.match(adm()[0], /只有 1 行（「强制：有」没写清：要写出检查、钩子或测试的名字和位置）$/);
+  commit('补说明', '强制：git-hooks/check-rules.mjs 的 budget 规则（推送前）');
   assert.deepEqual(adm(), []);
   // 一进一出（总量没变大）、从一个规则文件挪到另一个、改的不是规则文件：都不查
-  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  rebase();
   write('AGENTS.md', '# 规则\n\n- 改脚本跑全量测试。\n- 改变已有功能的行为，必须先列出。\n');
   write('docs/guide.md', '说明\n再加一大段说明。\n');
+  commit('换一条、改文档');
   assert.deepEqual(adm(), []);
   write('AGENTS.md', '# 规则\n\n- 改脚本跑全量测试。\n');
   write('CLAUDE.md', '- 改变已有功能的行为，必须先列出。\n');
+  commit('挪到另一个规则文件');
+  assert.deepEqual(adm(), []);
+  // 中间有提交变大过、整条分支最后没变大：不查
+  write('CLAUDE.md', '- 改变已有功能的行为，必须先列出。\n- 临时加一句。\n');
+  commit('加一句');
+  assert.equal(adm().length, 1);
+  write('CLAUDE.md', '- 改变已有功能的行为，必须先列出。\n');
+  commit('又删掉');
   assert.deepEqual(adm(), []);
   write('CLAUDE.md', '- 改变已有功能的行为，必须先列出。\n- 加的是导航。\n');
   commit('加导航', '强制：不适用，加的是文档导航不是规则');
