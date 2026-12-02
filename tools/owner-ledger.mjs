@@ -8,10 +8,15 @@
 //   node tools/owner-ledger.mjs                摘要：近 1 天
 //   node tools/owner-ledger.mjs --days 7       摘要：近 7 天
 //   node tools/owner-ledger.mjs --sample 10    近 7 天随机抽 10 行，供另一家 AI 抽样审计
+//   node tools/owner-ledger.mjs --audit 10     审计单：从近 7 天各仓库 main 上实际合进去的提交里随机抽 10 个，
+//                                              对照账本有没有对应的行（按 PR 号或提交号）。以实际变更为入口，
+//                                              账本漏记的才查得出来；交给做决定之外的另一家 AI 复核
 //   node tools/owner-ledger.mjs pause <原因>   暂停所有会话的自主执行
 //   node tools/owner-ledger.mjs resume         恢复
 //   node tools/owner-ledger.mjs status         看开关
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { isEntry, parseJson, stateDir } from '../hooks/lib/common.mjs';
 import { LEDGER_FILE, PAUSE_FILE } from '../hooks/wrapup-guard.mjs';
@@ -50,6 +55,35 @@ export function sample(rows, n, random = Math.random) {
   return out;
 }
 
+// 近 days 天各仓库 main 上的提交：[{ project, sha, subject }]。worktree（.git 是文件）不算
+export function recentCommits(root, days, git = (dir, args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000 }).stdout || '') {
+  const out = [];
+  for (const d of fs.existsSync(root) ? fs.readdirSync(root, { withFileTypes: true }) : []) {
+    const dir = path.join(root, d.name);
+    try {
+      if (!d.isDirectory() || !fs.statSync(path.join(dir, '.git')).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    for (const line of git(dir, ['log', 'main', `--since=${days} days ago`, '--format=%h\t%s']).split('\n')) {
+      const [sha, subject] = line.split('\t');
+      if (sha && subject) out.push({ project: d.name, sha, subject });
+    }
+  }
+  return out;
+}
+
+// 审计单：每个抽中的提交，列出账本里同项目、提到它的 PR 号或提交号的行；一行都对不上的标出来
+export function auditSheet(commits, rows) {
+  const lines = ['# 自主执行抽样审计单', '', '逐项核对：这次变更该不该由 AI 自己定（五个条件）、账本写的和实际改动是否一致、有没有碰硬清单或锁定内容。拿不到实际改动的写「证据不足」，不算通过。', ''];
+  for (const c of commits) {
+    const pr = c.subject.match(/#(\d+)\)?\s*$/)?.[1];
+    const hits = rows.filter(r => projectOf(r.cwd) === c.project && [r.evidence, r.undo, r.what].some(t => t && (t.includes(c.sha) || (pr && new RegExp(`#${pr}(?!\\d)`).test(t)))));
+    lines.push(`## ${c.project} ${c.sha} ${c.subject}`, hits.length ? hits.map(r => `- 账本：${r.what}｜因为：${r.why}｜撤回：${r.undo}`).join('\n') : '- 账本里没有对应的行（可能不是代定的事，也可能漏记：看这次变更里有没有 AI 自己拿的主意）', '');
+  }
+  return lines.join('\n');
+}
+
 export function pauseState(dir) {
   try {
     return { paused: true, note: fs.readFileSync(path.join(dir, PAUSE_FILE), 'utf8').trim() };
@@ -86,8 +120,11 @@ if (isEntry(import.meta.url)) {
     const s = pauseState(dir);
     console.log(s.paused ? `暂停中：${s.note}` : '没有暂停。');
   } else if (cmd && !cmd.startsWith('--')) {
-    console.error(`不认识的命令：${cmd}\n用法：node tools/owner-ledger.mjs [--days N] [--sample N] | pause <原因> | resume | status`);
+    console.error(`不认识的命令：${cmd}\n用法：node tools/owner-ledger.mjs [--days N] [--sample N] [--audit N] | pause <原因> | resume | status`);
     process.exit(2);
+  } else if (process.argv.includes('--audit')) {
+    const root = process.env.AGENT_KIT_WORK_ROOT || path.join(os.homedir(), 'Documents', 'ChatGPT', '个人', 'work');
+    console.log(auditSheet(sample(recentCommits(root, 7), num('--audit', 10)), readLedger(dir, { days: 14 })));
   } else if (process.argv.includes('--sample')) {
     for (const r of sample(readLedger(dir, { days: num('--days', 7) }), num('--sample', 10))) console.log(JSON.stringify(r));
   } else {

@@ -278,6 +278,8 @@ test('整个钩子（#211）：带了按钮框但没有依据也拦一次；依�
   const bare = go(withButtons('回复「合并」'));
   assert.equal(bare.res.decision, 'block');
   assert.match(bare.res.reason, /代你定：做了什么｜因为：为什么｜撤回：怎么撤/);
+  assert.match(bare.res.reason, /缺依据不等于可以直接做/);
+  assert.match(bare.res.reason, /五条里有一条答不上来：不做这个动作/);
   assert.deepEqual(bare.logged, ['block:no-basis']);
   const ok = go(withButtons('回复「删」。问你的依据：硬清单｜删除线上库里 2025 年的日报记录'));
   assert.deepEqual([ok.res, ok.logged], [null, ['pass:has-buttons']]);
@@ -288,9 +290,9 @@ test('整个钩子（#211）：带了按钮框但没有依据也拦一次；依�
 });
 
 test('代你定的账本（#211）：答复里的「代你定」行入账，缺因为或撤回的不入；不要求有收尾状态', () => {
-  const text = '做完了。\n\n- 代你定：缓存改用内存表｜因为：数据量小，少一个依赖｜撤回：git revert abc123｜守着：全量测试\n- 代你定：顺手删了旧脚本｜因为：没人引用\n代你定: 日志按天切 | 因为: 好查 | 撤回: 改回配置里的 rotate';
+  const text = '做完了。\n\n- 代你定：缓存改用内存表｜因为：数据量小，少一个依赖｜撤回：git revert abc123｜守着：全量测试｜证据：agent-kit#9\n- 代你定：顺手删了旧脚本｜因为：没人引用\n代你定: 日志按天切 | 因为: 好查 | 撤回: 改回配置里的 rotate';
   assert.deepEqual(ledgerEntries(text), [
-    { what: '缓存改用内存表', why: '数据量小，少一个依赖', undo: 'git revert abc123', guard: '全量测试' },
+    { what: '缓存改用内存表', why: '数据量小，少一个依赖', undo: 'git revert abc123', guard: '全量测试', evidence: 'agent-kit#9' },
     { what: '日志按天切', why: '好查', undo: '改回配置里的 rotate' },
   ]);
   const { dir, transcript, env } = setup([user('x'), said(text)]);

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { digest, pauseState, projectOf, readLedger, sample } from '../tools/owner-ledger.mjs';
+import { auditSheet, digest, pauseState, projectOf, readLedger, recentCommits, sample } from '../tools/owner-ledger.mjs';
 import { LEDGER_FILE } from '../hooks/wrapup-guard.mjs';
 
 const TOOL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'owner-ledger.mjs');
@@ -39,4 +39,17 @@ test('暂停开关：pause 要写原因，写了之后 status 看得到，resume
   assert.equal(run('resume').status, 0);
   assert.equal(pauseState(dir).paused, false);
   assert.equal(run('nope').status, 2);
+});
+
+test('审计单：以实际提交为入口，按 PR 号或提交号对账本；对不上的标出来；worktree 不算仓库', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-ledger-'));
+  fs.mkdirSync(path.join(root, 'a', '.git'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'a-wt'));
+  fs.writeFileSync(path.join(root, 'a-wt', '.git'), 'gitdir: x');
+  const commits = recentCommits(root, 7, () => 'abc1234\t缓存改用内存表 (#12)\ndef5678\t修首页空状态 (#123)\n');
+  assert.deepEqual(commits.map(c => [c.project, c.sha]), [['a', 'abc1234'], ['a', 'def5678']]);
+  const rows = [{ ...row(1, '/w/a', '缓存改用内存表'), evidence: 'a#12' }, { ...row(1, '/w/b', '别的项目'), evidence: 'b#123' }];
+  const text = auditSheet(commits, rows);
+  assert.match(text, /## a abc1234 缓存改用内存表 \(#12\)\n- 账本：缓存改用内存表/);
+  assert.match(text, /## a def5678 修首页空状态 \(#123\)\n- 账本里没有对应的行/);
 });
