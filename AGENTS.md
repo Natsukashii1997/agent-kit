@@ -10,6 +10,22 @@ Claude 和 Codex 跨项目共用的协作底座：全局坑 LESSONS 和项目起
 - 跨会话的主线清单在 `CURRENT.md`「主线」节，状态一变就改。常浩定过的内容登记在 `docs/DECIDED.md`，要改登记过的先单独问他。
 - 改了 `hooks/`、`git-hooks/`、`config/`、`tools/` 或 LESSONS 的「触发」行，跑 `node --test tests/*.test.mjs`，交接里贴原样结果；这些文件装在常浩本机，改坏了会影响所有会话。用法见 [docs/机器执行层.md](docs/机器执行层.md)。
 
+### 规则 → 由谁强制
+
+LESSONS「怎么升级」要求每个项目维护这张表。全局坑 G-xx 的强制方式写在 LESSONS 各条目的「升级」一行，不在这里重复。
+
+| 规则 | 由谁强制 |
+|---|---|
+| 改 LESSONS 和骨架先出提案、常浩批准才写 | 只靠文字 |
+| 骨架 project-starter 在 my-skills 仓库改，改前先在临时目录试铺 | 只靠文字 |
+| 钩子和 check-rules 只在本仓库 `git-hooks/` 改，别的仓库只留转发和 `scripts/hooks.json` | 只靠文字 |
+| 每次改动单独提交、提交说明写来源 | 只靠文字（本仓库没装 `git-hooks/` 的 commit-msg 钩子） |
+| 不写私人信息、账号或凭据 | 只靠文字 |
+| 主线清单在 CURRENT「主线」节；改已定内容先问 | 只靠文字 |
+| 改 hooks、git-hooks、config、tools 跑全量测试 | CI `.github/workflows/ci.yml`（`node --test tests/*.test.mjs`） |
+| LESSONS 条目要有「触发」「升级」两行、层级词合法 | `tests/lessons-remind.test.mjs` |
+| 两份全局指令「跨项目沉淀」一节逐字一致；Claude 版拼装后不超增长报警线 | `tests/global-instructions.test.mjs`（不检查两份其余内容是否同步） |
+
 ## Agent skills
 
 开发流程用 Matt Pocock skills（`~/.agents/skills/`）：大活走 `to-spec` → `to-tickets` → `implement` / `tdd` → `code-review` → PR；小改（一张 issue、一天内做完）跳过 `to-spec`。Claude 用 `/技能名`，Codex 用 `$技能名`；这几个技能只在点名时加载，不会自动触发。
