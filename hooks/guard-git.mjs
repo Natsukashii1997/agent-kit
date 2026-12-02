@@ -9,12 +9,17 @@
 // 还没推到 origin/main 的提交，就拒绝（2026-10-27 digital-twin 从本地 main 拉 PR 分支，把别的会话没推的提交一起推上了 GitHub）。
 // 只看本机已有的引用、不 fetch；没有 origin/main、分离头指针、不在仓库里、git 出错都不拦。
 // 跳过钩子（复盘 P6，2026-11-20）：git push --no-verify、git commit --no-verify / -n 一律拒绝，钩子是各仓库的必经检查。
+// 合并前核对（agent-kit#210，全局规则「代码库归你」的机器兜底）：交合并执行器（merge_act.py auto）或 gh pr merge 之前，
+// PR 正文要有 tools/change-review.mjs 生成、对应 PR 当前版本的改动清单，且结论是可以合并（没有测试保护的大改已补测试，
+// 改变了已有行为的项已由另一家模型审过且通过）；只动文档的 PR 不要求。判定在 git-hooks/change-guard.mjs 的 mergeProblem。
+// 读不到 PR 时拦下（合并宁可拦错）；托管合并和飞书卡片合并不经过这里。
 // 出错时不拦（退出码 1，hook 默认放行），只往 stderr 写原因；`node tools/doctor.mjs` 会自检这个 hook。
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isEntry, parseJson, readStdin, segments, splitHeredocs, stripWrappers, tokenize } from './lib/common.mjs';
+import { logEvent, mergeProblem } from '../git-hooks/change-guard.mjs';
 
 const PROTECTED = new Set(['main', 'master']);
 const isProtected = ref => PROTECTED.has(String(ref).replace(/^refs\/heads\//, ''));
@@ -93,6 +98,31 @@ function prHead(tokens) {
 }
 const branchOf = ref => String(ref).replace(/^refs\/heads\//, '').replace(/^[^:]*:/, '');
 
+// 要合并的是哪个 PR：gh pr merge [<号|链接|分支>] [--repo R]，或合并执行器 merge_act.py auto <仓库>#<号>@<版本>。
+// 不是合并命令返回 null；gh pr merge 没写号时 pr 为 null（合并当前分支的 PR）
+const GH_MERGE_VALUE = new Set(['--repo', '-R', '--subject', '-t', '--body', '-b', '--body-file', '-F', '--match-head-commit', '--author-email', '-A']);
+export function mergeTarget(tokens) {
+  if (tokens.length >= 3 && path.basename(tokens[0]) === 'gh' && tokens[1] === 'pr' && tokens[2] === 'merge') {
+    let pr = null, repo = null;
+    for (let i = 3; i < tokens.length; i++) {
+      const t = tokens[i];
+      if (t === '--repo' || t === '-R') repo = tokens[i + 1] ?? null;
+      else if (t.startsWith('--repo=')) repo = t.slice('--repo='.length);
+      if (GH_MERGE_VALUE.has(t)) i += 1;
+      else if (!t.startsWith('-') && pr === null) pr = t;
+    }
+    return { pr, repo };
+  }
+  // 只认真去跑它的写法：merge_act.py auto …，或 python3 merge_act.py auto …（echo 里提到它不算）
+  const at = tokens.findIndex(t => path.basename(t) === 'merge_act.py');
+  const runs = at === 0 || (at === 1 && /^python/.test(path.basename(tokens[0])));
+  if (runs && tokens[at + 1] === 'auto') {
+    const m = String(tokens[at + 2] ?? '').match(/^([^#\s]+)#(\d+)(?:@(\w+))?$/);
+    if (m) return { repo: m[1], pr: m[2], head: m[3] ?? null };
+  }
+  return null;
+}
+
 // 「cd 目录 && git push」：后面几段在 cd 进去的目录里判断（Claude 常这样写，会话目录未必是要推的仓库）。
 // 只有解析出真实存在的目录才切换；目标含变量或命令替换（$、反引号）、回上一个目录、目录不存在时照旧用原来的目录，
 // 不然「当前在 main 上强推」会因为找不到分支而放行（审查意见，#77）。
@@ -122,14 +152,14 @@ function leakReason(verb, src, leak) {
 
 // 返回 { decision: 'deny', reason } 或 null（不管）。deny：强推或删除 main/master；推送会带出本地 main 没推的提交（#76）。
 // currentBranch(dir) 用来判断没写分支名、或写 HEAD 时推的是哪个分支；leakedCommits(dir, src) 查 src 带着本地 main 的哪些没推的提交。
-export function decide(command, { cwd, currentBranch = defaultCurrentBranch, leakedCommits = defaultLeakedCommits, depth = 0 } = {}) {
+export function decide(command, { cwd, currentBranch = defaultCurrentBranch, leakedCommits = defaultLeakedCommits, checkMerge = defaultCheckMerge, depth = 0 } = {}) {
   // 只看真正会执行的命令（挂起 8，2026-11-20）：heredoc 正文、引号里的提交说明和 PR 正文是文本，
   // 里面写着 git push -f 也不拦。heredoc 喂给 shell 的（cat <<EOF | bash、bash <<EOF）正文就是命令，照样判断。
   const { text, bodies } = splitHeredocs(command);
   if (depth < 3)
     for (const { opener, body } of bodies) {
       if (!segments(opener).some(feedsShell)) continue;
-      const inner = decide(body, { cwd, currentBranch, leakedCommits, depth: depth + 1 });
+      const inner = decide(body, { cwd, currentBranch, leakedCommits, checkMerge, depth: depth + 1 });
       if (inner) return inner;
     }
   let dirNow = cwd;
@@ -143,8 +173,14 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
     // bash -c "…"、sh -c "…"：拆出里面那条命令再判断
     if (tokens.length && SHELLS.has(path.basename(tokens[0])) && depth < 3) {
       const i = tokens.findIndex((t, k) => k > 0 && /^-[a-z]*c[a-z]*$/.test(t));
-      const inner = i > 0 && tokens[i + 1] !== undefined ? decide(tokens[i + 1], { cwd: dirNow, currentBranch, leakedCommits, depth: depth + 1 }) : null;
+      const inner = i > 0 && tokens[i + 1] !== undefined ? decide(tokens[i + 1], { cwd: dirNow, currentBranch, leakedCommits, checkMerge, depth: depth + 1 }) : null;
       if (inner) return inner;
+      continue;
+    }
+    const merging = mergeTarget(tokens);
+    if (merging) {
+      const reason = checkMerge({ dir: dirNow, ...merging });
+      if (reason) return { decision: 'deny', reason: `已拦下合并：${reason}` };
       continue;
     }
     // gh pr create：开 PR 的分支带着本地 main 没推的提交就拒绝（gh 会顺手把分支推上去）
@@ -233,6 +269,23 @@ export function defaultLeakedCommits(dir, src) {
     return { base, unpushed: unpushed.length, commits: unpushed.filter(c => set.has(c.hash)).map(({ short, subject }) => ({ short, subject })) };
   }
   return null;
+}
+
+// 读 PR 的正文、当前版本和改了哪些文件，交给 mergeProblem 判断。仓库只写短名（合并执行器的写法）时按当前 gh 账号补全。
+// hook 的总超时是 10 秒，每次 gh 调用限 4 秒：超时、读不到都拦下，合并宁可拦错
+export function defaultCheckMerge({ dir, repo, pr }) {
+  const gh = args => execFileSync('gh', args, { cwd: dir || '.', encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000 });
+  let full = repo;
+  let p;
+  try {
+    if (repo && !repo.includes('/')) full = JSON.parse(gh(['repo', 'view', repo, '--json', 'nameWithOwner'])).nameWithOwner;
+    p = JSON.parse(gh(['pr', 'view', ...(pr ? [pr] : []), '--json', 'number,body,headRefOid,files', ...(full ? ['--repo', full] : [])]));
+  } catch (err) {
+    return `读不到要合并的 PR（${String(err.stderr || err.message).trim().split('\n')[0]}），没法核对改动清单。确认 gh 能用、PR 号对，再交合并`;
+  }
+  const reason = mergeProblem({ body: p.body, headRefOid: p.headRefOid, files: (p.files || []).map(f => f.path) });
+  logEvent({ event: reason ? 'merge-denied' : 'merge-checked', repo: full || path.basename(dir || '.'), pr: p.number, head: p.headRefOid });
+  return reason;
 }
 
 // Claude 和 Codex 输出同一种 deny（hook 只拒绝，不输出 ask；Codex 的 PreToolUse 本来也不支持 ask）。

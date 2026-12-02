@@ -9,7 +9,7 @@ import { decide, hookOutput } from '../hooks/guard-git.mjs';
 import { pushLeakFixture } from '../tools/doctor.mjs';
 
 // 只测命令解析的用例不碰真仓库：推送前检查（#76）换成「没带出提交」的桩，结果不随本机仓库状态变
-const onBranch = b => ({ currentBranch: () => b, leakedCommits: () => null });
+const onBranch = b => ({ currentBranch: () => b, leakedCommits: () => null, checkMerge: () => null });
 const denied = (cmd, opts = onBranch('feature')) => decide(cmd, opts)?.decision === 'deny';
 
 test('强推或删除 main/master：拦下', () => {
@@ -290,4 +290,65 @@ test('真实执行的强推、--no-verify：照样拦（和文本混在一条命
     'git add -A && git commit -m "$(printf x)" -n',
   ])
     assert.ok(denied(cmd, onBranch('feature')), cmd);
+});
+
+// 合并前核对（agent-kit#210）：交合并执行器或 gh pr merge 前，PR 正文要有对应当前版本、结论可以合并的改动清单
+test('合并前核对：认得 gh pr merge 和合并执行器的写法，不是合并的命令不核对', async () => {
+  const { mergeTarget } = await import('../hooks/guard-git.mjs');
+  const { tokenize } = await import('../hooks/lib/common.mjs');
+  const t = cmd => mergeTarget(tokenize(cmd));
+  assert.deepEqual(t('gh pr merge 9 --squash'), { pr: '9', repo: null });
+  assert.deepEqual(t('gh pr merge --squash --match-head-commit abc 12 -R Owner/x'), { pr: '12', repo: 'Owner/x' });
+  assert.deepEqual(t('gh pr merge --subject "合并 7" --repo=a/b'), { pr: null, repo: 'a/b' });
+  assert.deepEqual(t('/usr/bin/python3 ~/.hermes/scripts/merge_act.py auto digiworld#139@0123abcd'), { repo: 'digiworld', pr: '139', head: '0123abcd' });
+  for (const cmd of ['gh pr view 9', 'gh pr create --fill', 'python3 merge_act.py status', 'echo merge_act.py auto x#1@a', 'cat merge_act.py']) assert.equal(t(cmd), null, cmd);
+
+  const seen = [];
+  const checkMerge = target => (seen.push(target), target.pr === '13' ? '改动清单的结论是「不能合并（1 项未审）」' : null);
+  const opts = { ...onBranch('feature'), checkMerge, cwd: '/w/r' };
+  assert.equal(decide('gh pr merge 9 --squash', opts), null);
+  const r = decide('cd /tmp && /usr/bin/python3 ~/.hermes/scripts/merge_act.py auto agent-kit#13@ffee', opts);
+  assert.equal(r.decision, 'deny');
+  assert.match(r.reason, /^已拦下合并：.*1 项未审/);
+  assert.equal(decide('bash -c "gh pr merge 13 --squash"', opts)?.decision, 'deny', 'bash -c 里的也认');
+  assert.deepEqual(seen[0], { dir: '/w/r', pr: '9', repo: null });
+  assert.equal(seen[1].dir, '/tmp');
+  assert.equal(decide('gh pr view 13', opts), null);
+});
+
+test('合并前核对真跑 gh：清单对不上版本、读不到 PR 都拦下，只动文档的放行（用假的 gh）', async t => {
+  const { defaultCheckMerge } = await import('../hooks/guard-git.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-merge-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const state = path.join(dir, 'state');
+  const head = 'a'.repeat(40);
+  const block = s => `<!-- change-guard:begin head=${head} status=${s} -->\n结论：${s === 'ok' ? '可以合并' : '不能合并（1 项未审）'}\n<!-- change-guard:end -->`;
+  const prs = {
+    1: { number: 1, body: block('ok'), headRefOid: head, files: [{ path: 'src/a.js' }] },
+    2: { number: 2, body: block('blocked'), headRefOid: head, files: [{ path: 'src/a.js' }] },
+    3: { number: 3, body: block('ok'), headRefOid: 'b'.repeat(40), files: [{ path: 'tests/a.test.mjs' }] },
+    4: { number: 4, body: '只改文档', headRefOid: head, files: [{ path: 'README.md' }] },
+  };
+  fs.writeFileSync(path.join(dir, 'prs.json'), JSON.stringify(prs));
+  // 假 gh：repo view 补全账号；pr view <号> 按号回 JSON，5 号读不到
+  fs.writeFileSync(path.join(dir, 'gh'), `#!/usr/bin/env node
+const a = process.argv.slice(2);
+if (a[0] === 'repo') { console.log(JSON.stringify({ nameWithOwner: 'Owner/' + a[2] })); process.exit(0); }
+const prs = JSON.parse(require('fs').readFileSync(${JSON.stringify(path.join(dir, 'prs.json'))}, 'utf8'));
+const p = prs[a[2]];
+if (!p || !a.includes('--repo') || a[a.indexOf('--repo') + 1] !== 'Owner/kit') { console.error('GraphQL: Could not resolve to a PullRequest'); process.exit(1); }
+console.log(JSON.stringify(p));
+`, { mode: 0o755 });
+  const oldPath = process.env.PATH, oldState = process.env.AGENT_KIT_STATE_DIR;
+  process.env.PATH = `${dir}:${oldPath}`;
+  process.env.AGENT_KIT_STATE_DIR = state;
+  t.after(() => { process.env.PATH = oldPath; if (oldState === undefined) delete process.env.AGENT_KIT_STATE_DIR; else process.env.AGENT_KIT_STATE_DIR = oldState; });
+  const check = pr => defaultCheckMerge({ dir, repo: 'kit', pr: String(pr) });
+  assert.equal(check(1), null);
+  assert.match(check(2), /不能合并（1 项未审）/);
+  assert.match(check(3), /旧版本（aaaaaaa）生成的，PR 现在是 bbbbbbb/);
+  assert.equal(check(4), null);
+  assert.match(check(5), /读不到要合并的 PR（GraphQL: Could not resolve/);
+  const events = fs.readFileSync(path.join(state, 'change-guard', 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepEqual(events.map(e => `${e.event} ${e.repo}#${e.pr}`), ['merge-checked Owner/kit#1', 'merge-denied Owner/kit#2', 'merge-denied Owner/kit#3', 'merge-checked Owner/kit#4']);
 });
