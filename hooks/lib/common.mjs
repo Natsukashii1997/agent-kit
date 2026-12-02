@@ -23,13 +23,15 @@ export function stateDir(env = process.env, platform = process.platform, home = 
 }
 
 // 全局暂停自主执行的开关（#211）：状态目录里的 autonomy.paused，内容是「时间 原因」。
-// 在就返回里面的说明（空文件返回空串），不在返回 null。guard-git 据此拦落地动作，wrapup-guard 据此拦「代你定」。
+// 在就返回里面的说明（空文件返回空串），确实不存在返回 null。存在但读不出（权限变了、成了目录等）时没法确认有没有暂停，
+// 按暂停处理，返回一句说明：紧急开关宁可多拦，不能读失败就放行。guard-git 据此拦落地动作，wrapup-guard 据此拦「代你定」。
 export const PAUSE_FILE = 'autonomy.paused';
 export function pauseNote(dir = stateDir()) {
   try {
     return fs.readFileSync(path.join(dir, PAUSE_FILE), 'utf8').trim();
-  } catch {
-    return null;
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+    return `暂停开关读不出（${err.code || err.message}），没法确认有没有暂停，按暂停处理`;
   }
 }
 

@@ -266,6 +266,10 @@ test('问你的依据（#211）：类别要在名单里，依据要能核对；�
   assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-05「侧栏按钮的说法」', { decided }), /找不到 2026-11-05 且含「侧栏按钮的说法」/, '日期对不上登记表');
   assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04「首页空状态」', { decided }), /找不到/, '名字和日期不在同一行');
   assert.equal(basisProblem('回复「改」。问你的依据：锁定内容｜未登记，2026-11-20 你在对话里定的「导出只留 PDF」', { decided }), 'ok');
+  // 第 3 轮（AK215-P2-02）：登记表里明明有的不能写「未登记」；「未登记」要写在哪定的；登记表读不出不能当成没有
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜未登记，2026-12-02「侧栏按钮的说法」在对话里定的', { decided }), /不能写「未登记」/);
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜未登记，2026-11-20「导出只留 PDF」', { decided }), /要写在哪定的/);
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04「侧栏按钮的说法」', { decided: false }), /读不出，没法核对/);
   assert.equal(basisProblem('回复「删」。问你的依据：硬清单｜删除 niuma-home 线上库里 2025 年的日报记录'), 'ok');
   assert.equal(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04「侧栏按钮的说法」'), 'ok', '项目没有登记表时只查写法');
   assert.equal(basisProblem('回复「方案 A」。问你的依据：品味｜预览：https://claude.ai/artifact/abc'), 'ok');
@@ -328,6 +332,20 @@ test('代你定的账本（#211）：答复里的「代你定」行入账，缺�
   assert.equal(run({ session_id: 's-m', cwd: '/w/proj', transcript_path: transcript, stop_hook_active: true }, env), null);
   const after = fs.readFileSync(path.join(dir, LEDGER_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l).session);
   assert.deepEqual(after, ['s-l', 's-l', 's-m', 's-m']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('压缩摘要和只给人看的记录不算新一轮（AK215-P2-03）：轮次编号不变，同一件事不重复记', () => {
+  const line = '代你定：缓存改用内存表｜因为：少一个依赖｜撤回：git revert abc';
+  const before = [user('一件事', { uuid: 'turn-1' }), said(line)];
+  const after = [...before, user('（压缩后的摘要）', { isCompactSummary: true, uuid: 'sum-1' }), user('（只给人看）', { isVisibleInTranscriptOnly: true, uuid: 'vis-1' }), said(line, 'm-2')];
+  assert.equal(lastTurn(lines(after)).id, 'turn-1');
+  const { dir, transcript, env } = setup(before);
+  run({ session_id: 's-c', cwd: '/w/proj', transcript_path: transcript }, env);
+  fs.writeFileSync(transcript, lines([snapshot, ...after]).join('\n'));
+  run({ session_id: 's-c', cwd: '/w/proj', transcript_path: transcript }, env);
+  const rows = fs.readFileSync(path.join(dir, LEDGER_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepEqual(rows.map(r => r.turn), ['turn-1']);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

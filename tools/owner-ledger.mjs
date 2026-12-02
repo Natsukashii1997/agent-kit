@@ -57,10 +57,16 @@ export function sample(rows, n, random = Math.random) {
   return out;
 }
 
+function defaultGit(dir, args) {
+  const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000 });
+  return r.error || r.status !== 0 ? null : r.stdout || '';
+}
+
 // 近 days 天各仓库本地 main 上的提交：{ commits: [{ project, sha, subject }], incomplete: [{ project, why }] }。
 // worktree（.git 是文件）不算。只读：用 ls-remote 问远端 main 现在指到哪，和本地 main 对不上（没拉、没推）或问不到的，
-// 记进 incomplete，审计单开头照实写范围不完整；不替仓库 fetch 或 pull。没有 origin 的本地仓库不算不完整
-export function recentCommits(root, days, git = (dir, args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000 }).stdout || '') {
+// 记进 incomplete，审计单开头照实写范围不完整；不替仓库 fetch 或 pull。没有 origin 的本地仓库不算不完整。
+// git(dir, args) 返回标准输出，命令本身失败（退出码非 0、起不来、超时）返回 null：读不了远端配置或提交记录的仓库同样记进 incomplete
+export function recentCommits(root, days, git = defaultGit) {
   const out = [];
   const incomplete = [];
   for (const d of fs.existsSync(root) ? fs.readdirSync(root, { withFileTypes: true }) : []) {
@@ -70,13 +76,17 @@ export function recentCommits(root, days, git = (dir, args) => spawnSync('git', 
     } catch {
       continue;
     }
-    if (git(dir, ['remote']).split('\n').includes('origin')) {
-      const local = git(dir, ['rev-parse', 'main']).trim();
-      const remote = git(dir, ['ls-remote', 'origin', 'refs/heads/main']).split(/\s/)[0];
+    const remotes = git(dir, ['remote']);
+    if (remotes === null) incomplete.push({ project: d.name, why: '读不了这个仓库的远端配置（git remote 失败），没法确认本地 main 是不是最新' });
+    else if (remotes.split('\n').includes('origin')) {
+      const local = (git(dir, ['rev-parse', 'main']) || '').trim();
+      const remote = (git(dir, ['ls-remote', 'origin', 'refs/heads/main']) || '').split(/\s/)[0];
       if (!remote) incomplete.push({ project: d.name, why: '问不到远端 main（没联网或没权限），没法确认本地是不是最新' });
-      else if (remote !== local) incomplete.push({ project: d.name, why: `本地 main（${local.slice(0, 7)}）和远端（${remote.slice(0, 7)}）对不上，远端合进去的提交可能没抽到；先在主目录 git pull --ff-only 再审` });
+      else if (remote !== local) incomplete.push({ project: d.name, why: `本地 main（${local.slice(0, 7) || '读不出'}）和远端（${remote.slice(0, 7)}）对不上，远端合进去的提交可能没抽到；先在主目录 git pull --ff-only 再审` });
     }
-    for (const line of git(dir, ['log', 'main', `--since=${days} days ago`, '--format=%h\t%s']).split('\n')) {
+    const log = git(dir, ['log', 'main', `--since=${days} days ago`, '--format=%h\t%s']);
+    if (log === null) incomplete.push({ project: d.name, why: '读不了本地 main 的提交记录（git log 失败），这个仓库一个提交都没抽到' });
+    for (const line of (log || '').split('\n')) {
       const [sha, subject] = line.split('\t');
       if (sha && subject) out.push({ project: d.name, sha, subject });
     }

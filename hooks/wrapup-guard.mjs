@@ -36,6 +36,7 @@ export const BASIS_KINDS = ['硬清单', '锁定内容', '本人操作', '品味
 const BASIS = /问你的依据\*{0,2}[：:]\s*([^｜|\n]+?)\s*[｜|]\s*([^\n]+)/;
 const DATE = /\d{4}-\d{2}-\d{2}/;
 const QUOTED = /[「『]([^」』\n]{2,})[」』]/;
+const UNREGISTERED_SOURCE = /会话|对话|PR|#\d+|issue|CURRENT|记忆|Vault|飞书|验收/i;
 const PREVIEW = /预览[：:]\s*https?:\/\/\S+|飞书卡片/;
 const LEDGER_LINE = /^[\s>*•-]*代你定[：:]\s*(.+)$/gm;
 const WRAP = 'mcp__ccd_turn__wrap_up';
@@ -58,7 +59,8 @@ const OTHER_SESSION = /local_[0-9a-f]{8}/;
 
 // 一轮的开头：不是工具结果的 user 记录（文字、图片、附件都算）
 function isTurnStart(d) {
-  if (d?.type !== 'user' || d.isSidechain || d.isMeta) return false;
+  // 压缩摘要和只给人看的记录是应用合成的 user 记录，不是新一轮（和 tools/owner-wait.mjs 的 turnOpener 同一口径）
+  if (d?.type !== 'user' || d.isSidechain || d.isMeta || d.isCompactSummary || d.isVisibleInTranscriptOnly) return false;
   const c = d.message?.content;
   if (typeof c === 'string') return true;
   return Array.isArray(c) && c.length > 0 && c.some(x => x?.type !== 'tool_result');
@@ -178,7 +180,7 @@ export function judge(turn, { lastMessage, capable = true } = {}) {
 }
 
 // 「问你的依据」这一行合不合格：'ok'，或一句说明缺什么
-// decided：会话所在项目 docs/DECIDED.md 的全文（没有这个文件传 null），用来核对「锁定内容」的依据真指到登记表里的一行
+// decided：会话所在项目 docs/DECIDED.md 的全文（没有这个文件传 null，有但读不出传 false），用来核对「锁定内容」的依据真指到登记表里的一行
 export function basisProblem(next, { decided = null } = {}) {
   const m = String(next || '').match(BASIS);
   if (!m) return '没有「问你的依据：<类别>｜<依据>」这一行';
@@ -191,7 +193,13 @@ export function basisProblem(next, { decided = null } = {}) {
     const date = detail.match(DATE)?.[0];
     const name = detail.match(QUOTED)?.[1].trim();
     if (!date || !name) return '「锁定内容」的依据要写登记表里那一行的日期和「登记项名字」（没登记过的写「未登记」和在哪定的）';
-    if (decided !== null && !detail.includes('未登记') && !decided.split('\n').some(l => l.includes(date) && l.includes(name)))
+    if (decided === false) return '本项目的 docs/DECIDED.md 读不出，没法核对这条依据；先查清登记表为什么读不了';
+    const rows = decided === null ? [] : decided.split('\n');
+    if (detail.includes('未登记')) {
+      // 「未登记」只在登记表里确实没有这一项时能用，而且要写在哪定的
+      if (rows.some(l => l.includes(name))) return `登记表里有含「${name}」的行，不能写「未登记」；照那一行的日期和名字写`;
+      if (!UNREGISTERED_SOURCE.test(detail.replace(name, ''))) return '「未登记」的锁定内容要写在哪定的：哪个会话或对话、哪个 PR 或 issue、CURRENT、记忆或 Vault';
+    } else if (decided !== null && !rows.some(l => l.includes(date) && l.includes(name)))
       return `本项目 docs/DECIDED.md 里找不到 ${date} 且含「${name}」的行；名字照登记表原文写，确实没登记过的写「未登记」和在哪定的`;
   }
   return 'ok';
@@ -249,13 +257,15 @@ export function pausedReason(note, entries) {
   ].join('\n');
 }
 
-// 会话所在项目的已定内容登记表：从工作目录往上找 docs/DECIDED.md，找不到返回 null
+// 会话所在项目的已定内容登记表：从工作目录往上找 docs/DECIDED.md。找不到返回 null；找到了但读不出返回 false（不能当成没有）
 function decidedText(cwd) {
   let dir = cwd;
   for (let i = 0; dir && i < 8; i++) {
     try {
       return fs.readFileSync(path.join(dir, 'docs', 'DECIDED.md'), 'utf8');
-    } catch {}
+    } catch (err) {
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') return false;
+    }
     const up = path.dirname(dir);
     if (up === dir) break;
     dir = up;

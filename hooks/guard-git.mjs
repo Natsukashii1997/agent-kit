@@ -9,10 +9,15 @@
 // 还没推到 origin/main 的提交，就拒绝（2026-10-27 digital-twin 从本地 main 拉 PR 分支，把别的会话没推的提交一起推上了 GitHub）。
 // 只看本机已有的引用、不 fetch；没有 origin/main、分离头指针、不在仓库里、git 出错都不拦。
 // 跳过钩子（复盘 P6，2026-11-20）：git push --no-verify、git commit --no-verify / -n 一律拒绝，钩子是各仓库的必经检查。
-// 全局暂停（#211）：状态目录里有 autonomy.paused 时，落地动作一律拒绝：git push、gh pr create / merge、gh release、
-// gh workflow run、gh api 里的合并、交合并执行器（merge_act.py）、装机（install.mjs / global-instructions.mjs --apply）、
-// npm 等的 publish、launchctl 装载；会话自己解除暂停（owner-ledger.mjs resume、删开关文件）也拒绝。
-// 认的是命令写法，防的是会话没注意到暂停继续往下做，不防故意绕开（python -c 删文件这类）。恢复由常浩本人在终端做。
+// 全局暂停（#211）：状态目录里有 autonomy.paused 时，经 Bash 的落地动作一律拒绝：git push；gh 里除只读子命令（view、list、
+// status、diff、checks、download、watch、checkout、clone 等）之外的全部子命令（合并、开 PR、评论、发版、启停工作流、改仓库设置……）；
+// gh api 的非 GET 请求（-X / --method，或带 -f / -F / --input 时 gh 默认用 POST；graphql 只拦 mutation）；交合并执行器（merge_act.py）；
+// 装机（install.mjs / global-instructions.mjs --apply）；npm 等的 publish；launchctl 装载；会话自己解除暂停（owner-ledger.mjs resume、删开关文件）。
+// 脚本只认真正被执行的那个（命令本身，或解释器后面第一个脚本参数），提交说明、echo 里出现文件名不算。
+// 开关读不出时按暂停处理。同一条命令里先 pause 再做落地动作的，后面几段也按暂停算。
+// 边界：只在每次 Bash 调用开始前查一次，别的会话中途按下暂停，已经在跑的那一条长命令不会被打断，下一条才拦；
+// 只管 Bash，Edit / Write 和各种连接器工具（GitHub、飞书等）不经过这里；认的是命令写法，不防故意换写法绕开
+// （脚本里调 git、curl 直接打接口、python -c 删文件）。恢复由常浩本人在终端做。
 // 出错时不拦（退出码 1，hook 默认放行），只往 stderr 写原因；`node tools/doctor.mjs` 会自检这个 hook。
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -87,24 +92,66 @@ export function skipsHooks(sub, args) {
 const NO_VERIFY_REASON = '已拦下：--no-verify 会跳过仓库的提交前、推送前检查（规则检查和测试）。检查不过就修到过；钩子本身有问题就修钩子。确需跳过请常浩本人在终端里操作。';
 
 // 这条命令是不是落地动作（会把改动送出本机、合进主线、装到本机运行环境或发布出去），或是在解除暂停：返回动作名，不是返回 null
-const GH_LANDING = { pr: ['create', 'merge'], release: ['create', 'upload', 'edit', 'delete'], workflow: ['run'] };
+const GH_READ = new Set(['view', 'list', 'status', 'diff', 'checks', 'download', 'watch', 'checkout', 'clone', 'verify', 'verify-asset', 'logs', 'get']);
+const GH_LOCAL = new Set(['auth', 'search', 'browse', 'help', 'version', 'completion', 'status', 'extension', 'config', 'alias', 'attestation']);
+const INTERPRETER = /^(?:python[\d.]*|node|bun|deno|tsx)$/;
+// 真正被执行的脚本：命令本身，或解释器后面第一个不是选项的参数；rest 是它后面的参数
+function scriptOf(tokens) {
+  if (!INTERPRETER.test(path.basename(tokens[0]))) return { name: path.basename(tokens[0]), rest: tokens.slice(1) };
+  const i = tokens.findIndex((t, k) => k > 0 && !t.startsWith('-'));
+  return i < 0 ? { name: '', rest: [] } : { name: path.basename(tokens[i]), rest: tokens.slice(i + 1) };
+}
+// gh api 用的 HTTP 方法：-X / --method 写了就用它；没写时带 -f / -F / --field / --raw-field / --input 的 gh 默认 POST，其余 GET
+function ghApiMethod(args) {
+  let method = null;
+  let body = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '-X' || a === '--method') method = args[++i];
+    else if (a.startsWith('--method=')) method = a.slice(9);
+    else if (/^-X./.test(a)) method = a.slice(2);
+    else if (['-f', '-F', '--field', '--raw-field', '--input'].includes(a) || /^--(?:field|raw-field|input)=|^-[fF]./.test(a)) body = true;
+  }
+  return String(method || (body ? 'POST' : 'GET')).toUpperCase();
+}
+function ghAction(tokens) {
+  const args = tokens.slice(1);
+  const group = args.find(a => !a.startsWith('-'));
+  if (!group || GH_LOCAL.has(group)) return null;
+  if (group === 'api') {
+    const rest = args.slice(args.indexOf('api') + 1);
+    if (ghApiMethod(rest) === 'GET') return null;
+    // graphql 一律是 POST：只有改东西的 mutation 才算写
+    if (rest.some(a => a === 'graphql') && !rest.some(a => /\bmutation\b/.test(a))) return null;
+    return rest.some(a => /\/merges?(?:$|[/?])/.test(a)) ? '合并' : 'GitHub 远端写操作';
+  }
+  const verb = args.slice(args.indexOf(group) + 1).find(a => !a.startsWith('-'));
+  if (!verb || GH_READ.has(verb)) return null;
+  if (group === 'pr' && verb === 'merge') return '合并';
+  if (group === 'pr' && verb === 'create') return '开 PR';
+  return group === 'release' ? '发布' : 'GitHub 远端写操作';
+}
 export function landingAction(tokens) {
   if (!tokens.length) return null;
   const cmd = path.basename(tokens[0]);
-  const names = tokens.map(t => path.basename(t));
   if (gitArgs(tokens)?.sub === 'push') return '推送';
-  if (cmd === 'gh' && GH_LANDING[tokens[1]]?.includes(tokens[2])) return tokens[1] === 'pr' ? (tokens[2] === 'merge' ? '合并' : '开 PR') : '发布';
-  if (cmd === 'gh' && tokens[1] === 'api' && tokens.some(t => /\/merges?(?:$|[/?])/.test(t))) return '合并';
-  if (names.includes('merge_act.py')) return '交合并执行器';
-  if ((names.includes('install.mjs') || names.includes('global-instructions.mjs')) && tokens.includes('--apply')) return '装机';
+  if (cmd === 'gh') return ghAction(tokens);
+  const { name, rest } = scriptOf(tokens);
+  if (name === 'merge_act.py') return '交合并执行器';
+  if ((name === 'install.mjs' || name === 'global-instructions.mjs') && rest.includes('--apply')) return '装机';
+  if (name === 'owner-ledger.mjs' && rest[0] === 'resume') return '解除暂停';
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(cmd) && tokens.includes('publish')) return '发布';
   if (cmd === 'launchctl' && ['load', 'bootstrap', 'kickstart', 'enable'].includes(tokens[1])) return '装载后台任务';
-  if (names.includes('owner-ledger.mjs') && tokens.includes('resume')) return '解除暂停';
   if (['rm', 'mv', 'unlink', 'trash'].includes(cmd) && tokens.some(t => t.includes(PAUSE_FILE))) return '解除暂停';
   return null;
 }
+// 这一段是不是在按下暂停（owner-ledger.mjs pause …）：同一条命令里它后面的几段按暂停算
+const startsPause = tokens => {
+  const { name, rest } = scriptOf(tokens);
+  return name === 'owner-ledger.mjs' && rest[0] === 'pause';
+};
 const pausedReason = (act, note) =>
-  `已拦下：自主执行已全局暂停（${note || '没写原因'}），暂停期间不推送、不开 PR、不合并、不装机、不发布，这条命令是「${act}」。` +
+  `已拦下：自主执行已全局暂停（${note || '没写原因'}），暂停期间不推送、不开 PR、不合并、不装机、不发布、不往 GitHub 写任何东西，这条命令是「${act}」。` +
   '停下手上的落地动作，照实告诉常浩做到哪了、还差哪一步，等他回话；常浩点名要做的也一样，请他先恢复。' +
   '恢复只能由常浩本人在终端运行 node tools/owner-ledger.mjs resume，会话不要自己解除。';
 
@@ -174,6 +221,7 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
       if (inner) return inner;
       continue;
     }
+    if (tokens.length && startsPause(tokens)) paused ??= '这条命令里刚按下暂停';
     if (paused !== null) {
       const act = landingAction(tokens);
       if (act) return { decision: 'deny', reason: pausedReason(act, paused) };

@@ -59,6 +59,13 @@ test('审计单：以实际提交为入口，按 PR 号或提交号对账本；�
   assert.match(behind[0].why, /本地 main（aaaaaaa）和远端（bbbbbbb）对不上/);
   assert.match(recentCommits(root, 7, fake({ remote: '' })).incomplete[0].why, /问不到远端/);
   assert.deepEqual(recentCommits(root, 7, fake({ remotes: '', remote: '' })).incomplete, []);
+  // git 命令本身失败（返回 null）不能当成「没有 origin」或「没有提交」（第 3 轮 AK215-P2-04）
+  const broken = recentCommits(root, 7, (dir, args) => (args[0] === 'remote' ? null : log)).incomplete;
+  assert.match(broken[0].why, /读不了这个仓库的远端配置（git remote 失败）/);
+  const noLog = recentCommits(root, 7, (dir, args) => (args[0] === 'log' ? null : fake()(dir, args)));
+  assert.deepEqual([noLog.commits, noLog.incomplete.map(x => x.why)], [[], ['读不了本地 main 的提交记录（git log 失败），这个仓库一个提交都没抽到']]);
+  // 真跑默认的 git：目录看着像仓库（有 .git 文件夹）但其实是坏的，命令失败，记成范围不完整
+  assert.equal(recentCommits(root, 7).incomplete[0].project, 'a');
   assert.match(auditSheet(commits, [], behind), /## 审计范围不完整\n.*不能当作它们的完整审计：\n- a：本地 main/);
   assert.doesNotMatch(auditSheet(commits, []), /审计范围不完整/);
   const rows = [{ ...row(1, '/w/a', '缓存改用内存表'), evidence: 'a#12' }, { ...row(1, '/w/b', '别的项目'), evidence: 'b#123' }];

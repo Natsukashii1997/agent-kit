@@ -81,6 +81,21 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     'echo ok && timeout 60 git push',
     'node tools/owner-ledger.mjs resume',
     'rm "$HOME/Library/Application Support/agent-kit/autonomy.paused"',
+    // 第 3 轮（AK215-P1-01 1.1）：gh 里只读之外的子命令、gh api 的非 GET 请求都算远端写
+    'gh release delete-asset v1 file.zip',
+    'gh workflow enable deploy.yml',
+    'gh workflow disable deploy.yml',
+    'gh api -X PATCH repos/o/r/pulls/12',
+    'gh api --method=POST repos/o/r/issues',
+    'gh api -XDELETE repos/o/r/git/refs/heads/x',
+    'gh api repos/o/r/issues -f title=x',
+    'gh api graphql -f query="mutation { closeIssue(input: {issueId: 1}) { clientMutationId } }"',
+    'gh issue comment 3 --body 好',
+    'gh pr close 12',
+    'gh -R o/r pr edit 12 --title x',
+    'gh run rerun 99',
+    'gh repo edit --visibility public',
+    'python3 -u /x/merge_act.py auto a#1@abc',
   ];
   for (const cmd of landing) {
     const r = decide(cmd, paused);
@@ -88,8 +103,21 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     assert.match(r.reason, /自主执行已全局暂停（2026-12-02T00:00:00Z 发现越权）/, cmd);
     assert.match(r.reason, /常浩本人在终端运行 node tools\/owner-ledger\.mjs resume/, cmd);
   }
-  for (const cmd of ['git status', 'git commit -m "先不推，等恢复后再 git push"', 'node --test tests/*.test.mjs', 'node tools/install.mjs', 'node tools/owner-ledger.mjs status', 'gh pr view 12', 'gh api repos/o/r/pulls/12', 'npm test'])
+  const harmless = [
+    'git status', 'git commit -m "先不推，等恢复后再 git push"', 'node --test tests/*.test.mjs', 'node tools/install.mjs', 'node tools/owner-ledger.mjs status', 'gh pr view 12', 'gh api repos/o/r/pulls/12', 'npm test',
+    // 只读的 gh api（AK215-P2-06）：查 PR 合没合是 GET
+    'gh api repos/o/r/pulls/12/merge', 'gh api -X GET repos/o/r/pulls/12/merge', 'gh api graphql -f query="query { viewer { login } }"',
+    'gh pr checks 12', 'gh pr diff 12', 'gh run view 99 --log', 'gh release download v1', 'gh auth status', 'gh search issues x', 'gh repo clone o/r',
+    // 文件名只出现在参数文字里、不是被执行的脚本（AK215-P2-07）
+    'git commit -m "merge_act.py"', 'echo merge_act.py', 'grep -n resume tools/owner-ledger.mjs', 'cat tools/install.mjs --apply', 'node tools/owner-ledger.mjs --days 7',
+  ];
+  for (const cmd of harmless)
     assert.equal(decide(cmd, paused), null, cmd);
+  // 同一条命令里先按暂停再做落地动作（1.3）：后面几段按暂停算；暂停前面的那一段不受影响
+  const fresh = onBranch('claude/x');
+  assert.match(decide('node tools/owner-ledger.mjs pause "发现越权" && gh pr merge 12', fresh).reason, /这条命令里刚按下暂停.*「合并」/);
+  assert.equal(decide('node tools/owner-ledger.mjs pause "发现越权"; git status', fresh), null);
+  assert.equal(decide('git status && node tools/owner-ledger.mjs pause 原因', fresh), null);
   // 恢复后（paused 为 null）原来能做的照常能做
   for (const cmd of landing) assert.equal(decide(cmd, onBranch('claude/x')), null, cmd);
 });
@@ -106,6 +134,12 @@ test('全局暂停：作为 hook 真跑，开关文件在就拦、删掉就放�
   assert.equal(run('git status').stdout, '');
   fs.rmSync(path.join(dir, 'autonomy.paused'));
   assert.equal(run('gh pr merge 12').stdout, '');
+  // 开关在但读不出（这里做成一个目录）：没法确认有没有暂停，按暂停处理（1.2）
+  fs.mkdirSync(path.join(dir, 'autonomy.paused'));
+  const unknown = JSON.parse(run('git push').stdout);
+  assert.equal(unknown.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(unknown.hookSpecificOutput.permissionDecisionReason, /暂停开关读不出（EISDIR），没法确认有没有暂停，按暂停处理/);
+  assert.equal(run('git status').stdout, '');
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
