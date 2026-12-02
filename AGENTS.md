@@ -17,12 +17,15 @@ LESSONS「怎么升级」要求每个项目维护这张表。全局坑 G-xx 的�
 | 规则 | 由谁强制 |
 |---|---|
 | 改 LESSONS 和骨架先出提案、常浩批准才写 | 只靠文字 |
+| 骨架 project-starter 在 my-skills 仓库改，改前先在临时目录试铺 | 只靠文字 |
+| 钩子和 check-rules 只在本仓库 `git-hooks/` 改，别的仓库只留转发和 `scripts/hooks.json` | 只靠文字 |
 | 每次改动单独提交、提交说明写来源 | 只靠文字（本仓库没装 `git-hooks/` 的 commit-msg 钩子） |
 | 不写私人信息、账号或凭据 | 只靠文字 |
 | 主线清单在 CURRENT「主线」节；改已定内容先问 | 只靠文字 |
 | 改 hooks、git-hooks、config、tools 跑全量测试 | CI `.github/workflows/ci.yml`（`node --test tests/*.test.mjs`） |
 | LESSONS 条目要有「触发」「升级」两行、层级词合法 | `tests/lessons-remind.test.mjs` |
-| 全局指令两份拼装一致、不超增长报警线 | `tests/global-instructions.test.mjs` |
+| 两份全局指令「跨项目沉淀」一节逐字一致；Claude 版拼装后不超增长报警线 | `tests/global-instructions.test.mjs`（不检查两份其余内容是否同步） |
+| 《工程流程》第 5 节：变基后判断原审查结论还算不算数 | `tools/same-change.mjs`（`tests/same-change.test.mjs`）；用不用它只靠文字 |
 
 ## Agent skills
 
