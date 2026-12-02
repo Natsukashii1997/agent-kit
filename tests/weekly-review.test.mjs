@@ -30,7 +30,7 @@ test('生成整份材料', () => {
   // 项目目录给空的：不扫本机真实仓库（第 6、7 节逐个仓库读提交记录，慢而且结果随本机变）
   const { text } = build({ dir, now: Date.parse('2026-11-05T12:00:00Z'), workRoot: dir });
   assert.match(text, /^# 每周整理输入（2026-11-05）/);
-  assert.match(text, /## 7\. 改坏已有功能\n\n近 7 天（按作者时间），0 个仓库的 main/);
+  assert.match(text, /## 8\. 改坏已有功能\n\n近 7 天（按作者时间），0 个仓库的 main/);
   assert.match(text, /## 1\. agent-kit 自检/);
   assert.match(text, /## 2\. 近 7 天全局坑提醒/);
   assert.match(text, /session-retro/);

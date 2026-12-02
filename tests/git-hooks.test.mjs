@@ -140,6 +140,42 @@ test('pre-push 真跑：经转发，规则检查不过就推不上去，过了�
   assert.notEqual(git('push', '-q', 'origin', 'main').status, 0);
 });
 
+test('pre-push 真跑：推别的分支也查那个提交的预算和准入；scripts/hooks.json 没提交的改动不生效、直接拦（#213 审查 AK209-P1-02、P1-04）', t => {
+  const { env } = tempRuntime(t);
+  const { dir, git } = tempRepo(t, env, { prePushTests: 'true' });
+  writeFileSync(path.join(dir, 'AGENTS.md'), 'x'.repeat(30_000));
+  git('add', '-A');
+  git('commit', '-q', '-m', 'base');
+  const first = git('push', '-q', 'origin', 'main');
+  assert.equal(first.status, 0, first.stderr);
+  git('switch', '-q', '-c', 'bloat');
+  writeFileSync(path.join(dir, 'AGENTS.md'), 'x'.repeat(30_100));
+  git('commit', '-q', '-am', '加规则不申报');
+  git('switch', '-q', 'main');
+  // 人在 main 上（干净、没问题），推的是 bloat
+  const blocked = git('push', '-q', 'origin', 'bloat');
+  assert.notEqual(blocked.status, 0);
+  assert.match(blocked.stderr, /（推送的提交 [0-9a-f]{7}）AGENTS\.md 现在 30100 字节，上限 20000[\s\S]*（推送的提交 [0-9a-f]{7}）规则文件（AGENTS\.md）比 origin\/main 上多了 100 字节/);
+  assert.match(git('ls-remote', 'origin', 'bloat').stdout, /^$/, '没推上去');
+  // 拿本地标签当来源推到远端分支：照查（钩子看远端那一列是不是标签）
+  git('tag', 'bloat-tag', 'bloat');
+  const viaTag = git('push', '-q', 'origin', 'refs/tags/bloat-tag:refs/heads/from-tag');
+  assert.notEqual(viaTag.status, 0);
+  assert.match(viaTag.stderr, /（推送的提交 [0-9a-f]{7}）规则文件（AGENTS\.md）比 origin\/main 上多了 100 字节/);
+  assert.match(git('ls-remote', 'origin', 'from-tag').stdout, /^$/, '没推上去');
+  // 推到远端标签的不是分支，不按分支准入查
+  const toTag = git('push', '-q', 'origin', 'refs/heads/bloat:refs/tags/snapshot');
+  assert.equal(toTag.status, 0, toTag.stderr);
+  // 临时在工作区把检查关掉再推：不认
+  writeFileSync(path.join(dir, 'scripts', 'hooks.json'), JSON.stringify({ prePushTests: 'true', checkRules: false }));
+  const drift = git('push', '-q', 'origin', 'bloat');
+  assert.notEqual(drift.status, 0);
+  assert.match(drift.stderr, /scripts\/hooks\.json 有没提交的改动/);
+  git('checkout', '-q', '--', 'scripts/hooks.json');
+  // 删除远端分支、推 main 自己不受影响
+  assert.equal(git('push', '-q', 'origin', 'main').status, 0);
+});
+
 test('pre-push 真跑：推送的进程带着 NODE_TEST_CONTEXT（在 node --test 里推送），测试坏了照样推不上去（#141 审查 P1-05）', t => {
   const { env } = tempRuntime(t);
   const { dir, git } = tempRepo(t, { ...env, NODE_TEST_CONTEXT: 'child-v8' }, { checkRules: false });

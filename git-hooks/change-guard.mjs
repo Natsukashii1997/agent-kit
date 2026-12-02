@@ -56,12 +56,12 @@ export const isTestAsset = file => !isDoc(file) && (isTest(file) || TEST_DIR.tes
 
 export const gitIn = root => (...args) => execFileSync('git', ['-c', 'core.quotePath=false', ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
 
-// 本分支相对 origin/<主分支> 的起点。没有远端主分支、还没有提交：null；有却找不到共同提交（浅克隆）：undefined
-export function branchBase(git, main = 'main') {
-  for (const ref of [`origin/${main}^{commit}`, 'HEAD^{commit}']) {
+// 本分支（rev，默认 HEAD；推的是别的分支时是那个提交）相对 origin/<主分支> 的起点。没有远端主分支、还没有提交：null；有却找不到共同提交（浅克隆）：undefined
+export function branchBase(git, main = 'main', rev = 'HEAD') {
+  for (const ref of [`origin/${main}^{commit}`, `${rev}^{commit}`]) {
     try { git('rev-parse', '--verify', '--quiet', ref); } catch { return null; }
   }
-  try { return git('merge-base', `origin/${main}`, 'HEAD').trim(); } catch { return undefined; }
+  try { return git('merge-base', `origin/${main}`, rev).trim(); } catch { return undefined; }
 }
 
 // git 的 C 风格引号文件名："a\"b" → a"b；\ooo 是 UTF-8 的一个字节。没加引号的原样返回

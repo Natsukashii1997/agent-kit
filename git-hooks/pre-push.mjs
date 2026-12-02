@@ -5,7 +5,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { CONFIG_FILE, isEntry, readConfig } from './config.mjs';
-import { RULES, checkRules } from './check-rules.mjs';
+import { RULES, checkPushed, checkRules, configDrift } from './check-rules.mjs';
 import { analyze, conclusion } from './change-guard.mjs';
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -32,18 +32,31 @@ export function readPushes(text) {
     .map(([localRef, localSha, remoteRef, remoteSha]) => ({ localRef, localSha, remoteRef, remoteSha }));
 }
 
+// git 从标准输入告诉钩子这次推什么：每行「本地引用 本地提交 远端引用 远端提交」。返回要推的提交里不是 HEAD 的那些
+// （删除远端分支时本地提交是全 0，不算；推到远端标签的不算，看的是远端那一列：拿本地标签当来源推到远端分支的照查，#213 审查 AK209-P1-04）。读不到标准输入（手动跑钩子）时返回空
+export function pushedElsewhere(input, head) {
+  return [...new Set(readPushes(input).filter(p => !/^0+$/.test(p.localSha) && p.localSha !== head && !p.remoteRef.startsWith('refs/tags/')).map(p => p.localSha))];
+}
+
 function main() {
-  let stdin = '';
-  try { stdin = fs.readFileSync(0, 'utf8'); } catch {}
+  let pushed = '';
+  try { pushed = fs.readFileSync(0, 'utf8'); } catch { /* 没有标准输入 */ }
   const root = git('rev-parse', '--show-toplevel');
   const env = cleanEnv(process.env, git('rev-parse', '--local-env-vars').split('\n').filter(Boolean), git('--exec-path'));
   for (const name of Object.keys(process.env)) if (!(name in env)) delete process.env[name];
   Object.assign(process.env, env);
   process.chdir(root);
+  const drift = configDrift(root);
+  if (drift) {
+    console.error(`[pre-push] ${drift}`);
+    return 1;
+  }
   const config = readConfig(root, Object.keys(RULES));
   if (config.checkRules) {
     console.error(`[pre-push] 规则检查：agent-kit git-hooks/check-rules.mjs（本仓库设置见 ${CONFIG_FILE}）`);
     const found = checkRules(root, config.checkRules);
+    // 推的不是当前检出的分支：那个提交另查篇幅预算和新规则准入
+    for (const sha of pushedElsewhere(pushed, git('rev-parse', 'HEAD'))) found.push(...checkPushed(root, sha, config.checkRules).map(v => ({ ...v, text: `（推送的提交 ${sha.slice(0, 7)}）${v.text}` })));
     for (const v of found) console.error(`${v.file}:${v.line}  ${v.text}\n  ↳ ${v.rule}`);
     if (found.length) {
       console.error(`通用规则检查未通过：${found.length} 处`);
@@ -51,7 +64,7 @@ function main() {
     }
     console.error('通用规则检查通过');
   }
-  if (guardMainPush(root, readPushes(stdin))) return 1;
+  if (guardMainPush(root, readPushes(pushed))) return 1;
   noticeBehavior(root);
   console.error(`[pre-push] 测试：${config.prePushTests}`);
   return spawnSync('sh', ['-c', config.prePushTests], { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] }).status ?? 1;
