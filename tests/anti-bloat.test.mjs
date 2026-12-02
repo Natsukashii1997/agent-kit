@@ -12,8 +12,8 @@ import { expandShared } from '../tools/global-instructions.mjs';
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // 拼装后的 Codex 全局规则的上限。和 Claude 那条（global-instructions.test.mjs 的 CLAUDE_LIMIT）不同，这条不留余量：
-// 余量就是下一轮变胖的空间。要加先减；全局规则精简（#206）合并后，把这个数字改成精简后的实际大小（取整到百），只许往下调。
-const CODEX_LIMIT = 56_000; // 2026-12-02 实际 55,918 字节
+// 余量就是下一轮变胖的空间。要加先减；这个数字只许往下调。
+const CODEX_LIMIT = 48_200; // 2026-12-02 全局规则精简重写（#206）合并后实际 48,129 字节，取整到百；精简前是 55,918
 test('篇幅预算：拼装后的 Codex 全局规则不超过上限', () => {
   const r = expandShared(fs.readFileSync(path.join(KIT, 'global', 'codex', 'AGENTS.md'), 'utf8'), 'codex');
   assert.deepEqual(r.missing, []);
