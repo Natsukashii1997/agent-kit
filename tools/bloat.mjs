@@ -220,13 +220,15 @@ const defaultGit = (dir, args, input) => {
   return { code: r.status, stdout: r.stdout || '' };
 };
 
-// 一个提交相对第一个父提交的补丁指纹（git patch-id --stable）：变基、拣选之后提交号变了，指纹不变；合并提交也按第一个父提交算。
-// 没有父提交的（仓库第一个提交）用 git show 的补丁。算不出来时退回提交号：宁可多列一条，不把两个提交并成一条
+// 一个提交相对第一个父提交的补丁指纹（git patch-id --verbatim）：变基、拣选之后提交号变了，指纹不变；合并提交也按第一个父提交算。
+// 用 --verbatim 不用 --stable：--stable 不看空白，Markdown 里缩进不同就是不同的结构（#213 审查 AK209-P3-02）。
+// 没有父提交的（仓库第一个提交）用 git show 的补丁。算不出来、或补丁是空的（空提交，patch-id 正常退出但没有输出）时退回提交号：
+// 宁可多列一条，不把两个提交并成一条
 function patchId(git, dir, sha) {
   let diff = git(dir, ['diff', `${sha}^1`, sha]);
   if (diff.code !== 0) diff = git(dir, ['show', '--format=', '-p', sha]);
-  const id = diff.code === 0 ? git(dir, ['patch-id', '--stable'], diff.stdout) : { code: 1, stdout: '' };
-  return id.code === 0 ? id.stdout.trim().split(' ')[0] : sha;
+  const id = diff.code === 0 ? git(dir, ['patch-id', '--verbatim'], diff.stdout) : { code: 1, stdout: '' };
+  return (id.code === 0 && id.stdout.trim().split(' ')[0]) || sha;
 }
 
 // 近 7 天提交说明里申报「强制：只靠文字」的：准入放进来的文字规则，每周摆出来看一眼

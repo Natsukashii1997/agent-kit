@@ -146,7 +146,7 @@ test('清单：记忆索引超预算、记忆 90 天没动；本周申报「只�
   assert.match(formatBaseline(data).join('\n'), /\| 记忆 \| 2 个项目目录、2 条；最大的索引 101 行/);
 });
 
-test('本周新收的文字规则在真仓库里去重：同一个补丁出现在几条分支上只算一次，同秒同标题同理由同行数但内容不同的各算一次，合并提交照算（#213 审查 AK209-P3-02）', t => {
+test('本周新收的文字规则在真仓库里去重：同一个补丁出现在几条分支上只算一次，同秒同标题同理由同行数但内容不同（只差缩进也算）的各算一次，空提交不并，合并提交照算（#213 审查 AK209-P3-02）', t => {
   const { write, at, opts } = fixture(t);
   const dir = at('work/real');
   fs.mkdirSync(dir, { recursive: true });
@@ -175,8 +175,16 @@ test('本周新收的文字规则在真仓库里去重：同一个补丁出现�
   git('commit', '-q', '-m', 'side');
   git('switch', '-q', 'main');
   git('merge', '-q', '--no-ff', '-m', 'Merge side\n\n强制：只靠文字，合并带进来的也是判断题读不懂\n', 'side');
+  // 两条分支从同一处各加一行，只差缩进（Markdown 里是不同的列表层级）：补丁指纹要看空白，各算一次
+  for (const [branch, line] of [['flat', '- item\n'], ['nested', '  - item\n']]) {
+    git('switch', '-q', '-c', branch, 'main');
+    commit(`bravo\n${line}`, '加一条列表\n\n强制：只靠文字，列表层级对不对要读懂内容才能判\n');
+  }
+  // 两个空提交：没有补丁、算不出指纹，退回提交号，不能因为指纹都是空的被并成一条
+  git('switch', '-q', 'main');
+  for (const n of [1, 2]) execFileSync('git', ['-C', dir, 'commit', '-q', '--allow-empty', '-m', '空提交\n\n强制：只靠文字，这一条只是占位说明没有改动\n'], { env: { ...env, GIT_COMMITTER_DATE: new Date(Date.now() - DAY / n / 4).toISOString() } });
   const { admissions } = measure({ ...opts, now: Date.now(), git: undefined });
-  assert.deepEqual(admissions.map(a => a.subject).sort(), ['Merge side', '加一条规则', '加一条规则']);
+  assert.deepEqual(admissions.map(a => a.subject).sort(), ['Merge side', '加一条列表', '加一条列表', '加一条规则', '加一条规则', '空提交', '空提交']);
 });
 
 test('什么都没有时：清单写「没有建议」，不报错', t => {
