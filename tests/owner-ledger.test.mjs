@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { digest, pauseState, projectOf, readLedger, sample } from '../tools/owner-ledger.mjs';
+import { LEDGER_FILE } from '../hooks/wrapup-guard.mjs';
+
+const TOOL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'owner-ledger.mjs');
+const NOW = Date.parse('2026-12-03T04:00:00Z');
+const row = (hoursAgo, cwd, what) => ({ ts: new Date(NOW - hoursAgo * 36e5).toISOString(), session: 's', cwd, what, why: '理由', undo: 'git revert x' });
+
+test('摘要：只读窗口内的行，按项目计数，碰到界面、已定内容这类字眼的单列为需要关注', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-ledger-'));
+  const rows = [row(2, '/w/niuma-home/.claude/worktrees/a', '缓存改用内存表'), row(3, '/w/niuma-home', '首页界面的空状态换了说法'), row(5, '/w/postpane', '日志按天切'), row(30, '/w/postpane', '昨天以前的')];
+  fs.writeFileSync(path.join(dir, LEDGER_FILE), rows.map(r => JSON.stringify(r)).join('\n') + '\n坏行\n');
+  const got = readLedger(dir, { now: NOW, days: 1 });
+  assert.deepEqual(got.map(r => r.what), ['缓存改用内存表', '首页界面的空状态换了说法', '日志按天切']);
+  const text = digest(got, 1);
+  assert.equal(text[0], '近 1 天代你定了 3 项，涉及 2 个项目：niuma-home 2，postpane 1。');
+  assert.equal(text[1], '需要关注 1 项（碰到界面、体验、已定内容、规则、权限、数据或发布）：');
+  assert.equal(text[2], '- niuma-home｜首页界面的空状态换了说法｜因为：理由｜撤回：git revert x');
+  assert.match(digest([], 7)[0], /近 7 天账本里没有/);
+  assert.equal(projectOf('/w/niuma-home/.claude/worktrees/a'), 'niuma-home');
+  assert.equal(sample(got, 2, () => 0).length, 2);
+  assert.equal(sample(got, 9).length, 3);
+});
+
+test('暂停开关：pause 要写原因，写了之后 status 看得到，resume 删掉', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-ledger-'));
+  const run = (...args) => spawnSync(process.execPath, [TOOL, ...args], { encoding: 'utf8', env: { ...process.env, AGENT_KIT_STATE_DIR: dir } });
+  assert.equal(run('pause').status, 2);
+  assert.equal(pauseState(dir).paused, false);
+  assert.equal(run('pause', '发现界面被改偏').status, 0);
+  assert.match(pauseState(dir).note, /发现界面被改偏/);
+  assert.match(run('status').stdout, /暂停中/);
+  assert.equal(run('resume').status, 0);
+  assert.equal(pauseState(dir).paused, false);
+  assert.equal(run('nope').status, 2);
+});

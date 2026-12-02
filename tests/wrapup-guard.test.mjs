@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { asksReply, asksReplyBeyondStart, closing, hasWrapTool, judge, lastTurn, LOG_FILE, OFF_FILE, run } from '../hooks/wrapup-guard.mjs';
+import { asksReply, asksReplyBeyondStart, basisProblem, closing, hasWrapTool, judge, lastTurn, ledgerEntries, LEDGER_FILE, LOG_FILE, OFF_FILE, PAUSE_FILE, run } from '../hooks/wrapup-guard.mjs';
 
 const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'wrapup-guard.mjs');
 const WRAP = 'mcp__ccd_turn__wrap_up';
@@ -223,7 +223,7 @@ test('整个钩子：要补时输出 block 和补法，记一行；stop_hook_act
   assert.match(res.reason, /mcp__ccd_turn__wrap_up/);
   assert.match(res.reason, /收尾三项/);
   const logged = fs.readFileSync(path.join(dir, LOG_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-  assert.deepEqual(logged.map(l => [l.session, l.status, l.verdict]), [['s-1', '等你决定', 'block']]);
+  assert.deepEqual(logged.map(l => [l.session, l.status, l.verdict]), [['s-1', '等你决定', 'block:no-buttons-no-basis']]);
   assert.ok(!JSON.stringify(logged).includes('正文'), '记录不写正文');
 
   const again = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'Stop', session_id: 's-1', transcript_path: transcript, stop_hook_active: true }), encoding: 'utf8', env });
@@ -250,5 +250,52 @@ test('关掉开关、记录读不到、输入坏了：都静默放行', () => {
   assert.equal(bad.status, 0);
   assert.equal(bad.stdout, '');
   assert.ok(!fs.existsSync(path.join(dir, LOG_FILE)), '没判出状态词的不记');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('问你的依据（#211）：类别要在名单里，依据要能核对；锁定内容要日期，品味要预览链接', () => {
+  assert.match(basisProblem('回复「合并」'), /没有「问你的依据/);
+  assert.match(basisProblem('回复「合并」。问你的依据：技术选型｜两种写法都行'), /不在名单里/);
+  assert.match(basisProblem('回复「删」。问你的依据：硬清单｜删'), /依据太短/);
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜侧栏按钮的说法'), /日期/);
+  assert.match(basisProblem('回复「方案 A」。问你的依据：品味｜三版你挑一个'), /预览链接/);
+  assert.equal(basisProblem('回复「删」。问你的依据：硬清单｜删除 niuma-home 线上库里 2025 年的日报记录'), 'ok');
+  assert.equal(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04 侧栏按钮的说法'), 'ok');
+  assert.equal(basisProblem('回复「方案 A」。问你的依据：品味｜https://claude.ai/artifact/abc'), 'ok');
+  assert.equal(basisProblem('回复「已登录」。**问你的依据**：本人操作｜登录飞书开放平台后台'), 'ok');
+});
+
+test('整个钩子（#211）：带了按钮框但没有依据也拦一次；依据合格放行；全局暂停时不查依据', () => {
+  const withButtons = next => [user('x'), buttons(), result('u-wrap'), said(close('等你决定', next))];
+  const go = (records, extra = {}) => {
+    const { dir, transcript, env } = setup(records);
+    for (const f of extra.files || []) fs.writeFileSync(path.join(dir, f), '');
+    const res = run({ session_id: 's-b', transcript_path: transcript }, env);
+    const logged = fs.readFileSync(path.join(dir, LOG_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l).verdict);
+    fs.rmSync(dir, { recursive: true, force: true });
+    return { res, logged };
+  };
+  const bare = go(withButtons('回复「合并」'));
+  assert.equal(bare.res.decision, 'block');
+  assert.match(bare.res.reason, /代你定：做了什么｜因为：为什么｜撤回：怎么撤/);
+  assert.deepEqual(bare.logged, ['block:no-basis']);
+  const ok = go(withButtons('回复「删」。问你的依据：硬清单｜删除线上库里 2025 年的日报记录'));
+  assert.deepEqual([ok.res, ok.logged], [null, ['pass:has-buttons']]);
+  const paused = go(withButtons('回复「合并」'), { files: [PAUSE_FILE] });
+  assert.deepEqual([paused.res, paused.logged], [null, ['pass:has-buttons']]);
+  const noAsk = go([user('x'), said(close('后台进行中', '我接着做'))]);
+  assert.deepEqual([noAsk.res, noAsk.logged], [null, ['pass:not-needed']]);
+});
+
+test('代你定的账本（#211）：答复里的「代你定」行入账，缺因为或撤回的不入；不要求有收尾状态', () => {
+  const text = '做完了。\n\n- 代你定：缓存改用内存表｜因为：数据量小，少一个依赖｜撤回：git revert abc123｜守着：全量测试\n- 代你定：顺手删了旧脚本｜因为：没人引用\n代你定: 日志按天切 | 因为: 好查 | 撤回: 改回配置里的 rotate';
+  assert.deepEqual(ledgerEntries(text), [
+    { what: '缓存改用内存表', why: '数据量小，少一个依赖', undo: 'git revert abc123', guard: '全量测试' },
+    { what: '日志按天切', why: '好查', undo: '改回配置里的 rotate' },
+  ]);
+  const { dir, transcript, env } = setup([user('x'), said(text)]);
+  assert.equal(run({ session_id: 's-l', cwd: '/w/proj', transcript_path: transcript }, env), null);
+  const rows = fs.readFileSync(path.join(dir, LEDGER_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepEqual(rows.map(r => [r.session, r.cwd, r.what]), [['s-l', '/w/proj', '缓存改用内存表'], ['s-l', '/w/proj', '日志按天切']]);
   fs.rmSync(dir, { recursive: true, force: true });
 });

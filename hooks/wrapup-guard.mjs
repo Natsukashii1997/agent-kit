@@ -10,6 +10,13 @@
 //        （local_ 会话链接：按钮会把话发回本会话，第 12 节写明这种不放按钮）；本轮成功出了【交接】卡（第 5 节）。
 // 来由：近 14 天〔等你决定〕只有约 67%、〔等你操作〕只有约 23% 带按钮框，一条命令都没跑的轮带 wrap_up 的只有约 10% 和 2%
 //   （2026-11-28 修去重后重算；原报 53%、20%、17%、6% 用的是同一个去重错误，#158）。
+// 问你的依据（#211）：要常浩在本会话拍板或回话的收尾，「下一步」里还要有一行「问你的依据：<类别>｜<依据>」，
+//   类别只有七种（硬清单、锁定内容、本人操作、品味、业务方向、授权边界、给不出推荐），依据要能核对：
+//   锁定内容写登记表里那一行的日期，品味写预览链接（飞书卡片写「飞书卡片」）。没有这一行、类别不在名单里、
+//   依据缺要素的，和缺按钮框一样拦下一次。这一行只决定能不能停下来问，不产生任何执行权限。
+//   状态目录里有 autonomy.paused（全局暂停自主执行）时不查这一项：暂停期间什么都可以问。
+// 代你定的账本（#211）：最后一条消息里每一行「代你定：…｜因为：…｜撤回：…」（可再带「｜影响：…」「｜守着：…」）
+//   追加进状态目录的 owner-ledger.jsonl，供每天摘要和每周抽样审计用（tools/owner-ledger.mjs）。
 // 用本机规则判断，不调模型、不外发；记录只写时间、会话、状态词、结论，不写正文。
 // 出任何错都静默放行（退出 0、不输出）。状态目录里有 wrapup-guard.off 就整个不查（卸载不删它，重装后仍生效）。
 // AGENT_KIT_NO_LOG=1 不写记录。
@@ -19,6 +26,12 @@ import { isEntry, parseJson, readStdin, stateDir } from './lib/common.mjs';
 
 export const LOG_FILE = 'wrapup-guard.jsonl';
 export const OFF_FILE = 'wrapup-guard.off';
+export const PAUSE_FILE = 'autonomy.paused';
+export const LEDGER_FILE = 'owner-ledger.jsonl';
+export const BASIS_KINDS = ['硬清单', '锁定内容', '本人操作', '品味', '业务方向', '授权边界', '给不出推荐'];
+const BASIS = /问你的依据\*{0,2}[：:]\s*([^｜|\n]+?)\s*[｜|]\s*([^\n]+)/;
+const BASIS_NEEDS = { 锁定内容: [/\d{4}-\d{2}-\d{2}/, '登记表里那一行的日期'], 品味: [/https?:\/\/|飞书卡片/, '预览链接（飞书卡片写「飞书卡片」）'] };
+const LEDGER_LINE = /^[\s>*•-]*代你定[：:]\s*(.+)$/gm;
 const WRAP = 'mcp__ccd_turn__wrap_up';
 const START = 'mcp__ccd_session__start_session';
 const STATES = ['已结束', '等你决定', '等你操作', '后台进行中', '受阻'];
@@ -158,6 +171,45 @@ export function judge(turn, { lastMessage, capable = true } = {}) {
   return { status, verdict: 'block' };
 }
 
+// 「问你的依据」这一行合不合格：'ok'，或一句说明缺什么
+export function basisProblem(next) {
+  const m = String(next || '').match(BASIS);
+  if (!m) return '没有「问你的依据：<类别>｜<依据>」这一行';
+  const kind = m[1].trim();
+  const detail = m[2].replace(/[*。\s]+$/, '').trim();
+  if (!BASIS_KINDS.includes(kind)) return `类别「${kind}」不在名单里（${BASIS_KINDS.join('、')}）`;
+  if (detail.length < 4) return '依据太短，写出具体是哪个动作、哪个对象或哪一步';
+  const need = BASIS_NEEDS[kind];
+  if (need && !need[0].test(detail)) return `「${kind}」的依据要写${need[1]}`;
+  return 'ok';
+}
+
+// 最后一条消息里的「代你定」行 → [{ what, why, undo, effect?, guard? }]；缺「因为」或「撤回」的不入账
+export function ledgerEntries(text) {
+  const keys = { 因为: 'why', 撤回: 'undo', 影响: 'effect', 守着: 'guard' };
+  const out = [];
+  for (const m of String(text || '').matchAll(LEDGER_LINE)) {
+    const [what, ...rest] = m[1].split(/[｜|]/).map(x => x.trim());
+    const e = { what };
+    for (const part of rest) {
+      const kv = part.match(/^([^：:]{1,4})[：:]\s*(.+)$/);
+      if (kv && keys[kv[1]]) e[keys[kv[1]]] = kv[2];
+    }
+    if (e.what && e.why && e.undo) out.push(e);
+  }
+  return out;
+}
+
+export function basisReason(status, problem) {
+  return [
+    `wrapup-guard（agent-kit#211，按规则判断，可能误判）：本轮收尾是〔${status}〕，要常浩拍板或回话，但${problem}。`,
+    `只有七类事可以停下来问他：${BASIS_KINDS.join('、')}。先对照：`,
+    '- 都不属于（方案确认、技术选型、常规合并装机发布、交接启动、行为类验收这些）：不要问。按推荐做完，在答复里逐项写「代你定：做了什么｜因为：为什么｜撤回：怎么撤」，收尾状态改成实际状态，wrap_up 只写 recap。',
+    '- 属于其中一类：在「下一步」里补一行「问你的依据：<类别>｜<能核对的依据>」（硬清单写哪个动作作用在哪个对象；锁定内容写登记表那一行的日期和名字；本人操作写哪一步；品味写预览链接；业务方向写改的是目标用户、定位、收费还是核心流程；授权边界写要扩大或收回的是哪项授权；给不出推荐写查过什么仍定不了），再把收尾三项原样重发，作为本轮最后一条消息。',
+    '这一行只决定能不能停下来问，不代表可以做任何事。',
+  ].join('\n');
+}
+
 export function reason(status) {
   return [
     `wrapup-guard（agent-kit#150，按规则判断，可能误判）：本轮收尾是〔${status}〕，要常浩在本会话拍板或回话，但没有带按钮框的 wrap_up。`,
@@ -181,9 +233,22 @@ export function run(input, env = process.env) {
   if (fs.existsSync(path.join(dir, OFF_FILE))) return null;
   if (!input.transcript_path || !fs.existsSync(input.transcript_path)) return null;
   const lines = fs.readFileSync(input.transcript_path, 'utf8').split('\n');
-  const { status, verdict } = judge(lastTurn(lines), { lastMessage: input.last_assistant_message, capable: hasWrapTool(lines) });
+  const turn = lastTurn(lines);
+  const text = input.last_assistant_message || turn?.texts.at(-1) || '';
+  const { status, verdict } = judge(turn, { lastMessage: input.last_assistant_message, capable: hasWrapTool(lines) });
+  if (env.AGENT_KIT_NO_LOG !== '1') {
+    const rows = ledgerEntries(text).map(e => ({ ts: new Date().toISOString(), session: input.session_id || null, cwd: input.cwd || null, ...e }));
+    try {
+      if (rows.length) fs.appendFileSync(path.join(dir, LEDGER_FILE), rows.map(r => `${JSON.stringify(r)}\n`).join(''));
+    } catch {}
+  }
   if (!status) return null;
-  log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status, verdict }, env);
+  // 要他回话的收尾（缺按钮框的和带了按钮框的）都要有合格的「问你的依据」；全局暂停时不查
+  const asking = verdict === 'block' || verdict === 'pass:has-buttons';
+  const problem = asking && !fs.existsSync(path.join(dir, PAUSE_FILE)) ? basisProblem(closing(text)?.next) : 'ok';
+  const final = problem === 'ok' ? verdict : verdict === 'block' ? 'block:no-buttons-no-basis' : 'block:no-basis';
+  log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status, verdict: final }, env);
+  if (problem !== 'ok') return { decision: 'block', reason: verdict === 'block' ? `${basisReason(status, problem)}\n\n确实属于该问的事时，还要补按钮框：\n${reason(status)}` : basisReason(status, problem) };
   return verdict === 'block' ? { decision: 'block', reason: reason(status) } : null;
 }
 
