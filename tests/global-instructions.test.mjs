@@ -157,6 +157,16 @@ test('真实拼装：AI 自己的「我」不换，Codex 专有的说法补上�
   }
 });
 
+test('钩子认的固定字样还在两份规则里（agent-kit#206 精简重写后加）', () => {
+  // wrapup-guard 认「**当前状态**：〔状态词〕」「**下一步**」和「回复『X』」；commit-msg 认「同类：」；这些字样从规则里消失，钩子就没东西可查
+  const fixed = ['**本次完成**：', '**当前状态**：〔状态词〕', '**下一步**：', '**主线**：', '〔已结束〕', '〔等你决定〕', '〔等你操作〕', '〔后台进行中〕', '〔受阻〕', '「回复『X』」', '「同类：」', '先问清单', '替身通过'];
+  for (const tool of ['claude', 'codex']) {
+    const text = composed(tool);
+    for (const s of fixed) assert.ok(text.includes(s), `${tool} 那份缺固定字样 ${s}`);
+  }
+  assert.ok(composed('claude').includes('`wrap_up` 必须带 `ask`'), 'Claude 那份要写按钮框');
+});
+
 test('占位写坏了认不出：两份都报错，不把占位原样装进去（#181 审查 P2-06）', () => {
   for (const tool of ['claude', 'codex']) {
     const r = expandShared('# A\n<!-- shared:lessons -->\n\n## B\n<!-- shared:lessons-->\n', tool);
@@ -187,7 +197,7 @@ test('keep 片段原样保留：替换表写什么（数字、NUL、keep 的一�
 
 // 瘦身后的增长报警线（批阅单第 5 项）：拼装后的 Claude 全局指令超过这条线就报错。
 // 线 = 瘦身后实际大小 × 1.1，只当增长的绊线，不当目标：超了不强制删，在 PR 里写一句为什么、调高这条线，交常浩批。
-const CLAUDE_LIMIT = 43_300; // 2026-11-30 D 节缩完第 10 节后 39,368 字节 × 1.1（取整到百）；上一条线 44,000（瘦身后 40,066 字节）
+const CLAUDE_LIMIT = 29_200; // 2026-12-02 精简重写后 26,559 字节 × 1.1（取整到百，agent-kit#206）；上一条线 43,300（2026-11-30，39,368 字节 × 1.1）
 test('增长报警线：拼装后的 Claude 全局指令不超过瘦身后大小 +10%', () => {
   const size = Buffer.byteLength(composed('claude'));
   assert.ok(size <= CLAUDE_LIMIT, `Claude 全局指令 ${size} 字节，超过报警线 ${CLAUDE_LIMIT}`);
