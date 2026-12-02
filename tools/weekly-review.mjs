@@ -8,6 +8,8 @@
 //      worktree 目录（.git 是文件）不算单独的项目，免得同一份 LESSONS 算两遍（#76）。
 //   4. 等批的提升（#76）：各项目 LESSONS 里「升级」行写着「可提议提升 / 提议提升 / 未升级」、还没提升为全局 G-xx 的条目，
 //      按项目列出；没有「升级」行的单独计数。给「提案 7 天收口」（《工程流程》8.2）当清单用。
+//   5. 建议删除或合并（#209）：超预算的规则文件、过大的 CURRENT 和 LESSONS、已关闭的全局坑、没人用的技能、很久没动的记忆、
+//      只靠文字的规则。数据和口径在 tools/bloat.mjs，这里只是把它列进每周汇总和 --json 的 cleanup，不删任何东西。
 // 会话复盘本身用 my-skills 的 session-retro（my-skills#28），这里不重复做。
 // 它只汇总、不下结论，也不写任何规则；「哪条该升级、哪个是新坑」由每周整理的人来判断，照 LESSONS「只出提案」。
 // 自己不带调度。第 3、4 节另有机器可读输出 --json（#80）：数字分身每周提案收口（digital-twin proposal_digest.py）
@@ -21,6 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isEntry, stateDir } from '../hooks/lib/common.mjs';
 import { parseLessons, LESSONS_FILE } from '../hooks/lessons-remind.mjs';
+import { cleanupItems, formatCleanup, measure } from './bloat.mjs';
 import { formatReport, runDoctor } from './doctor.mjs';
 
 // 真正提醒和关键词匹配分开数（和 doctor「近 7 天坑提醒」同口径，2026-11-21 常浩批）：同一会话同一条只提醒一次，
@@ -335,8 +338,10 @@ function globalLessons(text = fs.readFileSync(LESSONS_FILE, 'utf8')) {
 // --json：第 3、4 节的机器可读版（#80），字段改了要把 schema 加一，消费方（digital-twin proposal_digest.py）按 schema 认。
 //   recurrences：按坑汇总的再犯，升级首选（〔文字〕〔提醒〕层又再犯）在前，其余按再犯条目数；
 //   promotions：项目 LESSONS 里等批的条目，proposed 为 true 的是升级行明确写了「提议提升」的（Markdown 里的〔提议〕）。
+//   cleanup：建议删除或合并的（#209），每项 { kind, target, why, undo }。这是新加的字段，原有字段没动，所以 schema 没加一：
+//   消费方按 schema 等于 1 认，加一会让它整段不认；它要用 cleanup 时两边再一起改。
 // 只读：不跑自检、不写文件。
-export function buildJson({ now = Date.now(), workRoot = defaultWorkRoot(), lessonsText } = {}) {
+export function buildJson({ now = Date.now(), workRoot = defaultWorkRoot(), lessonsText, home = os.homedir(), dir = stateDir() } = {}) {
   const { titles, levels, statuses, merged } = globalLessons(lessonsText);
   const files = projectFiles(workRoot);
   const recurrences = recurrenceRows(files, merged)
@@ -350,10 +355,11 @@ export function buildJson({ now = Date.now(), workRoot = defaultWorkRoot(), less
     recurrences,
     promotions: byFile.flatMap(f => f.pending.map(e => ({ project: f.project, file: f.name, ...e }))),
     noUpgradeLine: byFile.reduce((n, f) => n + f.noLine.length, 0),
+    cleanup: cleanupItems(measure({ now, home, dir, workRoot })),
   };
 }
 
-export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWorkRoot() } = {}) {
+export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWorkRoot(), home = os.homedir() } = {}) {
   const day = new Date(now).toISOString().slice(0, 10);
   const lines = [`# 每周整理输入（${day}）`, '', '自动汇总，只是材料，不是结论。新坑、升级都按 LESSONS 只出提案。', ''];
 
@@ -374,6 +380,8 @@ export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWo
   lines.push('## 5. 会话复盘', '', '用 my-skills 的 session-retro（my-skills#28）：纯本地、只出提案。把它的提案和上面第 2 部分对照着看：被 hook 提醒过、复盘里又出了事的坑，是升级的首选。', '');
 
   lines.push('## 6. 同一处修到第三次', '', ...summarizeHotspots(workRoot, now), '');
+
+  lines.push('## 7. 建议删除或合并', '', ...formatCleanup(measure({ now, home, dir, workRoot })), '');
   return { day, text: `${lines.join('\n')}\n` };
 }
 

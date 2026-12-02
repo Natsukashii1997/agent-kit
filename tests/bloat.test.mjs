@@ -1,0 +1,129 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { cleanupItems, formatBaseline, formatCleanup, measure, textOnlyRules } from '../tools/bloat.mjs';
+import { build, buildJson } from '../tools/weekly-review.mjs';
+
+// 防臃肿的盘点和每周清理清单（#209）。全部在临时目录里搭：一个 home、一个项目目录、一个状态目录、一份假的 agent-kit。
+const DAY = 864e5;
+const NOW = Date.now() + 40 * DAY; // 往后拨 40 天：刚建的技能目录就不算「新建的」
+const ago = days => new Date(NOW - days * DAY).toISOString();
+
+function fixture(t) {
+  const top = fs.mkdtempSync(path.join(os.tmpdir(), 'bloat-'));
+  t.after(() => fs.rmSync(top, { recursive: true, force: true }));
+  const write = (file, text) => {
+    fs.mkdirSync(path.dirname(path.join(top, file)), { recursive: true });
+    fs.writeFileSync(path.join(top, file), text);
+  };
+  const at = name => path.join(top, name);
+  const opts = { now: NOW, home: at('home'), env: {}, dir: at('state'), workRoot: at('work'), kit: at('kit'), git: () => ({ code: 0, stdout: '' }) };
+  return { write, at, opts };
+}
+
+test('对照表里「只靠文字」的行：只认表头带「由谁强制」的表，别的表和代码不算', () => {
+  const text = '| 规则 | 由谁强制 |\n|---|---|\n| 不写凭据 | 只靠文字 |\n| 跑全量测试 | CI `ci.yml` |\n| 先出提案 | 只靠文字（判断题） |\n\n| 文件 | 说明 |\n|---|---|\n| a | 只靠文字 |\n';
+  assert.deepEqual(textOnlyRules(text), ['不写凭据', '先出提案']);
+  assert.deepEqual(textOnlyRules(''), []);
+});
+
+test('清单：超预算的规则文件、过大的 CURRENT、调高的预算、只靠文字的规则；没超的不列', t => {
+  const { write, opts } = fixture(t);
+  // 真实样本的形状：digital-twin AGENTS.md 150,406 字节（上限 20,000）、CURRENT.md 562,827 字节
+  write('work/big/AGENTS.md', `| 规则 | 由谁强制 |\n|---|---|\n| 不写凭据 | 只靠文字 |\n${'x'.repeat(150_406)}`);
+  write('work/big/CURRENT.md', 'x'.repeat(562_827));
+  write('work/big/docs/LESSONS.md', 'x'.repeat(50_000));
+  write('work/small/AGENTS.md', 'x'.repeat(20_000));
+  write('work/raised/AGENTS.md', 'x'.repeat(25_000));
+  write('work/raised/scripts/hooks.json', JSON.stringify({ checkRules: { budgets: { 'AGENTS.md': 30_000 } } }));
+  write('work/.hidden/AGENTS.md', 'x'.repeat(99_999));
+  const items = cleanupItems(measure(opts));
+  assert.deepEqual(items.map(i => `${i.kind}｜${i.target}`), [
+    '规则文件超预算｜big AGENTS.md',
+    '文件过大｜big CURRENT.md',
+    '只靠文字的规则｜big',
+    '预算被调高｜raised AGENTS.md',
+  ]);
+  assert.match(items[0].why, /150,\d{3} 字节，上限 20,000/);
+  assert.ok(items.every(i => i.undo), '每一项都要写得出怎么撤回');
+});
+
+test('清单：没人用的技能、没响过的坑要等记录满 30 天才列；已关闭的坑、机器已强制的文字规则随时列', t => {
+  const { write, opts } = fixture(t);
+  for (const name of ['used', 'idle', 'plugin-used']) write(`work/my-skills/skills/${name}/SKILL.md`, 'x');
+  const lessons = [
+    '## G-01 还在响（2026-10-24 提升）', '- 升级：〔提醒〕未升级。', '- 触发：`/tmp/`', '',
+    '## G-02 没响过', '- 升级：〔提醒〕未升级。', '- 触发：`slice`', '',
+    '## G-03 已由机器强制', '- 升级：〔机检〕已升级（2026-11-07）：check-rules 的 time 规则。', '- 触发：`replace`', '',
+    '## G-04 坑没了', '- 升级：〔结构〕关闭（2026-11-20，接口已删）：见提交。', '- 触发：无', '',
+  ].join('\n');
+  write('kit/LESSONS.md', lessons);
+  write('home/.claude/CLAUDE.md', '全局坑 G-03 每次都要守。\n');
+  const usage = days => [
+    { time: ago(days), skill: 'used' },
+    { time: ago(3), skill: 'used' },
+    { time: ago(2), skill: 'mine:plugin-used' },
+  ].map(r => JSON.stringify(r)).join('\n');
+  const hits = days => [{ time: ago(days), ids: ['G-01'], reminded: ['G-01'] }, { time: ago(1), ids: ['G-01', 'G-02', 'G-03'], reminded: ['G-01', 'G-03'] }].map(r => JSON.stringify(r)).join('\n');
+  const kinds = () => cleanupItems(measure(opts)).map(i => `${i.kind}｜${i.target}`);
+  // 记录只有 20 天：不下「没人用」「没响过」的结论，清单里写明在等
+  write('state/skill-usage.jsonl', usage(20));
+  write('state/lessons-hits.jsonl', hits(20));
+  assert.deepEqual(kinds(), ['全局坑已关闭｜G-04 坑没了', '文字规则已由机器强制｜G-03 已由机器强制']);
+  assert.match(formatCleanup(measure(opts)).join('\n'), /技能调用记录只有 20 天，满 30 天才列.*全局坑提醒记录只有 20 天/);
+  // 记录满 35 天：列出来
+  write('state/skill-usage.jsonl', usage(35));
+  write('state/lessons-hits.jsonl', hits(35));
+  assert.deepEqual(kinds(), ['全局坑已关闭｜G-04 坑没了', '文字规则已由机器强制｜G-03 已由机器强制', '全局坑触发词没响过｜G-02 没响过', '技能没人用｜idle']);
+  assert.doesNotMatch(formatCleanup(measure(opts)).join('\n'), /还不能下结论/);
+});
+
+test('清单：记忆索引超预算、记忆 90 天没动；本周申报「只靠文字」的新规则', t => {
+  const { write, at, opts } = fixture(t);
+  write('home/.claude/projects/p1/memory/MEMORY.md', Array.from({ length: 101 }, (_, i) => `- [m${i}](m${i}.md)`).join('\n'));
+  write('home/.claude/projects/p1/memory/old.md', 'x');
+  write('home/.claude/projects/p1/memory/fresh.md', 'x');
+  write('home/.claude/projects/p2/memory/MEMORY.md', '- [a](a.md)\n');
+  const old = new Date(NOW - 91 * DAY);
+  fs.utimesSync(at('home/.claude/projects/p1/memory/old.md'), old, old);
+  const recent = new Date(NOW - 89 * DAY);
+  fs.utimesSync(at('home/.claude/projects/p1/memory/fresh.md'), recent, recent);
+  write('work/repo/.git/HEAD', 'ref: refs/heads/main\n');
+  write('work/repo/AGENTS.md', 'x');
+  const calls = [];
+  const git = (dir, args) => {
+    calls.push([path.basename(dir), args.find(a => a.startsWith('--since='))]);
+    // 同一个提交在两条分支上各出现一次：只算一次
+    const one = '\x1e加一条规则\x1f正文\n强制：只靠文字，行为变没变要读懂需求才能判\n';
+    return { code: 0, stdout: `${one}${one}\x1e加检查\x1f强制：tests/a.test.mjs\n` };
+  };
+  const data = measure({ ...opts, git });
+  assert.deepEqual(cleanupItems(data).map(i => `${i.kind}｜${i.target}｜${i.why}`), [
+    '记忆索引超预算｜p1 MEMORY.md｜101 行、1,597 字节，上限 100 行、10,000 字节',
+    '记忆很久没动｜p1 old.md｜91 天没改过',
+    '本周新收的文字规则｜repo「加一条规则」｜只靠文字，行为变没变要读懂需求才能判',
+  ]);
+  assert.deepEqual(calls, [['repo', `--since=${ago(7)}`]]);
+  assert.match(formatBaseline(data).join('\n'), /\| 记忆 \| 2 个项目目录、2 条；最大的索引 101 行/);
+});
+
+test('什么都没有时：清单写「没有建议」，不报错', t => {
+  const { opts } = fixture(t);
+  const data = measure(opts);
+  assert.deepEqual(cleanupItems(data), []);
+  assert.match(formatCleanup(data).join('\n'), /这一周没有建议删除或合并的/);
+});
+
+test('每周汇总带「建议删除或合并」一节；--json 多一个 cleanup 字段，schema 仍是 1（消费方按 1 认）', t => {
+  const { write, at, opts } = fixture(t);
+  write('work/big/AGENTS.md', 'x'.repeat(20_001));
+  const { text } = build({ now: NOW, dir: at('state'), workRoot: at('work'), home: at('home') });
+  assert.match(text, /## 7\. 建议删除或合并\n\n只是建议，不自动删/);
+  assert.match(text, /### 规则文件超预算（1）\n\n- big AGENTS\.md：20,001 字节，上限 20,000，超 1\n/);
+  const j = buildJson({ now: NOW, workRoot: at('work'), lessonsText: '', home: at('home'), dir: at('state') });
+  assert.equal(j.schema, 1);
+  assert.deepEqual(j.cleanup.map(i => [i.kind, i.target]), [['规则文件超预算', 'big AGENTS.md']]);
+  assert.ok(opts);
+});

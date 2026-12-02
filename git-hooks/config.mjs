@@ -11,6 +11,8 @@
 //     "skipDirs": ["node_modules"],             目录名等于这些的整个跳过
 //     "allowedDeps": ["@playwright/test"],      package.json 依赖白名单，要加依赖先改这里并在交接里说明理由
 //     "mobileOk": ["web/src/pages/m/**"],      常浩点名要手机版的文件（相对仓库根目录，* 不跨目录、** 跨目录、? 一个字符），不查「只做电脑版」；在「说明」里写哪天点的名
+//     "budgets": { "LESSONS.md": 126000 },      规则文件的篇幅上限（字节），和默认的 AGENTS.md、CLAUDE.md 各 20000 合并；调高要在「说明」里写常浩哪天同意的
+//     "ruleFiles": ["global/**/*.md"],          AGENTS.md、CLAUDE.md 之外还算规则文件的（写法同 mobileOk），变大时要在提交说明里写「强制：…」
 //     "off": ["listen", "origin"]               关掉的规则（名字见 check-rules.mjs 的 RULES），在「说明」里写为什么
 //   }
 // }
@@ -41,6 +43,8 @@ export const DEFAULTS = {
     skipDirs: ['node_modules'],
     allowedDeps: [],
     mobileOk: [],
+    budgets: { 'AGENTS.md': 20_000, 'CLAUDE.md': 20_000 },
+    ruleFiles: [],
     off: [],
   },
 };
@@ -48,6 +52,7 @@ export const DEFAULTS = {
 const NOTE = '说明';
 const isNote = v => typeof v === 'string' || (Array.isArray(v) && v.every(x => typeof x === 'string'));
 const isList = v => Array.isArray(v) && v.every(x => typeof x === 'string');
+const isRelative = p => Boolean(p) && !p.startsWith('/') && !p.split('/').includes('..');
 
 // 读 <root>/scripts/hooks.json，和默认值合并。没有这个文件就全用默认值；写错了抛出带文件名的错误。
 // ruleNames：check-rules 的规则名，用来查 off 里有没有写错的
@@ -78,12 +83,18 @@ export function readConfig(root, ruleNames = []) {
     for (const [key, value] of Object.entries(raw.checkRules || {})) {
       if (key === NOTE) continue;
       if (!(key in DEFAULTS.checkRules)) throw bad(`checkRules 里不认识的键「${key}」，能写的只有 ${Object.keys(DEFAULTS.checkRules).join('、')}`);
+      if (key === 'budgets') {
+        const ok = value && typeof value === 'object' && !Array.isArray(value) && Object.entries(value).every(([f, n]) => isRelative(f) && Number.isInteger(n) && n > 0);
+        if (!ok) throw bad('checkRules.budgets 要写成 { "相对仓库根目录的文件": 字节数 }，字节数是正整数');
+        checkRules.budgets = { ...DEFAULTS.checkRules.budgets, ...value };
+        continue;
+      }
       if (!isList(value)) throw bad(`checkRules.${key} 要是字符串数组`);
       // 写了扫描目录却一个都不在（多是拼错，如 srcs）：规则检查等于没查还报通过，直接报错。写空数组是有意不扫，照常（#141 审查 P2-04）
       if ((key === 'scan' || key === 'scanSh') && value.length && !value.some(d => fs.existsSync(path.join(root, d))))
         throw bad(`checkRules.${key} 写的 ${value.join('、')} 一个都不存在，规则检查等于没查：改成实际的目录，有意不扫写 []`);
-      if (key === 'mobileOk' && value.some(p => !p || p.startsWith('/') || p.split('/').includes('..')))
-        throw bad(`checkRules.mobileOk 每项要是相对仓库根目录的路径（不以 / 开头、不含 ..），现在是 ${value.join('、')}`);
+      if ((key === 'mobileOk' || key === 'ruleFiles') && !value.every(isRelative))
+        throw bad(`checkRules.${key} 每项要是相对仓库根目录的路径（不以 / 开头、不含 ..），现在是 ${value.join('、')}`);
       if (key === 'exts' && value.some(e => !/^\.\w+$/.test(e))) throw bad(`checkRules.exts 每项要是「.js」这样以点开头的扩展名，现在是 ${value.join('、')}`);
       checkRules[key] = value;
     }
