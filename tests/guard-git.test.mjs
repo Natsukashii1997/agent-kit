@@ -96,6 +96,24 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     'gh run rerun 99',
     'gh repo edit --visibility public',
     'python3 -u /x/merge_act.py auto a#1@abc',
+    // 第 4 轮（AK215-P1-01）：看不到请求体的 graphql、扩展和别名、各种启动方式
+    'gh api graphql --input payload.json',
+    'gh api graphql -F query=@payload.graphql',
+    'gh api graphql -f query=@payload.graphql',
+    'gh api graphql -f owner=o',
+    'gh extension exec some-extension',
+    'gh extension install o/gh-x',
+    'gh extension upgrade --all',
+    'gh some-extension',
+    'gh some-extension do-thing',
+    '/usr/bin/env node tools/owner-ledger.mjs resume',
+    '/usr/bin/env python3 /x/merge_act.py auto',
+    'node -r preload.cjs tools/install.mjs --apply',
+    'python3 -W ignore /x/merge_act.py auto',
+    'corepack pnpm publish',
+    'npx --yes npm publish',
+    '/usr/bin/env gh pr merge 12',
+    'xargs git push',
   ];
   for (const cmd of landing) {
     const r = decide(cmd, paused);
@@ -110,6 +128,10 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     'gh pr checks 12', 'gh pr diff 12', 'gh run view 99 --log', 'gh release download v1', 'gh auth status', 'gh search issues x', 'gh repo clone o/r',
     // 文件名只出现在参数文字里、不是被执行的脚本（AK215-P2-07）
     'git commit -m "merge_act.py"', 'echo merge_act.py', 'grep -n resume tools/owner-ledger.mjs', 'cat tools/install.mjs --apply', 'node tools/owner-ledger.mjs --days 7',
+    // 两层的只读子命令、全局选项在前的只读命令（AK215-P2-08）
+    'gh repo autolink list', 'gh repo autolink view 1', 'gh repo gitignore list', 'gh repo license view mit', 'gh -R o/r pr view 12', 'gh --repo o/r issue list',
+    'gh extension list', 'gh cache list', 'gh ruleset check main', 'gh pr', 'gh',
+    '/usr/bin/env node tools/owner-ledger.mjs status', 'node -r preload.cjs tools/install.mjs', 'corepack pnpm test',
   ];
   for (const cmd of harmless)
     assert.equal(decide(cmd, paused), null, cmd);
@@ -118,6 +140,18 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
   assert.match(decide('node tools/owner-ledger.mjs pause "发现越权" && gh pr merge 12', fresh).reason, /这条命令里刚按下暂停.*「合并」/);
   assert.equal(decide('node tools/owner-ledger.mjs pause "发现越权"; git status', fresh), null);
   assert.equal(decide('git status && node tools/owner-ledger.mjs pause 原因', fresh), null);
+  // 暂停写在 bash -c 或喂给 shell 的 heredoc 里，外层后面几段也按暂停算（第 4 轮 2.4）
+  for (const cmd of [
+    'bash -c "node tools/owner-ledger.mjs pause 越权" && gh pr merge 12',
+    'sh -c "node tools/owner-ledger.mjs pause 越权" && git push',
+    'bash <<EOF\nnode tools/owner-ledger.mjs pause 越权\nEOF\ngit push',
+    '/usr/bin/env node tools/owner-ledger.mjs pause 越权; gh pr merge 12',
+  ])
+    assert.match(decide(cmd, onBranch('claude/x'))?.reason || '', /这条命令里刚按下暂停/, cmd);
+  // 两层子命令里的写操作照样拦，动作名对得上
+  assert.match(decide('gh repo autolink create -p x -u y', paused).reason, /GitHub 远端写操作/);
+  assert.match(decide('gh -R o/r pr merge 12', paused).reason, /「合并」/);
+  assert.match(decide('gh api -X PUT repos/o/r/pulls/12/merge', paused).reason, /「合并」/);
   // 恢复后（paused 为 null）原来能做的照常能做
   for (const cmd of landing) assert.equal(decide(cmd, onBranch('claude/x')), null, cmd);
 });

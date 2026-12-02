@@ -25,19 +25,27 @@ import { LEDGER_FILE } from '../hooks/wrapup-guard.mjs';
 
 const WATCH = /界面|样式|视觉|体验|交互|文案|已定|默认值|登记表|规则|授权|权限|数据|对外|发布|上线/;
 
+// 返回窗口内的行。账本还不存在算没有记录；存在但读不出（权限、成了目录等）时返回的空数组带 unreadable（错误码），
+// 摘要和审计单据此写明数据不完整，不能显示成「没有代你定的事」
 export function readLedger(dir, { now = Date.now(), days = 1 } = {}) {
   let text = '';
+  let unreadable = null;
   try {
     text = fs.readFileSync(path.join(dir, LEDGER_FILE), 'utf8');
-  } catch {}
+  } catch (err) {
+    if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') unreadable = err.code || err.message;
+  }
   const since = now - days * 864e5;
-  return text.split('\n').map(parseJson).filter(r => r?.what && Date.parse(r.ts) >= since && Date.parse(r.ts) <= now);
+  const rows = text.split('\n').map(parseJson).filter(r => r?.what && Date.parse(r.ts) >= since && Date.parse(r.ts) <= now);
+  if (unreadable) rows.unreadable = unreadable;
+  return rows;
 }
 
 // 项目名：工作目录里 worktree 之前的那一段
 export const projectOf = cwd => path.basename(String(cwd || '').split('/.claude/worktrees/')[0]) || '未知';
 
 export function digest(rows, days = 1) {
+  if (rows.unreadable) return [`账本读不出（${rows.unreadable}）：近 ${days} 天代你定了什么查不到，这不等于没有。先查状态目录里 owner-ledger.jsonl 为什么读不了。`];
   if (!rows.length) return [`近 ${days} 天账本里没有代你定的事（或收尾钩子还没装）。`];
   const by = {};
   for (const r of rows) (by[projectOf(r.cwd)] ||= []).push(r);
@@ -144,7 +152,9 @@ if (isEntry(import.meta.url)) {
   } else if (process.argv.includes('--audit')) {
     const root = process.env.AGENT_KIT_WORK_ROOT || path.join(os.homedir(), 'Documents', 'ChatGPT', '个人', 'work');
     const { commits, incomplete } = recentCommits(root, 7);
-    console.log(auditSheet(sample(commits, num('--audit', 10)), readLedger(dir, { days: 14 }), incomplete));
+    const ledger = readLedger(dir, { days: 14 });
+    if (ledger.unreadable) incomplete.push({ project: '账本', why: `owner-ledger.jsonl 读不出（${ledger.unreadable}），下面「账本里没有对应的行」都不算数` });
+    console.log(auditSheet(sample(commits, num('--audit', 10)), ledger, incomplete));
   } else if (process.argv.includes('--sample')) {
     for (const r of sample(readLedger(dir, { days: num('--days', 7) }), num('--sample', 10))) console.log(JSON.stringify(r));
   } else {

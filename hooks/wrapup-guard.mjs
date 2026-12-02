@@ -36,7 +36,8 @@ export const BASIS_KINDS = ['硬清单', '锁定内容', '本人操作', '品味
 const BASIS = /问你的依据\*{0,2}[：:]\s*([^｜|\n]+?)\s*[｜|]\s*([^\n]+)/;
 const DATE = /\d{4}-\d{2}-\d{2}/;
 const QUOTED = /[「『]([^」』\n]{2,})[」』]/;
-const UNREGISTERED_SOURCE = /会话|对话|PR|#\d+|issue|CURRENT|记忆|Vault|飞书|验收/i;
+// 英文来源词要整词匹配（preview 里的 pr、currently 里的 current 不算）
+const UNREGISTERED_SOURCE = /会话|对话|记忆|飞书|验收|邮件|#\d+|\bPR\b|\b[Ii]ssue\b|\bCURRENT(?:\.md)?\b|\bVault\b/;
 const PREVIEW = /预览[：:]\s*https?:\/\/\S+|飞书卡片/;
 const LEDGER_LINE = /^[\s>*•-]*代你定[：:]\s*(.+)$/gm;
 const WRAP = 'mcp__ccd_turn__wrap_up';
@@ -198,7 +199,7 @@ export function basisProblem(next, { decided = null } = {}) {
     if (detail.includes('未登记')) {
       // 「未登记」只在登记表里确实没有这一项时能用，而且要写在哪定的
       if (rows.some(l => l.includes(name))) return `登记表里有含「${name}」的行，不能写「未登记」；照那一行的日期和名字写`;
-      if (!UNREGISTERED_SOURCE.test(detail.replace(name, ''))) return '「未登记」的锁定内容要写在哪定的：哪个会话或对话、哪个 PR 或 issue、CURRENT、记忆或 Vault';
+      if (!UNREGISTERED_SOURCE.test(detail.replace(name, ''))) return '「未登记」的锁定内容要写在哪定的，认这些来源：会话、对话、验收、PR、issue 或 #编号、CURRENT、记忆、Vault、飞书、邮件';
     } else if (decided !== null && !rows.some(l => l.includes(date) && l.includes(name)))
       return `本项目 docs/DECIDED.md 里找不到 ${date} 且含「${name}」的行；名字照登记表原文写，确实没登记过的写「未登记」和在哪定的`;
   }

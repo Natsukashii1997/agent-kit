@@ -9,15 +9,19 @@
 // 还没推到 origin/main 的提交，就拒绝（2026-10-27 digital-twin 从本地 main 拉 PR 分支，把别的会话没推的提交一起推上了 GitHub）。
 // 只看本机已有的引用、不 fetch；没有 origin/main、分离头指针、不在仓库里、git 出错都不拦。
 // 跳过钩子（复盘 P6，2026-11-20）：git push --no-verify、git commit --no-verify / -n 一律拒绝，钩子是各仓库的必经检查。
-// 全局暂停（#211）：状态目录里有 autonomy.paused 时，经 Bash 的落地动作一律拒绝：git push；gh 里除只读子命令（view、list、
-// status、diff、checks、download、watch、checkout、clone 等）之外的全部子命令（合并、开 PR、评论、发版、启停工作流、改仓库设置……）；
-// gh api 的非 GET 请求（-X / --method，或带 -f / -F / --input 时 gh 默认用 POST；graphql 只拦 mutation）；交合并执行器（merge_act.py）；
-// 装机（install.mjs / global-instructions.mjs --apply）；npm 等的 publish；launchctl 装载；会话自己解除暂停（owner-ledger.mjs resume、删开关文件）。
-// 脚本只认真正被执行的那个（命令本身，或解释器后面第一个脚本参数），提交说明、echo 里出现文件名不算。
-// 开关读不出时按暂停处理。同一条命令里先 pause 再做落地动作的，后面几段也按暂停算。
+// 全局暂停（#211）：状态目录里有 autonomy.paused 时，经 Bash 的落地动作一律拒绝。判断办法是「认得出是只读的才放行」：
+//   git：push 拒绝，别的子命令不管。
+//   gh：只放行认得的命令组里的只读动词（view、list、status、diff、checks、download、watch、checkout、clone 等，含 repo autolink list 这类
+//     两层的）；别的动词、gh extension exec / install / upgrade、认不出的命令组（扩展和别名）一律拒绝。gh api 的 GET 放行，非 GET 拒绝；
+//     graphql 只有命令行里写着完整的 query、又没有 --input 和 @文件 的才放行，看不到请求体的一律拒绝。
+//   其余命令：除了一小批只读文本命令（echo、cat、grep、ls 等，参数只是文字），只要参数里出现落地入口就拒绝，不猜哪个参数是脚本：
+//     merge_act.py（交合并执行器）、install.mjs / global-instructions.mjs 加 --apply（装机）、npm / pnpm / yarn / bun 加 publish、
+//     launchctl 装载、owner-ledger.mjs 加 resume 和删开关文件（会话自己解除暂停）。所以 /usr/bin/env node …、node -r x …、
+//     python3 -W ignore …、corepack pnpm publish、npx 这些启动方式都拦得住。
+// 开关读不出时按暂停处理。同一条命令里先 pause 再做落地动作的（包括 pause 写在 bash -c 或喂给 shell 的 heredoc 里），后面几段也按暂停算。
 // 边界：只在每次 Bash 调用开始前查一次，别的会话中途按下暂停，已经在跑的那一条长命令不会被打断，下一条才拦；
-// 只管 Bash，Edit / Write 和各种连接器工具（GitHub、飞书等）不经过这里；认的是命令写法，不防故意换写法绕开
-// （脚本里调 git、curl 直接打接口、python -c 删文件）。恢复由常浩本人在终端做。
+// 只管 Bash，Edit / Write 和各种连接器工具（GitHub、飞书等）不经过这里；不分析脚本内容，脚本里调 git、curl 直接打接口、
+// python -c 删文件都拦不住。恢复由常浩本人在终端做。
 // 出错时不拦（退出码 1，hook 默认放行），只往 stderr 写原因；`node tools/doctor.mjs` 会自检这个 hook。
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -92,15 +96,14 @@ export function skipsHooks(sub, args) {
 const NO_VERIFY_REASON = '已拦下：--no-verify 会跳过仓库的提交前、推送前检查（规则检查和测试）。检查不过就修到过；钩子本身有问题就修钩子。确需跳过请常浩本人在终端里操作。';
 
 // 这条命令是不是落地动作（会把改动送出本机、合进主线、装到本机运行环境或发布出去），或是在解除暂停：返回动作名，不是返回 null
-const GH_READ = new Set(['view', 'list', 'status', 'diff', 'checks', 'download', 'watch', 'checkout', 'clone', 'verify', 'verify-asset', 'logs', 'get']);
-const GH_LOCAL = new Set(['auth', 'search', 'browse', 'help', 'version', 'completion', 'status', 'extension', 'config', 'alias', 'attestation']);
-const INTERPRETER = /^(?:python[\d.]*|node|bun|deno|tsx)$/;
-// 真正被执行的脚本：命令本身，或解释器后面第一个不是选项的参数；rest 是它后面的参数
-function scriptOf(tokens) {
-  if (!INTERPRETER.test(path.basename(tokens[0]))) return { name: path.basename(tokens[0]), rest: tokens.slice(1) };
-  const i = tokens.findIndex((t, k) => k > 0 && !t.startsWith('-'));
-  return i < 0 ? { name: '', rest: [] } : { name: path.basename(tokens[i]), rest: tokens.slice(i + 1) };
-}
+const GH_READ = new Set(['view', 'list', 'status', 'diff', 'checks', 'download', 'watch', 'checkout', 'clone', 'verify', 'verify-asset', 'logs', 'get', 'check', 'item-list', 'field-list']);
+// 只动本机配置或只读的命令组，整组放行
+const GH_LOCAL = new Set(['auth', 'search', 'browse', 'help', 'version', 'completion', 'status', 'config', 'alias', 'attestation']);
+// gh 自带的、会碰远端的命令组；不在这两张表里的是扩展或别名，执行的是什么看不出来
+const GH_GROUPS = new Set(['pr', 'issue', 'release', 'workflow', 'run', 'repo', 'label', 'secret', 'variable', 'gist', 'cache', 'ruleset', 'project', 'codespace', 'org', 'gpg-key', 'ssh-key', 'extension', 'api']);
+// 下面还有一层子命令的：gh repo autolink list
+const GH_NESTED = new Set(['autolink', 'gitignore', 'license', 'deploy-key']);
+const GH_VALUE_FLAGS = new Set(['-R', '--repo', '--hostname']);
 // gh api 用的 HTTP 方法：-X / --method 写了就用它；没写时带 -f / -F / --field / --raw-field / --input 的 gh 默认 POST，其余 GET
 function ghApiMethod(args) {
   let method = null;
@@ -114,41 +117,67 @@ function ghApiMethod(args) {
   }
   return String(method || (body ? 'POST' : 'GET')).toUpperCase();
 }
+// graphql 的请求体能不能从命令行确认是只读查询：有内联的 query=…（以 query 或 { 开头、没有 mutation），而且没有 --input、没有 query=@文件
+function graphqlReadOnly(rest) {
+  if (rest.some(a => a === '--input' || a.startsWith('--input='))) return false;
+  const queries = rest.map(a => a.replace(/^(?:--(?:raw-)?field=|-[fF])/, '')).filter(a => /^query=/.test(a)).map(a => a.slice(6).trim());
+  return queries.length > 0 && queries.every(q => !q.startsWith('@') && /^(?:query\b|\{)/.test(q) && !/\bmutation\b/.test(q));
+}
 function ghAction(tokens) {
-  const args = tokens.slice(1);
-  const group = args.find(a => !a.startsWith('-'));
+  // 去掉开头的全局选项（-R o/r 的值一起跳过），剩下「命令组 动词 …」
+  const words = [];
+  for (let i = 1; i < tokens.length; i++) {
+    if (GH_VALUE_FLAGS.has(tokens[i])) i++;
+    else if (!tokens[i].startsWith('-')) words.push(tokens[i]);
+  }
+  const [group, verb, sub] = words;
   if (!group || GH_LOCAL.has(group)) return null;
+  if (!GH_GROUPS.has(group)) return 'gh 扩展或别名（看不出它会做什么）';
   if (group === 'api') {
-    const rest = args.slice(args.indexOf('api') + 1);
+    const rest = tokens.slice(tokens.indexOf('api') + 1);
     if (ghApiMethod(rest) === 'GET') return null;
-    // graphql 一律是 POST：只有改东西的 mutation 才算写
-    if (rest.some(a => a === 'graphql') && !rest.some(a => /\bmutation\b/.test(a))) return null;
+    if (rest.includes('graphql')) return graphqlReadOnly(rest) ? null : 'GitHub 远端写操作（graphql 请求体看不出是只读查询）';
     return rest.some(a => /\/merges?(?:$|[/?])/.test(a)) ? '合并' : 'GitHub 远端写操作';
   }
-  const verb = args.slice(args.indexOf(group) + 1).find(a => !a.startsWith('-'));
-  if (!verb || GH_READ.has(verb)) return null;
+  if (!verb) return null;
+  if (group === 'extension') return ['list', 'search', 'browse'].includes(verb) ? null : verb === 'exec' ? 'gh 扩展（看不出它会做什么）' : '装机（装或改 gh 扩展）';
+  const action = GH_NESTED.has(verb) ? sub : verb;
+  if (!action || GH_READ.has(action)) return null;
   if (group === 'pr' && verb === 'merge') return '合并';
   if (group === 'pr' && verb === 'create') return '开 PR';
   return group === 'release' ? '发布' : 'GitHub 远端写操作';
+}
+// 参数只是文字的只读命令：里面出现 merge_act.py、publish 这些字眼不算执行
+const TEXT_COMMANDS = new Set(['echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'head', 'tail', 'sed', 'awk', 'wc', 'less', 'more', 'diff', 'find', 'file', 'stat', 'which', 'cd', 'test', '[', 'true', 'git']);
+// 除 git、gh 和只读文本命令之外，参数里出现落地入口就算，不猜哪个参数才是被执行的脚本：
+// 解释器带值的选项（node -r x、python3 -W ignore）、env、corepack、npx 这些启动方式数不完，认不出就按最坏情况算
+function scanned(tokens) {
+  if (TEXT_COMMANDS.has(path.basename(tokens[0]))) return null;
+  const names = new Set(tokens.map(t => path.basename(t)));
+  const has = (...xs) => xs.some(x => names.has(x));
+  return { names, has, arg: (...xs) => xs.some(x => tokens.includes(x)) };
 }
 export function landingAction(tokens) {
   if (!tokens.length) return null;
   const cmd = path.basename(tokens[0]);
   if (gitArgs(tokens)?.sub === 'push') return '推送';
   if (cmd === 'gh') return ghAction(tokens);
-  const { name, rest } = scriptOf(tokens);
-  if (name === 'merge_act.py') return '交合并执行器';
-  if ((name === 'install.mjs' || name === 'global-instructions.mjs') && rest.includes('--apply')) return '装机';
-  if (name === 'owner-ledger.mjs' && rest[0] === 'resume') return '解除暂停';
-  if (['npm', 'pnpm', 'yarn', 'bun'].includes(cmd) && tokens.includes('publish')) return '发布';
-  if (cmd === 'launchctl' && ['load', 'bootstrap', 'kickstart', 'enable'].includes(tokens[1])) return '装载后台任务';
   if (['rm', 'mv', 'unlink', 'trash'].includes(cmd) && tokens.some(t => t.includes(PAUSE_FILE))) return '解除暂停';
+  const s = scanned(tokens);
+  if (!s) return null;
+  if (s.has('merge_act.py')) return '交合并执行器';
+  if (s.has('install.mjs', 'global-instructions.mjs') && s.arg('--apply')) return '装机';
+  if (s.has('owner-ledger.mjs') && s.arg('resume')) return '解除暂停';
+  if (s.has('npm', 'pnpm', 'yarn', 'bun') && s.arg('publish')) return '发布';
+  if (s.has('launchctl') && s.arg('load', 'bootstrap', 'kickstart', 'enable')) return '装载后台任务';
+  if (s.has('gh')) return ghAction(tokens.slice(tokens.findIndex(t => path.basename(t) === 'gh')));
+  if (s.has('git') && s.arg('push')) return '推送';
   return null;
 }
 // 这一段是不是在按下暂停（owner-ledger.mjs pause …）：同一条命令里它后面的几段按暂停算
 const startsPause = tokens => {
-  const { name, rest } = scriptOf(tokens);
-  return name === 'owner-ledger.mjs' && rest[0] === 'pause';
+  const s = scanned(tokens);
+  return Boolean(s && s.has('owner-ledger.mjs') && s.arg('pause'));
 };
 const pausedReason = (act, note) =>
   `已拦下：自主执行已全局暂停（${note || '没写原因'}），暂停期间不推送、不开 PR、不合并、不装机、不发布、不往 GitHub 写任何东西，这条命令是「${act}」。` +
@@ -196,14 +225,15 @@ function leakReason(verb, src, leak) {
 // 返回 { decision: 'deny', reason } 或 null（不管）。deny：强推或删除 main/master；推送会带出本地 main 没推的提交（#76）。
 // paused：全局暂停开关里的说明（没暂停是 null）；暂停时落地动作一律 deny。
 // currentBranch(dir) 用来判断没写分支名、或写 HEAD 时推的是哪个分支；leakedCommits(dir, src) 查 src 带着本地 main 的哪些没推的提交。
-export function decide(command, { cwd, currentBranch = defaultCurrentBranch, leakedCommits = defaultLeakedCommits, paused = null, depth = 0 } = {}) {
+// state 是整条命令（含 bash -c、喂给 shell 的 heredoc 里的内层命令）共用的：内层按下暂停，外层后面几段也看得到。
+export function decide(command, { cwd, currentBranch = defaultCurrentBranch, leakedCommits = defaultLeakedCommits, paused = null, depth = 0, state = { paused } } = {}) {
   // 只看真正会执行的命令（挂起 8，2026-11-20）：heredoc 正文、引号里的提交说明和 PR 正文是文本，
   // 里面写着 git push -f 也不拦。heredoc 喂给 shell 的（cat <<EOF | bash、bash <<EOF）正文就是命令，照样判断。
   const { text, bodies } = splitHeredocs(command);
   if (depth < 3)
     for (const { opener, body } of bodies) {
       if (!segments(opener).some(feedsShell)) continue;
-      const inner = decide(body, { cwd, currentBranch, leakedCommits, paused, depth: depth + 1 });
+      const inner = decide(body, { cwd, currentBranch, leakedCommits, state, depth: depth + 1 });
       if (inner) return inner;
     }
   let dirNow = cwd;
@@ -217,14 +247,14 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
     // bash -c "…"、sh -c "…"：拆出里面那条命令再判断
     if (tokens.length && SHELLS.has(path.basename(tokens[0])) && depth < 3) {
       const i = tokens.findIndex((t, k) => k > 0 && /^-[a-z]*c[a-z]*$/.test(t));
-      const inner = i > 0 && tokens[i + 1] !== undefined ? decide(tokens[i + 1], { cwd: dirNow, currentBranch, leakedCommits, paused, depth: depth + 1 }) : null;
+      const inner = i > 0 && tokens[i + 1] !== undefined ? decide(tokens[i + 1], { cwd: dirNow, currentBranch, leakedCommits, state, depth: depth + 1 }) : null;
       if (inner) return inner;
       continue;
     }
-    if (tokens.length && startsPause(tokens)) paused ??= '这条命令里刚按下暂停';
-    if (paused !== null) {
+    if (tokens.length && startsPause(tokens)) state.paused ??= '这条命令里刚按下暂停';
+    if (state.paused !== null) {
       const act = landingAction(tokens);
-      if (act) return { decision: 'deny', reason: pausedReason(act, paused) };
+      if (act) return { decision: 'deny', reason: pausedReason(act, state.paused) };
     }
     // gh pr create：开 PR 的分支带着本地 main 没推的提交就拒绝（gh 会顺手把分支推上去）
     if (tokens.length >= 3 && path.basename(tokens[0]) === 'gh' && tokens[1] === 'pr' && tokens[2] === 'create') {

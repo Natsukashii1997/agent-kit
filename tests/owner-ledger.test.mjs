@@ -24,6 +24,14 @@ test('摘要：只读窗口内的行，按项目计数，碰到界面、已定�
   assert.equal(text[2], '- niuma-home｜首页界面的空状态换了说法｜因为：理由｜撤回：git revert x');
   assert.match(digest([{ ...row(1, '/w/postpane', '日志按天切'), paused: true }], 1)[2], /^- 【暂停期间】postpane｜日志按天切/);
   assert.match(digest([], 7)[0], /近 7 天账本里没有/);
+  // 账本在但读不出（这里做成目录）：不能显示成「没有代你定的事」（AK215-P2-09）；账本还不存在才算没有
+  const bad = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-ledger-'));
+  assert.equal(readLedger(bad, { now: NOW }).unreadable, undefined);
+  fs.mkdirSync(path.join(bad, LEDGER_FILE));
+  assert.equal(readLedger(bad, { now: NOW }).unreadable, 'EISDIR');
+  assert.deepEqual(digest(readLedger(bad, { now: NOW }), 1).map(l => /账本读不出（EISDIR）.*这不等于没有/.test(l)), [true]);
+  const cli = spawnSync(process.execPath, [TOOL], { encoding: 'utf8', env: { ...process.env, AGENT_KIT_STATE_DIR: bad } });
+  assert.match(cli.stdout, /账本读不出（EISDIR）/);
   assert.equal(projectOf('/w/niuma-home/.claude/worktrees/a'), 'niuma-home');
   assert.equal(sample(got, 2, () => 0).length, 2);
   assert.equal(sample(got, 9).length, 3);

@@ -176,7 +176,7 @@ export function tokenize(segment) {
   return tokens;
 }
 
-// 去掉开头的环境变量赋值（FOO=bar）和常见包装命令（timeout 30、nohup、command、sudo 等）。
+// 去掉开头的环境变量赋值（FOO=bar）和常见包装命令（timeout 30、nohup、command、sudo 等）。包装命令写成绝对路径（/usr/bin/env）也认。
 export function stripWrappers(tokens) {
   const t = [...tokens];
   for (;;) {
@@ -185,11 +185,12 @@ export function stripWrappers(tokens) {
       t.shift();
       continue;
     }
-    if (['nohup', 'command', 'builtin', 'noglob', 'time', 'sudo', 'exec'].includes(t[0])) {
+    const w = path.basename(t[0]);
+    if (['nohup', 'command', 'builtin', 'noglob', 'time', 'sudo', 'exec'].includes(w)) {
       t.shift();
       continue;
     }
-    if (t[0] === 'env') {
+    if (w === 'env') {
       t.shift();
       while (t.length && (/^-/.test(t[0]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t[0]))) {
         const opt = t.shift();
@@ -197,7 +198,7 @@ export function stripWrappers(tokens) {
       }
       continue;
     }
-    if (t[0] === 'timeout' || t[0] === 'nice') {
+    if (w === 'timeout' || w === 'nice') {
       t.shift();
       while (t.length && /^-|^\d/.test(t[0])) t.shift();
       continue;

@@ -270,6 +270,11 @@ test('问你的依据（#211）：类别要在名单里，依据要能核对；�
   assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜未登记，2026-12-02「侧栏按钮的说法」在对话里定的', { decided }), /不能写「未登记」/);
   assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜未登记，2026-11-20「导出只留 PDF」', { decided }), /要写在哪定的/);
   assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04「侧栏按钮的说法」', { decided: false }), /读不出，没法核对/);
+  // 第 4 轮：英文来源词整词匹配，preview 里的 pr、currently 里的 current 不算来源
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜未登记，2026-12-02「导出只留 PDF」，我在 preview 页面里看到的', { decided }), /要写在哪定的/);
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜未登记，2026-12-02「导出只留 PDF」，currently in use', { decided }), /要写在哪定的/);
+  for (const src of ['PR #12 里定的', '见 issue 里的结论', 'CURRENT.md 主线里写着', 'Vault 笔记里记的', '你在邮件里定的', '在agent-kit的PR里定的'])
+    assert.equal(basisProblem(`回复「改」。问你的依据：锁定内容｜未登记，2026-12-02「导出只留 PDF」，${src}`, { decided }), 'ok', src);
   assert.equal(basisProblem('回复「删」。问你的依据：硬清单｜删除 niuma-home 线上库里 2025 年的日报记录'), 'ok');
   assert.equal(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04「侧栏按钮的说法」'), 'ok', '项目没有登记表时只查写法');
   assert.equal(basisProblem('回复「方案 A」。问你的依据：品味｜预览：https://claude.ai/artifact/abc'), 'ok');
