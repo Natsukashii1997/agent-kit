@@ -297,15 +297,18 @@ test('合并前核对：认得 gh pr merge 和合并执行器的写法，不是�
   const { mergeTarget } = await import('../hooks/guard-git.mjs');
   const { tokenize } = await import('../hooks/lib/common.mjs');
   const t = cmd => mergeTarget(tokenize(cmd));
-  assert.deepEqual(t('gh pr merge 9 --squash'), { pr: '9', repo: null });
-  assert.deepEqual(t('gh pr merge --squash --match-head-commit abc 12 -R Owner/x'), { pr: '12', repo: 'Owner/x' });
-  assert.deepEqual(t('gh pr merge --subject "合并 7" --repo=a/b'), { pr: null, repo: 'a/b' });
+  assert.deepEqual(t('gh pr merge 9 --squash'), { pr: '9', repo: null, head: null });
+  assert.deepEqual(t('gh pr merge --squash --match-head-commit abc 12 -R Owner/x'), { pr: '12', repo: 'Owner/x', head: 'abc' });
+  assert.deepEqual(t('gh pr merge --subject "合并 7" --repo=a/b --match-head-commit=def'), { pr: null, repo: 'a/b', head: 'def' });
   assert.deepEqual(t('/usr/bin/python3 ~/.hermes/scripts/merge_act.py auto digiworld#139@0123abcd'), { repo: 'digiworld', pr: '139', head: '0123abcd' });
   // 审查 #214 P1-08：解释器参数、uv run、gh api 调合并接口都认
   assert.deepEqual(t('python3 -B -u /x/merge_act.py auto kit#7@ab12'), { repo: 'kit', pr: '7', head: 'ab12' });
   assert.deepEqual(t('uv run --quiet python3 merge_act.py auto kit#8'), { repo: 'kit', pr: '8', head: null });
-  assert.deepEqual(t('gh api -X PUT repos/Owner/kit/pulls/9/merge -f merge_method=squash'), { repo: 'Owner/kit', pr: '9' });
-  assert.deepEqual(t('gh api --method=PUT /repos/Owner/kit/pulls/10/merge'), { repo: 'Owner/kit', pr: '10' });
+  assert.deepEqual(t('gh api -X PUT repos/Owner/kit/pulls/9/merge -f merge_method=squash'), { repo: 'Owner/kit', pr: '9', head: null });
+  assert.deepEqual(t('gh api --method=PUT /repos/Owner/kit/pulls/10/merge -f sha=abc --raw-field=x=1'), { repo: 'Owner/kit', pr: '10', head: 'abc' });
+  // 第 2 轮 P1-08：GraphQL 合并接口认不出 PR，一律拦
+  assert.deepEqual(t(`gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:"x"}) { clientMutationId } }'`), { graphql: true });
+  assert.equal(t(`gh api graphql -f query='{ viewer { login } }'`), null);
   for (const cmd of ['gh pr view 9', 'gh pr create --fill', 'python3 merge_act.py status', 'echo merge_act.py auto x#1@a', 'cat merge_act.py',
     'gh api repos/Owner/kit/pulls/9/merge', 'grep -r x merge_act.py auto']) assert.equal(t(cmd), null, cmd);
 
@@ -317,13 +320,34 @@ test('合并前核对：认得 gh pr merge 和合并执行器的写法，不是�
   assert.equal(r.decision, 'deny');
   assert.match(r.reason, /^已拦下合并：.*1 项未审/);
   assert.equal(decide('bash -c "gh pr merge 13 --squash"', opts)?.decision, 'deny', 'bash -c 里的也认');
-  assert.deepEqual(seen[0], { dir: '/w/r', pr: '9', repo: null });
+  assert.deepEqual(seen[0], { dir: '/w/r', pr: '9', repo: null, head: null });
+  assert.match(decide(`gh api graphql -f query='mutation { mergePullRequest(input:{}) { x } }'`, opts).reason, /GraphQL 合并接口.*改用 gh pr merge/);
   assert.equal(seen[1].dir, '/tmp');
   assert.equal(decide('gh pr view 13', opts), null);
   // 核对本身出错：拦下，不放行（P2-04）
   const boom = decide('gh pr merge 9', { ...opts, checkMerge: () => { throw new Error('炸了'); } });
   assert.equal(boom.decision, 'deny');
   assert.match(boom.reason, /合并前核对出错（炸了），这次不放行/);
+});
+
+test('合并要锁定核对的那个完整版本：没锁、锁短 SHA、锁的不是当前版本都拦（第 2 轮 P1-10）', async () => {
+  const { lockReason } = await import('../hooks/guard-git.mjs');
+  const cur = 'a'.repeat(40);
+  assert.match(lockReason(null, cur), /没有锁定版本.*--match-head-commit.*-f sha=.*@<完整 SHA>/);
+  assert.match(lockReason('aaaaaaa', cur), /不是完整的 40 位 SHA/);
+  assert.match(lockReason('b'.repeat(40), cur), /不是 PR 当前版本 aaaaaaa：PR 又有了新提交/);
+  assert.equal(lockReason(cur, cur), null);
+});
+
+test('git -c core.hooksPath=… 推送、提交等于跳过仓库钩子，拦下（第 2 轮 P1-08）', () => {
+  const opts = onBranch('feature');
+  for (const cmd of ['git -c core.hooksPath=/dev/null push origin feature', 'git -c core.hookspath=/tmp/x commit -m x',
+    'git --config-env=core.hooksPath=HP push', 'git -C /w -c CORE.HOOKSPATH=/dev/null push']) {
+    const r = decide(cmd, opts);
+    assert.equal(r?.decision, 'deny', cmd);
+    assert.match(r.reason, /core\.hooksPath 会跳过仓库/);
+  }
+  for (const cmd of ['git -c user.name=x commit -m y', 'git -c core.hooksPath=/dev/null log', 'git -c core.quotePath=false status']) assert.equal(decide(cmd, opts), null, cmd);
 });
 
 test('合并前核对真跑 gh：在本地仓库按 PR 真实版本重算，正文手写的结论不算；旧清单、读不到 PR、本机没有仓库都拦下，只动文档的放行（用假的 gh）', async t => {
@@ -352,8 +376,11 @@ test('合并前核对真跑 gh：在本地仓库按 PR 真实版本重算，正�
   w('README.md', '说明\n');
   const docs = commit('docs');
   const block = (h, st = 'ok') => `<!-- change-guard:begin head=${h} status=${st} -->\n结论：可以合并\n<!-- change-guard:end -->`;
+  const { analyze, renderBlock } = await import('../git-hooks/change-guard.mjs');
+  const real = renderBlock(analyze(repo, { base, head: plain, verdicts: [] }));
   const prs = {
-    1: { number: 1, body: block(plain), headRefOid: plain, baseRefOid: base, baseRefName: 'main' },
+    1: { number: 1, body: `说明\n\n${real}\n`, headRefOid: plain, baseRefOid: base, baseRefName: 'main' },
+    6: { number: 6, body: block(plain), headRefOid: plain, baseRefOid: base, baseRefName: 'main' }, // 版本对、结论对，但清单是手写的
     2: { number: 2, body: block(asserted), headRefOid: asserted, baseRefOid: base, baseRefName: 'main' }, // 手写「可以合并」，实际 1 项未审
     3: { number: 3, body: block(base), headRefOid: plain, baseRefOid: base, baseRefName: 'main' },
     4: { number: 4, body: '只改文档', headRefOid: docs, baseRefOid: base, baseRefName: 'main' },
@@ -374,10 +401,13 @@ console.log(JSON.stringify({ ...p, url: 'https://github.com/' + r + '/pull/' + p
   process.env.AGENT_KIT_STATE_DIR = state;
   process.env.AGENT_KIT_ROSTER = path.join(dir, 'no-roster.json');
   t.after(() => { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v; });
-  const check = (pr, repoName = 'kit', at = repo) => defaultCheckMerge({ dir: at, repo: repoName, pr: String(pr) });
+  const check = (pr, repoName = 'kit', at = repo, head = (repoName === 'zzz' ? prs[1] : prs[pr])?.headRefOid) => defaultCheckMerge({ dir: at, repo: repoName, pr: String(pr), head });
   assert.equal(check(1), null);
+  assert.match(check(1, 'kit', repo, null), /没有锁定版本/, '合并命令没锁版本：拦');
+  assert.match(check(1, 'kit', repo, asserted), /不是 PR 当前版本/, '锁的是别的版本：拦');
   assert.match(check(2), /重新核对，结论是不能合并（1 项未审）/, '正文写着可以合并也不算');
   assert.match(check(3), /旧版本（[0-9a-f]{7}）生成的/);
+  assert.match(check(6), /和按当前版本重新生成的不一致/, '手写的清单不算（第 2 轮 P2-07）');
   assert.equal(check(4), null);
   assert.match(check(5), /读不到要合并的 PR（GraphQL: Could not resolve/);
   assert.match(check(1, 'zzz'), /本机找不到 Owner\/zzz 的目录/);
@@ -386,5 +416,5 @@ console.log(JSON.stringify({ ...p, url: 'https://github.com/' + r + '/pull/' + p
   process.env.AGENT_KIT_ROSTER = path.join(dir, 'roster.json');
   assert.equal(check(1, 'kit', dir), null);
   const events = fs.readFileSync(path.join(state, 'change-guard', 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-  assert.deepEqual(events.map(e => `${e.event} ${e.repo}#${e.pr}`), ['merge-checked Owner/kit#1', 'merge-denied Owner/kit#2', 'merge-denied Owner/kit#3', 'merge-checked Owner/kit#4', 'merge-denied Owner/zzz#1', 'merge-checked Owner/kit#1']);
+  assert.deepEqual(events.map(e => `${e.event} ${e.repo}#${e.pr}`), ['merge-checked Owner/kit#1', 'merge-denied Owner/kit#1', 'merge-denied Owner/kit#1', 'merge-denied Owner/kit#2', 'merge-denied Owner/kit#3', 'merge-denied Owner/kit#6', 'merge-checked Owner/kit#4', 'merge-denied Owner/zzz#1', 'merge-checked Owner/kit#1']);
 });

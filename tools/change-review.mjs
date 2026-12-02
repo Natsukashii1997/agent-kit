@@ -14,10 +14,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntry } from '../hooks/lib/common.mjs';
-import { analyze, gitIn, guardDir, logEvent, readVerdicts, renderBlock, upsertBlock } from '../git-hooks/change-guard.mjs';
+import { KIND, analyze, gitIn, guardDir, logEvent, readVerdicts, renderBlock, upsertBlock } from '../git-hooks/change-guard.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const KIND = { 'deleted-test': '测试文件被删', assertion: '断言或用例被删改', 'test-change': '原有测试内容被删改', skip: '新加跳过', snapshot: '快照被改', 'rule-off': '削弱检查', waived: '申明无法测试' };
 
 // 写代码的是哪一家：在 Claude Code 里跑（CLAUDECODE=1）是 claude；在 Codex 里跑（有 CODEX_ 开头的环境变量，CODEX_HOME 除外）是 codex；
 // 都不是（人在终端里跑）返回 null
@@ -38,7 +37,7 @@ export function reviewPrompt(a, items, log) {
     '你是独立审查方，只读不改：不要修改任何文件，不要提交。',
     `仓库 ${a.repo}，分支 ${a.branch}，本次改动从 ${a.base} 到 ${a.head}。可以用 git diff ${a.base} ${a.head}、git log ${a.base}..${a.head} 看完整改动。`,
     '',
-    '下面每一项是机器认出来的「动了原有测试或检查」：原有测试的断言或用例被删改、原有测试的其他内容或测试数据被删改、测试文件被删、新加跳过、快照被改、关掉了规则检查或换了推送前测试，或者作者申明「无法测试」、没有测试保护的改动。逐项判断：',
+    '下面每一项是机器认出来的「动了原有测试或检查」：原有测试的断言或用例被删改、原有测试的其他内容或测试数据被删改、测试文件被删、新加跳过或缩小测试范围（.only、提前返回、整个模块跳过）、快照被改、关掉或缩小了规则检查、换了推送前测试、改了 CI 或测试框架配置，或者作者申明「无法测试」、没有测试保护的改动。逐项判断：',
     '- 通过：是这次改动有意的行为变化，和提交说明写的目的一致、改法合理；或者只是测试写法调整，实际校验的行为没有变弱。',
     '- 不通过：疑似改坏了原有功能；为了让测试通过而放宽或删掉断言；「无法测试」的理由不成立，或者改动超出了最小改动。',
     '',

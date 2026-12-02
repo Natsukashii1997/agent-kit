@@ -19,6 +19,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isEntry, stateDir } from '../hooks/lib/common.mjs';
+import { DEFAULTS } from './config.mjs';
 
 export const UNTESTED_MIN = 20;
 // 认得的代码文件（不止 JS：各仓库技术栈不同，Python、Go、Swift、shell 都有）
@@ -28,13 +29,18 @@ export const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)test_[^/
 const SNAPSHOT = /(?:^|\/)__snapshots__\/|\.snap$/;
 const TEST_DIR = /(?:^|\/)(?:tests?|__tests__|specs?)\//;
 // 只有这些算文档：只动它们的 PR 合并前不要求改动清单。JSON、YAML、配置、样式、SQL 都不算文档
-const DOC_EXTS = ['.md', '.markdown', '.txt', '.rst', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.pdf'];
+const DOC_EXTS = ['.md', '.markdown', '.txt', '.rst'];
+// 图片、PDF 只在文档目录里才算文档；public/、src/assets/ 里的是产品界面素材（#214 第 2 轮 P2-09）
+const DOC_MEDIA = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.pdf'];
+const DOC_DIR = /(?:^|\/)docs?\//;
 const COMMENT = /^\s*(?:\/\/|#|\/\*|\*|--\s|<!--)/;
 const JS_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.vue', '.svelte']);
 export const HOOKS_JSON = 'scripts/hooks.json';
 // 断言和用例声明：node:test / assert、Jest / Vitest、pytest / unittest、Go、XCTest、bats
 const ASSERT = /\bassert\w*\s*[.(]|\bexpect\s*\(|\.(?:not\.)?to(?!String|Fixed|LowerCase|UpperCase|ISOString|JSON|Locale|Precision|Sorted|Reversed|Spliced|Array)[A-Z]\w*\s*\(|\.to\.(?:be|equal|eql|have|deep|include|match|throw|not)\b|\.should\b|\bself\.assert\w*\s*\(|\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail)\w*\s*\(|\bXCTAssert\w*\s*\(|\bassert\s|\[\s*"?\$status"?\s*-eq/;
 const CASE = /^\s*(?:(?:test|it|describe|suite)(?:\.\w+)?\s*\(|(?:async\s+)?def\s+test_\w*|func\s+Test\w*\s*\(|func\s+test\w*\s*\(|@test\s)/;
+// 新加的行让原有测试少跑或不跑：只跑某一个（.only、fit）、整个模块跳过（pytestmark = pytest.mark.skip）、测试里提前返回
+const NARROW = /\b(?:test|it|describe|suite)\.only\s*\(|\bf(?:it|describe)\s*\(|\bpytest\.mark\.(?:skip|xfail)|^\s*(?:if\b.*)?\breturn\b\s*;?\s*\}?\s*$/;
 const SKIP = /\b(?:test|it|describe|suite)\.(?:skip|todo)\s*\(|\bx(?:it|describe|test)\s*\(|\{\s*skip\s*:\s*(?!false)|@pytest\.mark\.(?:skip|xfail)|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.skip|\.skipTest\s*\(|\bt\.Skip\w*\s*\(|\bskip\s+["']|\bXCTSkip/;
 const WAIVER = /^\s*无法测试[：:]\s*(\S+)\s*(.*)$/;
 // 太泛的文件名用上一级目录名去认（index.js 认成它所在目录的名字）
@@ -44,7 +50,7 @@ const norm = s => s.trim().replace(/\s+/g, ' ');
 export const isTest = file => SNAPSHOT.test(file) || (TEST_FILE.test(file) && CODE_EXTS.includes(path.extname(file)));
 export const isSnapshot = file => SNAPSHOT.test(file);
 export const isCode = file => CODE_EXTS.includes(path.extname(file));
-export const isDoc = file => DOC_EXTS.includes(path.extname(file).toLowerCase());
+export const isDoc = file => DOC_EXTS.includes(path.extname(file).toLowerCase()) || (DOC_MEDIA.includes(path.extname(file).toLowerCase()) && DOC_DIR.test(file));
 // 测试文件，加上测试目录下的数据文件（夹具、期望值表）
 export const isTestAsset = file => !isDoc(file) && (isTest(file) || TEST_DIR.test(file));
 
@@ -130,13 +136,15 @@ const diffOf = (git, base, head, files) => parseDiff(git('diff', '-U0', '--no-co
 // 动了原有测试的地方。返回 [{ kind, file, line, text }]，
 // kind：deleted-test | assertion | test-change | skip | snapshot | rule-off
 export function behaviorChanges(git, base, head, files = changedFiles(git, base, head)) {
-  const items = ruleChanges(git, base, head, files);
+  const items = [...ruleChanges(git, base, head, files), ...infraChanges(git, base, head, files)];
   const tests = files.filter(f => [f.old, f.path].some(p => p && isTestAsset(p)));
   if (!tests.length) return items;
   const diffs = diffOf(git, base, head, [...new Set(tests.flatMap(f => [f.old, f.path].filter(Boolean)))]);
-  // 挪了位置的不算：删掉的行在测试里新加的行中原样出现（忽略缩进和多余空格）。按次数抵，一条新行只抵一条删掉的行
+  // 挪了位置的不算：删掉的行在测试文件里新加的行中原样出现（忽略缩进和多余空格）。按次数抵，一条新行只抵一条删掉的行；
+  // 只认会跑的测试里的新行：原有的测试文件，或新建的、里面写了用例的测试文件；写进辅助文件、数据文件的不算挪（#214 第 2 轮 P2-02）
   const moved = new Map();
-  for (const d of diffs) for (const a of d.added) moved.set(norm(a.text), (moved.get(norm(a.text)) || 0) + 1);
+  const runs = d => d.path && isTest(d.path) && (d.old || d.added.some(a => CASE.test(a.text)));
+  for (const d of diffs) if (runs(d)) for (const a of d.added) moved.set(norm(a.text), (moved.get(norm(a.text)) || 0) + 1);
   const take = text => {
     const k = norm(text);
     if (!k) return true;
@@ -165,22 +173,63 @@ export function behaviorChanges(git, base, head, files = changedFiles(git, base,
       else if (!COMMENT.test(r.text) && /[\p{L}\p{N}]/u.test(r.text)) other.push(r); // 只剩括号、标点的行（});）不算
     }
     if (other.length) items.push({ kind: 'test-change', file: d.old, line: other[0].line, text: `删改原有测试内容 ${other.length} 行，第一行：${norm(other[0].text)}` });
-    for (const a of d.added) if (SKIP.test(a.text)) items.push({ kind: 'skip', file, line: a.line, text: norm(a.text) });
+    for (const a of d.added) if (SKIP.test(a.text) || NARROW.test(a.text)) items.push({ kind: 'skip', file, line: a.line, text: norm(a.text) });
   }
   return items;
 }
 
-// scripts/hooks.json（共用钩子的仓库设置）：关掉规则检查、换掉推送前测试，都算削弱检查，要送审
+// scripts/hooks.json（共用钩子的仓库设置）：关掉规则检查、缩小检查范围、换掉推送前测试，都算削弱检查，要送审。
+// 按生效值比（没写的键取默认值）：清单类的键，往哪个方向改算削弱见 WEAKEN（多跳过的目录、少扫的目录）；其他键改了就算
 function hooksConfig(git, rev) {
   try { return JSON.parse(git('show', `${rev}:${HOOKS_JSON}`)); } catch { return {}; }
 }
+const WEAKEN = { off: 'add', skipDirs: 'add', allowedDeps: 'add', mobileOk: 'add', scan: 'remove', scanSh: 'remove', exts: 'remove' };
 export function ruleChanges(git, base, head, files) {
   if (!files.some(f => f.path === HOOKS_JSON || f.old === HOOKS_JSON)) return [];
   const [before, after] = [hooksConfig(git, base), hooksConfig(git, head)];
-  const off = c => (c.checkRules === false ? ['全部规则检查'] : Array.isArray(c.checkRules?.off) ? c.checkRules.off : []);
-  const items = off(after).filter(r => !off(before).includes(r)).map(r => ({ kind: 'rule-off', file: HOOKS_JSON, line: 0, text: `关掉了规则检查：${r}` }));
+  const item = text => ({ kind: 'rule-off', file: HOOKS_JSON, line: 0, text });
+  const items = [];
+  if (before.checkRules !== false && after.checkRules === false) items.push(item('关掉了规则检查：全部规则检查'));
+  else if (after.checkRules !== false) {
+    const eff = c => ({ ...DEFAULTS.checkRules, ...(c.checkRules && typeof c.checkRules === 'object' ? c.checkRules : {}) });
+    const [b, a] = [eff(before), eff(after)];
+    for (const key of new Set([...Object.keys(b), ...Object.keys(a)])) {
+      if (key === '说明' || JSON.stringify(b[key]) === JSON.stringify(a[key])) continue;
+      const dir = WEAKEN[key];
+      if (dir && Array.isArray(b[key]) && Array.isArray(a[key])) {
+        const moved = dir === 'add' ? a[key].filter(x => !b[key].includes(x)) : b[key].filter(x => !a[key].includes(x));
+        if (moved.length) items.push(item(key === 'off' ? `关掉了规则检查：${moved.join('、')}` : `规则检查的 ${key} ${dir === 'add' ? '加了' : '去掉了'}：${moved.join('、')}`));
+      } else items.push(item(`规则检查的 ${key} 从 ${JSON.stringify(b[key])} 改成 ${JSON.stringify(a[key])}`));
+    }
+  }
   if ((before.prePushTests ?? null) !== (after.prePushTests ?? null))
-    items.push({ kind: 'rule-off', file: HOOKS_JSON, line: 0, text: `推送前测试从 ${JSON.stringify(before.prePushTests ?? '默认')} 改成 ${JSON.stringify(after.prePushTests ?? '默认')}` });
+    items.push(item(`推送前测试从 ${JSON.stringify(before.prePushTests ?? '默认')} 改成 ${JSON.stringify(after.prePushTests ?? '默认')}`));
+  return items;
+}
+
+// 决定跑哪些测试、怎么跑的地方被改了（#214 第 2 轮 P1-07）：CI 工作流、测试框架配置的原有文件被改或删；
+// package.json 里原有的脚本被改或删；pyproject.toml 的 [tool.pytest…] 段变了。新加的不算（不削弱原有检查）
+const TEST_CONFIG = /(?:^|\/)(?:\.github\/workflows\/[^/]+\.ya?ml|(?:jest|vitest|playwright|karma|cypress|ava|nyc)\.config\.\w+|\.mocharc(?:\.\w+)?|\.c8rc(?:\.json)?|pytest\.ini|tox\.ini|setup\.cfg|noxfile\.py|conftest\.py)$/;
+const showAt = (git, rev, file) => { try { return git('show', `${rev}:${file}`); } catch { return null; } };
+export function infraChanges(git, base, head, files) {
+  const items = [];
+  for (const f of files) {
+    const file = f.old || f.path;
+    if (!f.old) continue;
+    const gone = f.status === '删除';
+    const item = text => items.push({ kind: 'test-infra', file, line: 0, text });
+    if (TEST_CONFIG.test(file) && !isTestAsset(file)) item(gone ? '测试或 CI 配置被删除' : f.path !== f.old ? `测试或 CI 配置改名成 ${f.path}` : '测试或 CI 配置被修改');
+    else if (path.basename(file) === 'package.json') {
+      const scripts = rev => { try { return JSON.parse(showAt(git, rev, rev === base ? f.old : f.path) ?? '{}').scripts || {}; } catch { return {}; } };
+      const [b, a] = [scripts(base), gone ? {} : scripts(head)];
+      const changed = Object.keys(b).filter(k => a[k] !== b[k]);
+      if (changed.length) item(`package.json 原有脚本被改或删：${changed.join('、')}`);
+    } else if (path.basename(file) === 'pyproject.toml') {
+      const pytest = text => (String(text ?? '').match(/^\[tool\.pytest[^\]]*\][\s\S]*?(?=^\[(?!tool\.pytest)|(?![\s\S]))/gm) || []).join('\n').trim();
+      const [b, a] = [pytest(showAt(git, base, f.old)), gone ? '' : pytest(showAt(git, head, f.path))];
+      if (b && b !== a) item('pyproject.toml 的 pytest 设置被改');
+    }
+  }
   return items;
 }
 
@@ -228,24 +277,57 @@ function covered(git, base, head, f) {
   let hits = '';
   try { hits = git('grep', '-l', '-w', '-F', '-e', probe, at, '--'); } catch { return false; } // 没有命中时 git grep 退出 1
   return hits.split('\n').map(l => l.slice(at.length + 1)).filter(p => p && p !== f.old && isTest(p))
-    .some(p => { try { return refersTo(git('show', `${at}:${p}`), f.old); } catch { return false; } });
+    .some(p => { try { return refersTo(git('show', `${at}:${p}`), f.old, p); } catch { return false; } });
 }
 
-// 测试文本里有没有引用这个代码文件。注释、用例描述里提到名字不算
-export function refersTo(text, file) {
+// 测试文件 from（仓库里的路径）有没有引用代码文件 file。注释、用例描述里提到名字不算；
+// 按引用的真实路径认，别的目录里同名的模块不算（#214 第 2 轮 P1-05）。认不准的写法不算有保护，宁可拦错
+const SPEC = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"`])([^'"`\n]+)\1/g;
+const noExt = p => p.slice(0, p.length - path.posix.extname(p).length);
+const tail = (p, n) => p.split('/').slice(-n).join('/');
+export function refersTo(text, file, from) {
   const ext = path.extname(file);
-  const probe = probeName(file);
-  const esc = probe.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const lines = text.split('\n').filter(l => !COMMENT.test(l));
+  const dir = path.posix.dirname(file);
   if (JS_EXTS.has(ext)) {
-    const generic = probe !== path.basename(file, ext); // index.js 认的是目录：'./src'、'./src/index.js'
-    const target = new RegExp(generic ? `[/'"\`]${esc}(?:/index(?:\\.\\w+)?)?['"\`]` : `[/'"\`]${esc}(?:\\.\\w+)?['"\`]`);
-    // 也认带扩展名的路径字面量：按路径起子进程跑它的测试（path.join(ROOT, 'tools', 'x.mjs')）；不带扩展名的名字（describe('x')）不算
-    const literal = new RegExp(`[/'"\`]${path.basename(file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"\`]`);
-    return lines.some(l => (/\bimport\b|\brequire\s*\(|\bfrom\s*['"\`]/.test(l) && target.test(l)) || literal.test(l));
+    const index = path.basename(file, ext) === 'index'; // index.js 认的是目录：'./src'、'./src/index.js'
+    const want = new Set([noExt(file), ...(index ? [dir] : [])]);
+    const hit = spec => {
+      if (spec.startsWith('.')) return want.has(noExt(path.posix.join(path.posix.dirname(from), spec))) || want.has(path.posix.join(path.posix.dirname(from), spec));
+      // 别名、包路径（@/billing/price）：至少对上「上一级目录/文件名」两段
+      return [...want].some(w => w.includes('/') && (noExt(spec) === w || noExt(spec).endsWith(`/${tail(w, 2)}`)));
+    };
+    const imports = lines.some(l => [...l.matchAll(SPEC)].some(m => hit(m[2])));
+    // 也认带扩展名的路径字面量：按路径起子进程跑它的测试（path.join(ROOT, 'tools', 'x.mjs')）。同一行里还要有上一级目录名，
+    // 免得别处同名文件也算；不带扩展名的名字（describe('x')）不算
+    const q = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const literal = new RegExp(`[/'"\`]${q(path.basename(file))}['"\`]`);
+    const parent = dir === '.' ? null : new RegExp(`[/'"\`]${q(path.posix.basename(dir))}[/'"\`]`);
+    return imports || lines.some(l => literal.test(l) && (!parent || parent.test(l)));
   }
-  if (ext === '.py') return lines.some(l => /^\s*(?:from|import)\s/.test(l) && new RegExp(`\\b${esc}\\b`).test(l));
+  if (ext === '.py') {
+    const mod = noExt(file).split('/');
+    const fromDir = path.posix.dirname(from);
+    const hit = name => {
+      const dots = name.match(/^\.*/)[0].length;
+      if (dots) { // 相对导入：from .price import x、from ..shop.price import x
+        const up = fromDir.split('/').slice(0, fromDir === '.' ? 0 : fromDir.split('/').length - (dots - 1));
+        return [...up, ...name.slice(dots).split('.').filter(Boolean)].join('/') === noExt(file);
+      }
+      const parts = name.split('.');
+      if (parts.length > mod.length || parts.join('/') !== mod.slice(-parts.length).join('/')) return false;
+      // 只写了一段（import price）：测试要在这个模块所在目录或它的子目录里（同目录或 tests/ 子目录，靠 sys.path 导入）
+      return parts.length >= 2 || dir === '.' || fromDir === dir || fromDir.startsWith(`${dir}/`);
+    };
+    return lines.some(l => {
+      const m = l.match(/^\s*from\s+([\w.]+)\s+import\s+(.+)$/);
+      if (m) return hit(m[1]) || m[2].split(',').some(n => hit(`${m[1]}${m[1].endsWith('.') ? '' : '.'}${n.trim().split(/\s+/)[0].replace(/[()]/g, '')}`));
+      const im = l.match(/^\s*import\s+(.+)$/);
+      return Boolean(im) && im[1].split(',').some(n => hit(n.trim().split(/\s+/)[0]));
+    });
+  }
   // 其他语言（shell、Swift、Ruby…）引用写法各异：非注释行里出现名字就算
+  const esc = probeName(file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return lines.some(l => new RegExp(`(?:^|[^\\w-])${esc}(?:$|[^\\w-])`).test(l));
 }
 
@@ -342,7 +424,7 @@ const END = '<!-- change-guard:end -->';
 const FILE_ROWS = 150;
 const ITEM_ROWS = 60;
 const code = s => `\`${String(s).replace(/`/g, "'")}\``;
-const KIND = { 'deleted-test': '测试文件被删', assertion: '断言或用例被删改', 'test-change': '原有测试内容被删改', skip: '新加跳过', snapshot: '快照被改', 'rule-off': '削弱检查', waived: '申明无法测试' };
+export const KIND = { 'deleted-test': '测试文件被删', assertion: '断言或用例被删改', 'test-change': '原有测试内容被删改', skip: '新加跳过或缩小测试范围', snapshot: '快照被改', 'rule-off': '削弱检查', 'test-infra': '测试或 CI 配置被改', waived: '申明无法测试' };
 
 export function renderBlock(a) {
   const add = a.files.reduce((n, f) => n + (f.added || 0), 0);
@@ -386,7 +468,7 @@ export function upsertBlock(body, block) {
 
 // 合并前核对 PR（hooks/guard-git.mjs 和数字分身的合并执行器用）。不信 PR 正文写的结论：在本地仓库 dir 里按 PR 的真实基线
 // （baseRefOid 和 PR 版本的共同提交）和当前版本 headRefOid 重算一遍，审查结论从本机记录里现读。正文里的清单只要求在、
-// 而且是当前版本生成的（给人看）。只动文档的不要求。pr：{ repo, number, body, headRefOid, baseRefOid, baseRefName }。
+// 而且和按当前版本重新生成的一字不差（给人看的清单不能手写）。只动文档的不要求。pr：{ repo, number, body, headRefOid, baseRefOid, baseRefName }。
 // 返回 null（放行）或拒绝的原因
 export function mergeCheck({ dir, pr, verdicts = readVerdicts() }) {
   const how = '在这个 PR 的分支上跑 node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs pr（有未审的项先跑同目录的 review）';
@@ -395,7 +477,8 @@ export function mergeCheck({ dir, pr, verdicts = readVerdicts() }) {
   const local = repoId(git, dir);
   if (pr.repo && local.toLowerCase() !== String(pr.repo).toLowerCase()) return `本地目录 ${dir} 是 ${local} 的，不是 PR 所在的 ${pr.repo}，没法核对改动`;
   const has = oid => { try { git('cat-file', '-e', `${oid}^{commit}`); return true; } catch { return false; } };
-  const fetch = ref => { try { git('fetch', '-q', '--no-tags', 'origin', ref); } catch {} };
+  // 取对象限 10 秒：卡住的 fetch 会让钩子被宿主超时杀掉，那时命令照常执行（#214 第 2 轮 P2-04）
+  const fetch = ref => { try { execFileSync('git', ['fetch', '-q', '--no-tags', 'origin', ref], { cwd: dir, stdio: 'ignore', timeout: 10000 }); } catch {} };
   if (!has(pr.headRefOid) && pr.number) fetch(`refs/pull/${pr.number}/head`);
   if (!has(pr.baseRefOid)) fetch(pr.baseRefName ? `refs/heads/${pr.baseRefName}` : pr.baseRefOid);
   const missing = [pr.headRefOid, pr.baseRefOid].filter(o => !has(o));
@@ -407,6 +490,9 @@ export function mergeCheck({ dir, pr, verdicts = readVerdicts() }) {
   const block = parseBlock(pr.body);
   if (!block) return `PR 正文没有脚本生成的改动清单。${how}`;
   if (block.head !== pr.headRefOid) return `PR 正文的改动清单是旧版本（${block.head.slice(0, 7) || '没写版本'}）生成的，PR 现在是 ${pr.headRefOid.slice(0, 7)}。${how}`;
+  // 整块要和按当前版本、当前审查结论重新生成的一字不差：手写或改过的清单、生成后又有新审查结论的，都要重新生成（#214 第 2 轮 P2-07）
+  const tidy = t => t.replace(/\r\n/g, '\n').split('\n').map(l => l.trimEnd()).join('\n').trim();
+  if (tidy(block.text) !== tidy(renderBlock(a))) return `PR 正文的改动清单和按当前版本重新生成的不一致（被改过，或生成之后又有了新的审查结论）。${how}`;
   return null;
 }
 

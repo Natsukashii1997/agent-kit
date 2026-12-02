@@ -442,7 +442,7 @@ export function summarizeBreakage(root, now, { git = defaultGit, days = 7, dir =
   for (const c of reverts.slice(0, 10)) lines.push(`- ${c.project} 回滚 \`${c.hash.slice(0, 7)}\`「${c.subject.slice(0, 60)}」`);
   for (const x of regressions.slice(0, 10)) lines.push(`- ${x.project} 修复 \`${x.fix.hash.slice(0, 7)}\`「${x.fix.subject.slice(0, 50)}」改的是 ${x.culprits.slice(0, 3).map(c => `\`${c.hash.slice(0, 7)}\`「${c.subject.slice(0, 40)}」`).join('、')}${x.culprits.length > 3 ? ` 等 ${x.culprits.length} 次改动` : ''}重写过的旧代码`);
   if (broken > 20) lines.push(`- 另有 ${broken - 20} 次没列出`);
-  lines.push('', summarizeGuard(dir, now, days), '', '怎么用这个数（只作材料，照「提案 7 天收口」定）：连续两周高于 10%，提议收紧授权（如降低「没有测试保护」的行数阈值）；连续四周低于 3%，可以提议放宽。');
+  lines.push('', summarizeGuard(dir, now, days), '', '怎么用这个数：是探索性的代理指标（正常回滚、多次修同一处会高估，修复没写清、超过 30 天才修会低估），只看趋势；先攒够几周实际数据，再拿它当提案材料（照「提案 7 天收口」定），不据它直接调整授权。');
   return lines;
 }
 

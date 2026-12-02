@@ -8,10 +8,12 @@
 // 推送前检查（#76）：推的不是 main/master 的 `git push`、`gh pr create`，如果要推的分支带着本地 main 上
 // 还没推到 origin/main 的提交，就拒绝（2026-10-27 digital-twin 从本地 main 拉 PR 分支，把别的会话没推的提交一起推上了 GitHub）。
 // 只看本机已有的引用、不 fetch；没有 origin/main、分离头指针、不在仓库里、git 出错都不拦。
-// 跳过钩子（复盘 P6，2026-11-20）：git push --no-verify、git commit --no-verify / -n 一律拒绝，钩子是各仓库的必经检查。
+// 跳过钩子（复盘 P6，2026-11-20）：git push --no-verify、git commit --no-verify / -n、git -c core.hooksPath=… push / commit 一律拒绝，
+// 钩子是各仓库的必经检查。
 // 合并前核对（agent-kit#210，全局规则「代码库归你」的机器兜底）：交合并执行器（merge_act.py auto）、gh pr merge、
 // gh api 调合并接口之前，在本地仓库里按 PR 的真实基线和当前版本重算改动（不信 PR 正文写的结论）：没有测试保护的大改要已补测试，
-// 动了原有测试或检查的项要已由另一家模型审过且通过，PR 正文要有当前版本生成的改动清单；只动文档的 PR 不要求。
+// 动了原有测试或检查的项要已由另一家模型审过且通过，PR 正文的改动清单要和按当前版本重新生成的一字不差；只动文档的 PR 不要求。
+// 合并命令必须锁定核对的那个完整版本（--match-head-commit、-f sha=、@SHA），GraphQL 合并接口一律拦。
 // 判定在 git-hooks/change-guard.mjs 的 mergeCheck。读不到 PR、找不到本地仓库、核对本身出错，一律拦下（合并宁可拦错）；
 // 不经会话的合并（飞书卡片、合并官巡视补合）由合并执行器自己调同一个判定。
 // 合并前核对出错一律拦下；其余地方出错时不拦（退出码 1，hook 默认放行），只往 stderr 写原因；`node tools/doctor.mjs` 会自检这个 hook。
@@ -32,13 +34,16 @@ function gitArgs(tokens) {
   if (!tokens.length || path.basename(tokens[0]) !== 'git') return null;
   let i = 1;
   let dir = null;
+  const configs = []; // git -c 键=值、--config-env 键=变量：只记键名，判断有没有改钩子路径
   while (i < tokens.length && tokens[i].startsWith('-')) {
     const tok = tokens[i];
     if (tok === '-C') dir = tokens[i + 1];
+    if (tok === '-c' || tok === '--config-env') configs.push(String(tokens[i + 1] ?? '').split('=')[0].toLowerCase());
+    else if (tok.startsWith('--config-env=')) configs.push(tok.slice('--config-env='.length).split('=')[0].toLowerCase());
     if (GIT_OPTS_WITH_VALUE.has(tok)) i += 2;
     else i += 1;
   }
-  return { sub: tokens[i], args: tokens.slice(i + 1), dir };
+  return { sub: tokens[i], args: tokens.slice(i + 1), dir, configs };
 }
 
 function parsePush(args) {
@@ -75,10 +80,12 @@ const feedsShell = seg => {
   return t.length > 0 && SHELLS.has(path.basename(t[0])) && !t.slice(1).some(a => /^-[a-z]*c[a-z]*$/.test(a)) && !t.slice(1).some(a => !a.startsWith('-'));
 };
 
-// 跳过仓库钩子：git push --no-verify、git commit --no-verify / -n（commit 的 -n 就是 --no-verify；push 的 -n 是演练，不管）。
+// 跳过仓库钩子：git push --no-verify、git commit --no-verify / -n（commit 的 -n 就是 --no-verify；push 的 -n 是演练，不管）、
+// git -c core.hooksPath=… push / commit（换掉钩子目录，同样不跑仓库钩子，#214 审查 P1-08）。
 // 各仓库的 pre-push、commit-msg 钩子是必经检查（复盘 P6，常浩 2026-11-20 批），一句 --no-verify 就能绕过，所以拦下
-export function skipsHooks(sub, args) {
+export function skipsHooks(sub, args, configs = []) {
   if (sub !== 'push' && sub !== 'commit') return false;
+  if (configs.includes('core.hookspath')) return true;
   for (const a of args) {
     if (a === '--') break;
     if (a === '--no-verify') return true;
@@ -86,7 +93,7 @@ export function skipsHooks(sub, args) {
   }
   return false;
 }
-const NO_VERIFY_REASON = '已拦下：--no-verify 会跳过仓库的提交前、推送前检查（规则检查和测试）。检查不过就修到过；钩子本身有问题就修钩子。确需跳过请常浩本人在终端里操作。';
+const NO_VERIFY_REASON = '已拦下：--no-verify 或 -c core.hooksPath 会跳过仓库的提交前、推送前检查（规则检查和测试）。检查不过就修到过；钩子本身有问题就修钩子。确需跳过请常浩本人在终端里操作。';
 
 // gh pr create 开的是哪个分支：--head / -H 写了就用它（owner:branch 取冒号后面），没写就是当前分支
 function prHead(tokens) {
@@ -99,27 +106,39 @@ function prHead(tokens) {
 }
 const branchOf = ref => String(ref).replace(/^refs\/heads\//, '').replace(/^[^:]*:/, '');
 
-// 要合并的是哪个 PR：gh pr merge [<号|链接|分支>] [--repo R]；gh api 调合并接口（-X PUT repos/<仓库>/pulls/<号>/merge）；
-// 合并执行器 merge_act.py auto <仓库>#<号>@<版本>（前面可以是 python 加解释器参数、uv run）。
-// 不是合并命令返回 null；gh pr merge 没写号时 pr 为 null（合并当前分支的 PR）
+// 要合并的是哪个 PR、锁定哪个版本（head）：gh pr merge [<号|链接|分支>] [--repo R] --match-head-commit <版本>；
+// gh api 调合并接口（-X PUT repos/<仓库>/pulls/<号>/merge -f sha=<版本>）；合并执行器 merge_act.py auto <仓库>#<号>@<版本>
+// （前面可以是 python 加解释器参数、uv run）。不是合并命令返回 null；gh pr merge 没写号时 pr 为 null（合并当前分支的 PR）；
+// gh api graphql 调合并返回 { graphql: true }。
 const GH_MERGE_VALUE = new Set(['--repo', '-R', '--subject', '-t', '--body', '-b', '--body-file', '-F', '--match-head-commit', '--author-email', '-A']);
 export function mergeTarget(tokens) {
   if (tokens.length >= 3 && path.basename(tokens[0]) === 'gh' && tokens[1] === 'pr' && tokens[2] === 'merge') {
-    let pr = null, repo = null;
+    let pr = null, repo = null, head = null;
     for (let i = 3; i < tokens.length; i++) {
       const t = tokens[i];
       if (t === '--repo' || t === '-R') repo = tokens[i + 1] ?? null;
       else if (t.startsWith('--repo=')) repo = t.slice('--repo='.length);
+      else if (t === '--match-head-commit') head = tokens[i + 1] ?? null;
+      else if (t.startsWith('--match-head-commit=')) head = t.slice('--match-head-commit='.length);
       if (GH_MERGE_VALUE.has(t)) i += 1;
       else if (!t.startsWith('-') && pr === null) pr = t;
     }
-    return { pr, repo };
+    return { pr, repo, head };
   }
   if (tokens.length >= 3 && path.basename(tokens[0]) === 'gh' && tokens[1] === 'api') {
+    // GraphQL 的 mergePullRequest 认不出是哪个 PR、锁不了版本：一律当合并拦下，改用 gh pr merge（#214 审查 P1-08）
+    if (tokens[2] === 'graphql' && tokens.some(t => /mergePullRequest|enablePullRequestAutoMerge/.test(t))) return { graphql: true };
     const hit = tokens.slice(2).map(t => t.replace(/^\/+/, '').match(/^repos\/([^/\s]+\/[^/\s]+)\/pulls\/(\d+)\/merge\/?$/)).find(Boolean);
     const method = tokens.findIndex(t => t === '-X' || t === '--method');
     const put = tokens.some(t => /^(?:-X|--method=)PUT$/i.test(t)) || (method > 0 && /^PUT$/i.test(tokens[method + 1] || ''));
-    if (hit && put) return { repo: hit[1], pr: hit[2] };
+    // 合并接口的 sha 参数（-f / -F / --field / --raw-field sha=…）：GitHub 只在 PR 当前版本等于它时才合
+    let head = null;
+    tokens.forEach((t, i) => {
+      const v = ['-f', '-F', '--field', '--raw-field'].includes(t) ? tokens[i + 1] : (t.match(/^--(?:raw-)?field=(.*)$/) || [])[1];
+      const m = String(v ?? '').match(/^sha=(.*)$/);
+      if (m) head = m[1];
+    });
+    if (hit && put) return { repo: hit[1], pr: hit[2], head };
   }
   // 只认真去跑它的写法：前面只能是 python（带解释器参数，如 -B、-u）、uv run（带它的参数）；echo 里提到它不算
   const at = tokens.findIndex(t => path.basename(t) === 'merge_act.py');
@@ -186,6 +205,7 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
       continue;
     }
     const merging = mergeTarget(tokens);
+    if (merging?.graphql) return { decision: 'deny', reason: '已拦下合并：GraphQL 合并接口认不出 PR、锁不了版本，没法做合并前核对。改用 gh pr merge <号> --match-head-commit <完整 SHA>，或交合并执行器' };
     if (merging) {
       let reason;
       try { reason = checkMerge({ dir: dirNow, ...merging }); } catch (err) { reason = `合并前核对出错（${err.message}），这次不放行`; }
@@ -202,7 +222,7 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
       continue;
     }
     const git = gitArgs(tokens);
-    if (git && skipsHooks(git.sub, git.args)) return { decision: 'deny', reason: NO_VERIFY_REASON };
+    if (git && skipsHooks(git.sub, git.args, git.configs)) return { decision: 'deny', reason: NO_VERIFY_REASON };
     if (!git || git.sub !== 'push') continue;
     const where = git.dir ? path.resolve(dirNow || '.', git.dir) : dirNow;
     let here;
@@ -294,9 +314,17 @@ export function repoDir(full, dir) {
   return null;
 }
 
+// 核对和合并之间 PR 可能又被推了新提交：合并命令必须锁定核对的那个完整版本，GitHub 只在 PR 仍是这个版本时才合（#214 审查 P1-10）
+export function lockReason(head, current) {
+  if (!head) return '合并命令没有锁定版本，核对完到真正合并之间 PR 可能又被推了新提交。gh pr merge 加 --match-head-commit <完整 SHA>；gh api 合并接口加 -f sha=<完整 SHA>；合并执行器写成 <仓库>#<号>@<完整 SHA>';
+  if (!/^[0-9a-f]{40}$/.test(head)) return `合并命令锁定的版本 ${head} 不是完整的 40 位 SHA，写完整的 PR 当前版本 ${current}`;
+  if (head !== current) return `合并命令锁定的版本 ${head.slice(0, 7)} 不是 PR 当前版本 ${String(current).slice(0, 7)}：PR 又有了新提交，按新版本重新核对、生成改动清单后再合`;
+  return null;
+}
+
 // 读 PR 的版本和正文，到本地仓库里交给 mergeCheck 重算。仓库只写短名（合并执行器的写法）时按当前 gh 账号补全。
 // 每次 gh 调用限 8 秒，hook 总超时 30 秒（tools/install.mjs）：读不到、找不到本地仓库都拦下，合并宁可拦错
-export function defaultCheckMerge({ dir, repo, pr }) {
+export function defaultCheckMerge({ dir, repo, pr, head }) {
   const gh = args => execFileSync('gh', args, { cwd: dir || '.', encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000 });
   let full = repo;
   let p;
@@ -308,8 +336,8 @@ export function defaultCheckMerge({ dir, repo, pr }) {
   }
   full = full || (String(p.url).match(/github\.com\/([^/]+\/[^/]+)\/pull\//) || [])[1];
   const local = full && repoDir(full, dir);
-  const reason = !local ? `本机找不到 ${full || '这个 PR 的仓库'} 的目录（当前目录不是它，项目名册里也没有），没法核对改动。到那个仓库的目录里再合并`
-    : mergeCheck({ dir: local, pr: { ...p, repo: full } });
+  const reason = lockReason(head, p.headRefOid) || (!local ? `本机找不到 ${full || '这个 PR 的仓库'} 的目录（当前目录不是它，项目名册里也没有），没法核对改动。到那个仓库的目录里再合并`
+    : mergeCheck({ dir: local, pr: { ...p, repo: full } }));
   logEvent({ event: reason ? 'merge-denied' : 'merge-checked', repo: full || path.basename(dir || '.'), pr: p.number, head: p.headRefOid });
   return reason;
 }

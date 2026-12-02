@@ -10,7 +10,7 @@ import path from 'node:path';
 const STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'change-guard-state-'));
 process.env.AGENT_KIT_STATE_DIR = STATE;
 process.on('exit', () => fs.rmSync(STATE, { recursive: true, force: true }));
-const { analyze, behaviorChanges, changedFiles, gitIn, isTest, mergeCheck, parseBlock, parseDiff, probeName, refersTo, renderBlock, untestedChanges, upsertBlock } = await import('../git-hooks/change-guard.mjs');
+const { analyze, behaviorChanges, changedFiles, gitIn, isDoc, isTest, mergeCheck, parseBlock, parseDiff, probeName, refersTo, renderBlock, untestedChanges, upsertBlock } = await import('../git-hooks/change-guard.mjs');
 const { checkRules } = await import('../git-hooks/check-rules.mjs');
 
 function repo(t) {
@@ -34,21 +34,34 @@ function startBranch(r) {
 }
 const lines = (n, f = i => `export const v${i} = ${i};`) => `${Array.from({ length: n }, (_, i) => f(i)).join('\n')}\n`;
 
-test('测试引用了代码文件才算有保护：注释、用例描述里提到名字不算；index.js 认目录（审查 #214 P1-05）', () => {
+test('测试引用了代码文件才算有保护：按引用的真实路径认，别处同名模块、注释、用例描述都不算；index.js 认目录（审查 #214 P1-05）', () => {
+  const T = 'tests/a.test.mjs';
   const cases = [
-    ["import { price } from '../src/price.js';", 'src/price.js', true],
-    ['// price 的测试以后补', 'src/price.js', false],
-    ["describe('price', () => {", 'src/price.js', false],
-    ["const p = require('../lib/price-utils');", 'lib/price.js', false],
-    ["import x from '../src/other.js';", 'src/index.js', false],
-    ["import x from '../src';", 'src/index.js', true],
-    ["execFileSync(node, [path.join(ROOT, 'tools', 'install.mjs')]);", 'tools/install.mjs', true],
-    ['from shop.price import total', 'shop/price.py', true],
-    ['# import price', 'shop/price.py', false],
-    ['run ./deploy.sh', 'scripts/deploy.sh', true],
-    ['# deploy.sh 以前的写法', 'scripts/deploy.sh', false],
+    ["import { price } from '../src/price.js';", 'src/price.js', T, true],
+    ['// price 的测试以后补', 'src/price.js', T, false],
+    ["describe('price', () => {", 'src/price.js', T, false],
+    ["const p = require('../lib/price-utils');", 'lib/price.js', T, false],
+    ["import x from '../src/other.js';", 'src/index.js', T, false],
+    ["import x from '../src';", 'src/index.js', T, true],
+    ["const m = await import('../src/index.js');", 'src/index.js', T, true],
+    ["execFileSync(node, [path.join(ROOT, 'tools', 'install.mjs')]);", 'tools/install.mjs', T, true],
+    ["execFileSync(node, [path.join(ROOT, 'bin', 'install.mjs')]);", 'tools/install.mjs', T, false],
+    // 第 2 轮：别的目录里同名的模块不算
+    ["import { price } from '../src/cart/price.js';", 'src/billing/price.js', T, false],
+    ["import { price } from '../src/billing/price';", 'src/billing/price.js', T, true],
+    ["import { price } from '@/billing/price';", 'src/billing/price.js', T, true],
+    ["import { price } from '@/cart/price';", 'src/billing/price.js', T, false],
+    ['from shop.price import total', 'shop/price.py', 'tests/test_shop.py', true],
+    ['from other.price import calculate', 'shop/price.py', 'tests/test_shop.py', false],
+    ['from shop import price', 'shop/price.py', 'tests/test_shop.py', true],
+    ['from .price import total', 'shop/price.py', 'shop/test_price.py', true],
+    ['import merge_act', 'hermes/scripts/merge_act.py', 'hermes/scripts/tests/test_merge_act.py', true],
+    ['import price', 'shop/price.py', 'tests/test_shop.py', false], // 只写一段、测试又不在模块目录下：认不准，不算
+    ['# import price', 'shop/price.py', 'tests/test_shop.py', false],
+    ['run ./deploy.sh', 'scripts/deploy.sh', 'tests/deploy.bats', true],
+    ['# deploy.sh 以前的写法', 'scripts/deploy.sh', 'tests/deploy.bats', false],
   ];
-  for (const [text, file, want] of cases) assert.equal(refersTo(text, file), want, `${file} ← ${text}`);
+  for (const [text, file, from, want] of cases) assert.equal(refersTo(text, file, from), want, `${file} ← ${from}: ${text}`);
 });
 
 test('认得各语言的测试文件，按文件名认被测模块', () => {
@@ -116,6 +129,61 @@ test('原有测试的其他内容也算：参数表、测试数据、pytest 跳�
     'test-change tests/fixtures/prices.json 删改原有测试内容 1 行，第一行：{ "limit": 9900 }',
     'test-change tests/ship.test.mjs 删改原有测试内容 1 行，第一行：[9900, true],',
   ]);
+});
+
+test('只加不删也能削弱原有测试：提前返回、.only、整个模块跳过；断言挪进辅助文件不算挪（#214 第 2 轮 P1-04、P2-02）', t => {
+  const r = repo(t);
+  r.write('tests/price.test.mjs', "test('price', () => {\n  assert.equal(price(2), 200);\n});\n");
+  r.write('tests/cart.test.mjs', "test('cart', () => {\n  assert.ok(cart());\n});\n");
+  r.write('tests/test_ship.py', 'def test_ship():\n    assert free(9900)\n');
+  r.write('tests/keep.test.mjs', "test('k', () => {\n  assert.ok(k);\n});\n");
+  const base = startBranch(r);
+  r.write('tests/price.test.mjs', "test('price', () => {\n  if (process.env.CI) return;\n  assert.equal(price(2), 200);\n});\n");
+  r.write('tests/cart.test.mjs', "test.only('cart', () => {\n  assert.ok(cart());\n});\n");
+  r.write('tests/test_ship.py', 'import pytest\npytestmark = pytest.mark.skip\ndef test_ship():\n    assert free(9900)\n');
+  r.write('tests/keep.test.mjs', "test('k', () => {\n});\n");
+  r.write('tests/helpers.js', 'export const unused = () => {\n  assert.ok(k);\n};\n'); // 辅助文件里写一遍：不跑，不算挪
+  const head = r.commit('weaken');
+  const got = behaviorChanges(gitIn(r.root), base, head).map(i => `${i.kind} ${i.file} ${i.text}`).sort();
+  assert.deepEqual(got, [
+    'assertion tests/cart.test.mjs test(\'cart\', () => {',
+    'assertion tests/keep.test.mjs assert.ok(k);',
+    'skip tests/cart.test.mjs test.only(\'cart\', () => {',
+    'skip tests/price.test.mjs if (process.env.CI) return;',
+    'skip tests/test_ship.py pytestmark = pytest.mark.skip',
+  ]);
+});
+
+test('检查配置和测试入口被削弱也要送审：缩小扫描范围、多跳过目录、改 CI、改原有测试脚本、改 pytest 设置；加强的不算（#214 第 2 轮 P1-07）', t => {
+  const r = repo(t);
+  r.write('scripts/hooks.json', JSON.stringify({ checkRules: { skipDirs: ['node_modules'] } }));
+  r.write('.github/workflows/ci.yml', 'jobs:\n  test:\n    steps:\n      - run: npm test\n');
+  r.write('package.json', JSON.stringify({ scripts: { test: 'node --test', build: 'x' } }));
+  r.write('pyproject.toml', '[project]\nname = "a"\n\n[tool.pytest.ini_options]\naddopts = "-q"\n');
+  r.write('vitest.config.ts', 'export default {};\n');
+  const base = startBranch(r);
+  r.write('scripts/hooks.json', JSON.stringify({ checkRules: { scan: [], skipDirs: ['node_modules', 'src/pay'], exts: ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.vue', '.svelte', '.py'] } }));
+  r.write('.github/workflows/ci.yml', 'jobs:\n  test:\n    steps:\n      - run: echo ok\n');
+  r.write('package.json', JSON.stringify({ scripts: { test: 'echo ok', build: 'x', lint: 'eslint' } }));
+  r.write('pyproject.toml', '[project]\nname = "a"\nversion = "2"\n\n[tool.pytest.ini_options]\naddopts = "-q -k not slow"\n');
+  r.write('jest.config.js', 'module.exports = {};\n'); // 新加的配置：不削弱原有
+  const head = r.commit('weaken checks');
+  const got = behaviorChanges(gitIn(r.root), base, head).map(i => `${i.kind} ${i.file} ${i.text}`).sort();
+  assert.deepEqual(got, [
+    'rule-off scripts/hooks.json 规则检查的 scan 去掉了：src、server',
+    'rule-off scripts/hooks.json 规则检查的 skipDirs 加了：src/pay',
+    'test-infra .github/workflows/ci.yml 测试或 CI 配置被修改',
+    'test-infra package.json package.json 原有脚本被改或删：test',
+    'test-infra pyproject.toml pyproject.toml 的 pytest 设置被改',
+  ], 'exts 多认了一种是加强，不算；只改 [project] 段不算');
+  r.rm('vitest.config.ts');
+  const head2 = r.commit('drop vitest config');
+  assert.ok(behaviorChanges(gitIn(r.root), head, head2).some(i => i.kind === 'test-infra' && i.text === '测试或 CI 配置被删除'));
+});
+
+test('算不算文档：文字类哪里都算；图片、PDF 只在文档目录里算，public/、assets/ 里的是界面素材（#214 第 2 轮 P2-09）', () => {
+  for (const f of ['README.md', 'src/notes.txt', 'docs/flow.png', 'doc/a.pdf', 'pkg/docs/shot.svg']) assert.equal(isDoc(f), true, f);
+  for (const f of ['public/icons/checkout.svg', 'src/assets/pay.png', 'a.json', '.github/workflows/ci.yml']) assert.equal(isDoc(f), false, f);
 });
 
 test('只改代码、不动测试：没有行为变化；测试只加不删、新建测试文件里的跳过也不算', t => {
