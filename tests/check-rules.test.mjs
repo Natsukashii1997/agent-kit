@@ -568,7 +568,7 @@ test('「强制：」怎样算写清：要有找得到的机制，或「只靠�
   const ok = text => admissionLines(text).ok;
   for (const good of ['强制：git-hooks/check-rules.mjs 的 budget 规则', '强制: tests/a.test.mjs', '强制：推送前检查的 desktop 规则', '强制：CI 里的 lint', '强制：Makefile 的 check target', '强制：只靠文字，行为变没变要读懂需求才能判', '强制：不适用，加的是文档导航不是规则']) assert.equal(ok(good), 1, good);
   // 只有泛泛的「检查」「钩子」、没有名字的不算
-  for (const bad of ['强制：abcd', '强制：有', '强制：已经强制了', '强制：提交前检查一遍', '强制：钩子里加一下', '强制：只靠文字', '强制：只靠文字，xxxxxxxx', '强制：只靠文字，没办法', '强制：不适用，。。。。。。', '说明里提到 强制：tests/a.test.mjs']) assert.equal(ok(bad), 0, bad);
+  for (const bad of ['强制：test', '强制：lint', '强制：check', '强制：hook', '强制：test test', '强制：跑一下 test 检查', '强制：abcd', '强制：有', '强制：已经强制了', '强制：提交前检查一遍', '强制：钩子里加一下', '强制：只靠文字', '强制：只靠文字，xxxxxxxx', '强制：只靠文字，没办法', '强制：不适用，。。。。。。', '说明里提到 强制：tests/a.test.mjs']) assert.equal(ok(bad), 0, bad);
   assert.equal(ok('写法示例：\n```\n强制：tests/a.test.mjs\n```\n'), 0, '代码块里的是示例');
   assert.equal(ok('写法示例：\n~~~text\n强制：tests/a.test.mjs\n~~~\n强制：tests/b.test.mjs\n'), 1, '波浪线围栏里的也是示例，围栏外的照认');
   assert.equal(ok('标题\n\n强制：tests/a.test.mjs\n强制：只靠文字，判断题机器读不懂需求\n'), 2);
@@ -692,6 +692,23 @@ test('新规则准入：只沿本分支主线记账。合并 main 不欠账；�
   commit('补说明', '强制：tests/b.test.mjs（side 分支带进来的戊）');
   assert.deepEqual(adm(), []);
 
+  // 三之二、调换合并方向：人站在 side2 上把加了两次规则的 c2 合进来，c2 那两笔并成合并提交头上的一笔，仍然要申报一行。
+  // 保证的是「主线上每次净增长都有申报」，不是每个底层提交各有一行（#213 审查第 3 轮定的口径）
+  git('switch', '-q', '-c', 'c2', 'main2');
+  write('AGENTS.md', '# 规则\n\n- 甲\n- 庚\n');
+  commit('c2 加庚');
+  write('AGENTS.md', '# 规则\n\n- 甲\n- 庚\n- 辛\n');
+  commit('c2 加辛');
+  git('switch', '-q', '-c', 'side2', 'main2');
+  write('docs/z.md', '无关\n');
+  commit('side2 改文档');
+  git('merge', '-q', '--no-ff', '--no-commit', 'c2');
+  commit('反向合并 c2');
+  assert.match(adm()[0], /本分支有 1 个提交让它变大（[0-9a-f]+ 反向合并 c2），提交说明里写清的「强制：」只有 0 行/);
+  commit('补 c2', '强制：只靠文字，庚和辛都是判断题机器读不懂');
+  assert.deepEqual(adm(), []);
+  git('switch', '-q', 'c');
+
   // 四、CI 检出的 PR 合成合并提交：第一个父提交是 main，主线要走到 PR 自己的提交上
   git('switch', '-q', '--detach', 'main2');
   git('merge', '-q', '--no-ff', '--no-commit', 'c');
@@ -724,6 +741,9 @@ test('推的不是当前检出的分支：那个提交也查预算和准入（#2
   const zero = '0'.repeat(40);
   const input = `refs/heads/main ${head} refs/heads/main ${zero}\nrefs/heads/bloat ${sha} refs/heads/bloat ${zero}\n(delete) ${zero} refs/heads/old ${sha}\nrefs/tags/v1 ${sha} refs/tags/v1 ${zero}\nrefs/heads/bloat2 ${sha} refs/heads/bloat2 ${zero}\n`;
   assert.deepEqual(pushedElsewhere(input, head), [sha]);
+  // 看的是远端那一列：本地标签当来源推到远端分支要查；本地分支推到远端标签不查
+  assert.deepEqual(pushedElsewhere(`refs/tags/t ${sha} refs/heads/from-tag ${zero}\n`, head), [sha]);
+  assert.deepEqual(pushedElsewhere(`refs/heads/bloat ${sha} refs/tags/t ${zero}\nrefs/tags/t ${sha} refs/tags/t ${zero}\n`, head), []);
   assert.deepEqual(pushedElsewhere('', head), []);
 });
 

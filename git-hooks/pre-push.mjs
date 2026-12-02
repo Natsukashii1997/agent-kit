@@ -26,9 +26,9 @@ export function cleanEnv(env, localVars, execPath) {
 }
 
 // git 从标准输入告诉钩子这次推什么：每行「本地引用 本地提交 远端引用 远端提交」。返回要推的提交里不是 HEAD 的那些
-// （删除远端分支时本地提交是全 0，不算；标签不是分支，不算）。读不到标准输入（手动跑钩子）时返回空
+// （删除远端分支时本地提交是全 0，不算；推到远端标签的不算，看的是远端那一列：拿本地标签当来源推到远端分支的照查，#213 审查 AK209-P1-04）。读不到标准输入（手动跑钩子）时返回空
 export function pushedElsewhere(input, head) {
-  return [...new Set(String(input).split('\n').map(l => l.trim().split(/\s+/)).filter(p => p.length >= 4 && !/^0+$/.test(p[1]) && p[1] !== head && !p[0].startsWith('refs/tags/')).map(p => p[1]))];
+  return [...new Set(String(input).split('\n').map(l => l.trim().split(/\s+/)).filter(p => p.length >= 4 && !/^0+$/.test(p[1]) && p[1] !== head && !p[2].startsWith('refs/tags/')).map(p => p[1]))];
 }
 
 function main() {

@@ -117,7 +117,12 @@ function measureProjects(workRoot, git, now) {
       const limit = hard ?? SOFT_LIMITS[name] ?? (name === 'LESSONS.md' ? SOFT_LIMITS['docs/LESSONS.md'] : null);
       return [{ name, bytes, limit, hard: hard !== null, over: limit !== null && bytes > limit }];
     });
-    const raised = Object.entries(budgets).filter(([name, n]) => n > (DEFAULTS.checkRules.budgets[name] ?? Infinity)).map(([name, n]) => ({ name, limit: n }));
+    // 和默认值不一样的预算一直列着，不只在改的那一周：默认有上限的调高了；默认没有上限的文件是仓库自己定的数，
+    // 以后再调高机器分不出来，所以也摆着让人对一眼（#213 审查 AK209-P2-02）
+    const raised = Object.entries(budgets).flatMap(([name, n]) => {
+      const def = DEFAULTS.checkRules.budgets[name] ?? null;
+      return def === null || n > def ? [{ name, limit: n, def }] : [];
+    });
     const textOnly = ['AGENTS.md', 'docs/LESSONS.md'].flatMap(name => textOnlyRules(readText(path.join(dir, name))));
     // 这一周谁动过检查设置：上限调高、规则文件名单变短、检查被关，都在这个文件里。机器分不清改得对不对，每周摆出来看（#213 审查 AK209-P2-02）
     const log = git(dir, ['log', `--since=${since}`, '--format=%h %s', '--', 'scripts/hooks.json']);
@@ -223,14 +228,17 @@ function textOnlyAdmissions(workRoot, now, git) {
   for (const project of dirsIn(workRoot)) {
     const dir = path.join(workRoot, project);
     if (isRepoCopy(dir) || !fs.existsSync(path.join(dir, '.git'))) continue;
-    const r = git(dir, ['log', '--branches', '--remotes', `--since=${since}`, '--format=%x1e%s%x1f%at%x1f%B']);
+    const r = git(dir, ['log', '--branches', '--remotes', `--since=${since}`, '--format=%x1e%s%x1f%at%x1f%ae%x1f%H%x1f%B']);
     if (r.code !== 0) continue;
     for (const chunk of r.stdout.split('\x1e').filter(Boolean)) {
-      const [subject, at = '', message = ''] = chunk.split('\x1f');
+      const [subject, at = '', author = '', sha = '', message = ''] = chunk.split('\x1f');
+      let stat = null;
       // 认法和准入检查用同一个函数，合并提交里写的申报也算（准入认它）。不按提交号去重：同一个提交变基后会以不同的提交号出现在几条分支上，
-      // 作者时间不变，按「标题 + 作者时间 + 申报」只算一次；两个不同的提交碰巧同标题同理由的不会被并掉（#213 审查 AK209-P3-02）
+      // 作者、作者时间、改了哪些文件各几行都不变，按「标题 + 作者 + 作者时间 + 改动行数 + 申报」只算一次；
+      // 两个不同的提交碰巧同标题同理由、甚至同一秒的，改的东西不一样就不会被并掉（#213 审查 AK209-P3-02）
       for (const reason of admissionLines(message).textOnly) {
-        const key = `${project}\x1f${subject.trim()}\x1f${at}\x1f${reason}`;
+        stat ??= git(dir, ['show', '--format=', '--numstat', sha]).stdout.trim();
+        const key = [project, subject.trim(), at, author, stat, reason].join('\x1f');
         if (seen.has(key)) continue;
         seen.add(key);
         out.push({ project, subject: subject.trim(), reason });
@@ -277,7 +285,7 @@ export function cleanupItems(data) {
   for (const m of data.memory.stale) add('记忆很久没改（待核对）', `${m.project} ${m.file}`, `${m.days} 天没改过；没改不等于没用，只是提醒核对`, '核对还成不成立；不成立的挪进同目录的 _archive/，并从 MEMORY.md 去掉那一行');
   for (const p of data.projects.filter(x => x.textOnly.length)) add('只靠文字的规则', p.project, `「规则 → 由谁强制」表里 ${p.textOnly.length} 条写着「只靠文字」：${p.textOnly.slice(0, 3).join('；')}${p.textOnly.length > 3 ? ' 等' : ''}`, '能交给机器的做成检查，做不成又没人违反过的删掉；回滚那次提交就恢复');
   for (const a of data.admissions) add('本周新收的文字规则', `${a.project}「${a.subject.slice(0, 40)}」`, a.reason, '看一眼理由站不站得住；站不住就回滚那次提交');
-  for (const p of data.projects) for (const r of p.raised) add('预算被调高', `${p.project} ${r.name}`, `上限调到 ${n(r.limit)} 字节（默认 ${n(DEFAULTS.checkRules.budgets[r.name])}）`, '核对 scripts/hooks.json「说明」里有没有写常浩哪天同意的；没有就改回默认');
+  for (const p of data.projects) for (const r of p.raised) add(r.def === null ? '仓库自己定的预算' : '预算被调高', `${p.project} ${r.name}`, r.def === null ? `上限 ${n(r.limit)} 字节（这个文件默认没有上限，数是仓库自己定的，每周都列）` : `上限调到 ${n(r.limit)} 字节（默认 ${n(r.def)}）`, '核对 scripts/hooks.json「说明」里有没有写常浩哪天同意的；没有就改回默认');
   for (const p of data.projects) for (const c of p.configChanged) add('本周改过检查设置', `${p.project}「${c.slice(0, 60)}」`, 'scripts/hooks.json 这周有提交：上限、规则文件名单、开关都在这个文件里', '看一眼那次提交改了什么；上限调高、名单变短、检查被关而没写常浩哪天同意的，回滚那次提交');
   for (const p of data.projects.filter(x => x.off.length)) add('防臃肿检查被关掉', p.project, `scripts/hooks.json 里关了 ${p.off.join('、')}`, '核对「说明」里有没有写常浩哪天同意的；没有就打开');
   return items;

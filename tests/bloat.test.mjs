@@ -37,7 +37,8 @@ test('清单：超预算的规则文件、过大的 CURRENT、调高的预算、
   write('work/big/docs/LESSONS.md', 'x'.repeat(50_000));
   write('work/small/AGENTS.md', 'x'.repeat(20_000));
   write('work/raised/AGENTS.md', 'x'.repeat(25_000));
-  write('work/raised/scripts/hooks.json', JSON.stringify({ checkRules: { budgets: { 'AGENTS.md': 30_000 } } }));
+  // 默认没有上限的文件（LESSONS.md）自己定的数也一直列着：过了改的那一周也看得见
+  write('work/raised/scripts/hooks.json', JSON.stringify({ checkRules: { budgets: { 'AGENTS.md': 30_000, 'LESSONS.md': 100_000 } } }));
   write('work/.hidden/AGENTS.md', 'x'.repeat(99_999));
   // 自己把检查关掉的仓库；ruleFiles 里的规则文件也要量到（#213 审查 AK209-P2-02、P2-06）
   write('work/offrepo/AGENTS.md', 'x');
@@ -57,6 +58,7 @@ test('清单：超预算的规则文件、过大的 CURRENT、调高的预算、
     '文件过大｜big CURRENT.md',
     '只靠文字的规则｜big',
     '预算被调高｜raised AGENTS.md',
+    '仓库自己定的预算｜raised LESSONS.md',
     '防臃肿检查被关掉｜offrepo',
   ]);
   assert.deepEqual(data.projects.find(p => p.project === 'kit').rules, [{ name: 'global/shared/a.md', bytes: 24_000 }, { name: 'AGENTS.md', bytes: 10 }]);
@@ -117,18 +119,22 @@ test('清单：记忆索引超预算、记忆 90 天没动；本周申报「只�
   write('work/repo/AGENTS.md', 'x');
   const calls = [];
   const git = (dir, args) => {
+    // 去重指纹里的改动行数：c 开头的提交号改的东西和别的不一样
+    if (args[0] === 'show') return { code: 0, stdout: args.at(-1).startsWith('c') ? '9\t0\tAGENTS.md\n' : '3\t0\tAGENTS.md\n' };
     if (args[0] !== 'log') return { code: 0, stdout: 'AGENTS.md\0' };
     // 这一周动过检查设置的提交另查一次，只看 scripts/hooks.json
     if (args.at(-1) === 'scripts/hooks.json') return { code: 0, stdout: 'abc1234 把 AGENTS.md 上限调到 99999\n' };
     calls.push([path.basename(dir), args.find(a => a.startsWith('--since=')), args.includes('--no-merges')]);
-    // 同一个提交变基后在两条分支上各出现一次（作者时间相同）：只算一次；两个不同的提交碰巧同标题同理由（作者时间不同）：各算一次；没写清原因的不算收进来的
-    const one = at => `\x1e加一条规则\x1f${at}\x1f加一条规则\n\n正文\n强制：只靠文字，行为变没变要读懂需求才能判\n`;
-    return { code: 0, stdout: `${one(100)}${one(100)}${one(200)}\x1e加检查\x1f300\x1f加检查\n\n强制：tests/a.test.mjs\n\x1e凑数\x1f400\x1f凑数\n\n强制：只靠文字\n\x1eMerge side\x1f500\x1fMerge side\n\n强制：只靠文字，合并提交里申报的也要列出来给人看\n` };
+    // 同一个提交变基后在两条分支上各出现一次（提交号不同，作者、作者时间、改动都相同）：只算一次；两个不同的提交碰巧同标题同理由：
+    // 作者时间不同的各算一次，同一秒但改的东西不一样的也各算一次；没写清原因的不算收进来的
+    const one = (at, sha = 'a1') => `\x1e加一条规则\x1f${at}\x1fa@x\x1f${sha}\x1f加一条规则\n\n正文\n强制：只靠文字，行为变没变要读懂需求才能判\n`;
+    return { code: 0, stdout: `${one(100)}${one(100, 'a2')}${one(200)}${one(200, 'c1')}\x1e加检查\x1f300\x1fa@x\x1fa3\x1f加检查\n\n强制：tests/a.test.mjs\n\x1e凑数\x1f400\x1fa@x\x1fa4\x1f凑数\n\n强制：只靠文字\n\x1eMerge side\x1f500\x1fa@x\x1fa5\x1fMerge side\n\n强制：只靠文字，合并提交里申报的也要列出来给人看\n` };
   };
   const data = measure({ ...opts, git });
   assert.deepEqual(cleanupItems(data).map(i => `${i.kind}｜${i.target}｜${i.why}`), [
     '记忆索引超预算｜p1 MEMORY.md｜101 行、1,597 字节，上限 100 行、10,000 字节',
     '记忆很久没改（待核对）｜p1 old.md｜91 天没改过；没改不等于没用，只是提醒核对',
+    '本周新收的文字规则｜repo「加一条规则」｜只靠文字，行为变没变要读懂需求才能判',
     '本周新收的文字规则｜repo「加一条规则」｜只靠文字，行为变没变要读懂需求才能判',
     '本周新收的文字规则｜repo「加一条规则」｜只靠文字，行为变没变要读懂需求才能判',
     '本周新收的文字规则｜repo「Merge side」｜只靠文字，合并提交里申报的也要列出来给人看',

@@ -372,9 +372,17 @@ const NEEDS_REASON = /^(只靠文字|不适用)(?:[，,：:\s]+(.*))?$/;
 // 写的是不是一个找得到的机制：带扩展名的文件名；或者一个英文名字（规则名、工具名，如 desktop、Makefile、lint）加上它是什么（规则、检查、钩子、测试、CI）。
 // 只说「检查一遍」「钩子里加一下」不算：没有名字，找不到（#213 审查 AK209-P2-03）。写的机制是不是真的存在，机器不验，靠人看。
 const FILE_NAME = /[\w一-鿿./-]+\.(?:mjs|cjs|js|ts|py|sh|ya?ml|json|rules|toml)\b/;
-const NAMED = /[A-Za-z][\w.-]{2,}/;
-const KIND = /规则|检查|钩子|测试|机检|体检|\b(?:CI|hook|test|target|check|lint)\b/i;
-const isMechanism = line => FILE_NAME.test(line) || (NAMED.test(line) && KIND.test(line));
+const KIND_CN = /规则|检查|钩子|测试|机检|体检/;
+const KIND_EN = new Set(['ci', 'hook', 'test', 'target', 'check', 'lint']);
+// 名字和类别得是两个不同的词：单独一个 test、lint、check、hook 既当名字又当类别的不算（#213 审查 AK209-P2-03）。
+// 认两种：一个不是类别词的名字（至少 3 个字符）加一个类别（中文或英文）；或两个不同的英文类别词（「CI 里的 lint」）
+const isMechanism = line => {
+  if (FILE_NAME.test(line)) return true;
+  const words = (line.match(/[A-Za-z][\w.-]*/g) || []).map(w => w.toLowerCase());
+  const kinds = new Set(words.filter(w => KIND_EN.has(w)));
+  const named = words.some(w => w.length >= 3 && !KIND_EN.has(w));
+  return named ? kinds.size > 0 || KIND_CN.test(line) : kinds.size >= 2;
+};
 // 原因不能是凑数的：至少 6 个字、4 种不同的字（挡住 xxxx、。。。。这类）
 const realReason = text => text.length >= 6 && new Set(text).size >= 4;
 // 一段提交说明里的「强制：」行：{ ok: 写清的几行, bad: 没写清的那行怎么不对, textOnly: 申报只靠文字的原因 }。

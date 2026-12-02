@@ -156,6 +156,15 @@ test('pre-push 真跑：推别的分支也查那个提交的预算和准入；sc
   assert.notEqual(blocked.status, 0);
   assert.match(blocked.stderr, /（推送的提交 [0-9a-f]{7}）AGENTS\.md 现在 30100 字节，上限 20000[\s\S]*（推送的提交 [0-9a-f]{7}）规则文件（AGENTS\.md）比 origin\/main 上多了 100 字节/);
   assert.match(git('ls-remote', 'origin', 'bloat').stdout, /^$/, '没推上去');
+  // 拿本地标签当来源推到远端分支：照查（钩子看远端那一列是不是标签）
+  git('tag', 'bloat-tag', 'bloat');
+  const viaTag = git('push', '-q', 'origin', 'refs/tags/bloat-tag:refs/heads/from-tag');
+  assert.notEqual(viaTag.status, 0);
+  assert.match(viaTag.stderr, /（推送的提交 [0-9a-f]{7}）规则文件（AGENTS\.md）比 origin\/main 上多了 100 字节/);
+  assert.match(git('ls-remote', 'origin', 'from-tag').stdout, /^$/, '没推上去');
+  // 推到远端标签的不是分支，不按分支准入查
+  const toTag = git('push', '-q', 'origin', 'refs/heads/bloat:refs/tags/snapshot');
+  assert.equal(toTag.status, 0, toTag.stderr);
   // 临时在工作区把检查关掉再推：不认
   writeFileSync(path.join(dir, 'scripts', 'hooks.json'), JSON.stringify({ prePushTests: 'true', checkRules: false }));
   const drift = git('push', '-q', 'origin', 'bloat');
