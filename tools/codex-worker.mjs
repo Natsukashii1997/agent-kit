@@ -400,15 +400,18 @@ export function checkWorktree(dir, { tmpDirs = codexTmpDirs() } = {}) {
 // - 只放开对象库、引用、HEAD、info 和本工作树自己的管理目录；
 // - 仓库配置换成一份净化副本：只抄格式相关的几个键，钩子路径指向 /dev/null、关 fsmonitor，用 GIT_COMMON_DIR 指过去，
 //   副本里的对象库、引用是指向原处的链接（沙箱按链接解析后的真实路径判权限，原 config、hooks 照样读不到）。
-// 带别的 extensions（如 worktreeConfig、partialClone）或本工作树有 config.worktree 的，抄不全就拒绝，不猜。
+// 带别的 extensions（如 partialClone）或本工作树有 config.worktree 的，抄不全就拒绝，不猜。
+// worktreeConfig 例外：它只让 git 去读各工作树的 config.worktree，本工作树没有这份文件（下面核）就和没开一样，
+// 所以放行、不抄进副本（Claude Code 会给仓库打开它，2026-12-02 本机 9 个活跃仓库里 8 个开着，不放行就派不了活）。
 // 放开的每一项都不能是符号链接：Codex 建读取权限时会把根路径解析成链接目标、递归放开（objects → .git 就等于放开整个 .git）。
 const GIT_SHARED = ['HEAD', 'objects', 'refs', 'packed-refs', 'info', 'shallow', 'reftable'];
 const GIT_CORE_KEYS = ['repositoryformatversion', 'filemode', 'ignorecase', 'precomposeunicode', 'symlinks', 'logallrefupdates'];
 const GIT_EXT_KEYS = ['objectformat', 'refstorage'];
+const GIT_EXT_IGNORED = ['worktreeconfig'];
 export function gitView({ common, admin }, into) {
   const conf = path.join(common, 'config');
   const all = gitIn(common, ['config', '--file', conf, '--list']).out.split('\n').filter(Boolean).map(l => l.split('=')[0].toLowerCase());
-  const odd = all.filter(k => k.startsWith('extensions.') && !GIT_EXT_KEYS.includes(k.slice(11)));
+  const odd = all.filter(k => k.startsWith('extensions.') && !GIT_EXT_KEYS.includes(k.slice(11)) && !GIT_EXT_IGNORED.includes(k.slice(11)));
   if (odd.length) return { error: `仓库配置里有抄不了的 git 扩展（${[...new Set(odd)].join('、')}），拒绝派活` };
   if (fs.existsSync(path.join(admin, 'config.worktree'))) return { error: `${admin}/config.worktree 存在（工作树单独的 git 配置），拒绝派活` };
   const get = key => {
