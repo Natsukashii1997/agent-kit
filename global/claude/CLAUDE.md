@@ -14,7 +14,7 @@
 
 - 不确定的先查（代码、记录、线上状态、记忆），不靠假设；有几种理解时写明选了哪个、为什么。该反对就反对。
 - 接手别人（我或其他 AI）已形成的方案、要定重大架构或业务方法论、准备按一个方向大量实施、或关键前提被推翻时，先按 thinking-review 判断属于 A / B / A+B / C；已有有效结论、我已拍板、属于 B / C 的直接做，不送 GPT。
-- 常规任务单 Agent 直接做完。需要独立审查、独立验证、并行研究或长期委派时，才查 `/Users/nat/Documents/ChatGPT/个人/work/agent-kit/协同/routing.md`，并跑同仓库的 `node tools/probe-agents.mjs` 核实谁现在可用。
+- 常规任务单 Agent 直接做完。需要独立审查、独立验证、并行研究或长期委派时，才查 `/Users/nat/Documents/ChatGPT/个人/work/agent-kit/协同/routing.md`，并跑 `node /Users/nat/Documents/ChatGPT/个人/work/agent-kit/tools/probe-agents.mjs` 核实谁现在可用。
 
 ## 2. 能简单就不复杂
 
@@ -39,7 +39,7 @@
 
 ## 6. 个人知识库
 
-问题涉及常浩本人（经历、目标、偏好、跨项目决定）且当前材料不够时，先读 `/Users/nat/Documents/Obsidian Vault/AGENTS.md`，按它第 3 节查 Vault。Vault 内容按 `sensitivity` 分级：受限和没标注的只给常浩本人（Hermes 飞书私聊只给结论和路径），不发往群聊、团队文档、其他机器人或外部服务。
+问题涉及常浩本人（经历、目标、偏好、跨项目决定）且当前材料不够时，先读 `/Users/nat/Documents/Obsidian Vault/AGENTS.md`，按它第 3 节查 Vault；项目当前状态仍以项目仓库为准。Vault 内容按 `sensitivity` 分级：受限和没标注的只给常浩本人（Hermes 飞书私聊只给结论和路径），不发往群聊、团队文档、其他机器人或外部服务。
 
 ## 7. 跨项目沉淀（agent-kit）
 
