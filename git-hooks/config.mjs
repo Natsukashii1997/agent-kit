@@ -84,8 +84,8 @@ export function readConfig(root, ruleNames = []) {
       if (key === NOTE) continue;
       if (!(key in DEFAULTS.checkRules)) throw bad(`checkRules 里不认识的键「${key}」，能写的只有 ${Object.keys(DEFAULTS.checkRules).join('、')}`);
       if (key === 'budgets') {
-        const ok = value && typeof value === 'object' && !Array.isArray(value) && Object.entries(value).every(([f, n]) => isRelative(f) && Number.isInteger(n) && n > 0);
-        if (!ok) throw bad('checkRules.budgets 要写成 { "相对仓库根目录的文件": 字节数 }，字节数是正整数');
+        const ok = value && typeof value === 'object' && !Array.isArray(value) && Object.entries(value).every(([f, n]) => isRelative(f) && !/[*?]/.test(f) && Number.isInteger(n) && n > 0);
+        if (!ok) throw bad('checkRules.budgets 要写成 { "相对仓库根目录的文件": 字节数 }：文件写完整路径（不支持 * ? 通配），字节数是正整数');
         checkRules.budgets = { ...DEFAULTS.checkRules.budgets, ...value };
         continue;
       }

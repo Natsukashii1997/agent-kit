@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { admissionLines, globRe } from '../git-hooks/check-rules.mjs';
 import { DEFAULTS, readConfig } from '../git-hooks/config.mjs';
 import { isEntry, stateDir } from '../hooks/lib/common.mjs';
 import { parseLessons } from '../hooks/lessons-remind.mjs';
@@ -87,14 +88,26 @@ export function textOnlyRules(text) {
   return rows;
 }
 
-function measureProjects(workRoot) {
+function measureProjects(workRoot, git) {
   return dirsIn(workRoot).filter(name => !isRepoCopy(path.join(workRoot, name))).map(project => {
     const dir = path.join(workRoot, project);
     let budgets = DEFAULTS.checkRules.budgets;
+    let ruleFiles = [];
+    // 仓库自己把防臃肿的检查关了（整个规则检查关掉，或 off 里写了 budget、admission）：机器拦不住这一步，每周摆出来看
+    let off = [];
     try {
       const config = readConfig(dir).checkRules;
-      if (config) budgets = config.budgets;
+      if (config) ({ budgets, ruleFiles } = config);
+      off = config ? config.off.filter(k => k === 'budget' || k === 'admission') : ['budget', 'admission'];
     } catch { /* 设置写坏了由推送前检查报，这里按默认值量 */ }
+    // 准入管的全部规则文件（AGENTS.md、CLAUDE.md 加 ruleFiles），不只是有预算的那几个（#213 审查 AK209-P2-06）
+    const named = ['AGENTS.md', 'CLAUDE.md', ...ruleFiles].map(globRe);
+    const listed = git(dir, ['ls-files', '-z']);
+    const tracked = listed.code === 0 ? listed.stdout.split('\0').filter(Boolean) : ['AGENTS.md', 'CLAUDE.md'];
+    const rules = tracked.filter(f => named.some(r => r.test(f))).flatMap(name => {
+      const bytes = bytesOf(path.join(dir, name));
+      return bytes === null ? [] : [{ name, bytes }];
+    }).sort((a, b) => b.bytes - a.bytes);
     const names = [...new Set([...Object.keys(budgets), ...Object.keys(SOFT_LIMITS), 'LESSONS.md'])];
     const files = names.flatMap(name => {
       const bytes = bytesOf(path.join(dir, name));
@@ -105,7 +118,7 @@ function measureProjects(workRoot) {
     });
     const raised = Object.entries(budgets).filter(([name, n]) => n > (DEFAULTS.checkRules.budgets[name] ?? Infinity)).map(([name, n]) => ({ name, limit: n }));
     const textOnly = ['AGENTS.md', 'docs/LESSONS.md'].flatMap(name => textOnlyRules(readText(path.join(dir, name))));
-    return { project, files, raised, textOnly };
+    return { project, files, raised, textOnly, rules, off };
   }).filter(p => p.files.length);
 }
 
@@ -126,7 +139,7 @@ function measureLessons(kit, dir, now, globalText) {
     coverage,
     closed: sized.filter(e => e.status === '关闭').map(brief),
     silent: coverage >= LESSON_IDLE_DAYS ? live.filter(e => e.triggers?.length && !reminded.has(e.id)).map(brief) : [],
-    // 机器已经在强制的坑，全局规则里还整句写着的：按 LESSONS「升上去之后」缩成一行指针
+    // 机器已经在强制的坑，全局规则里还提到它的编号：可能已经是一行指针，也可能还整句写着，要人看一眼（#213 审查 AK209-P2-04）
     pointerable: live.filter(e => ['结构', '机检'].includes(e.level) && e.status === '已升级' && globalText.includes(e.id)).map(brief),
   };
 }
@@ -135,7 +148,9 @@ function measureLessons(kit, dir, now, globalText) {
 function measureSkills(workRoot, dir, home, now) {
   const root = path.join(workRoot, 'my-skills', 'skills');
   const rows = jsonl(readText(path.join(dir, 'skill-usage.jsonl')));
-  const coverage = coverageDays(rows, now);
+  // 记录要够长，而且最近 7 天还在记：只凭最早一条算天数，钩子中途坏了也会被当成「一直没人用」（#213 审查 AK209-P2-05）
+  const alive = rows.some(r => now - Date.parse(r.time) <= 7 * DAY);
+  const coverage = alive ? coverageDays(rows, now) : 0;
   const own = dirsIn(root).map(name => {
     const mine = rows.filter(r => r.skill === name || String(r.skill).endsWith(`:${name}`));
     const recent = mine.filter(r => now - Date.parse(r.time) <= SKILL_IDLE_DAYS * DAY).length;
@@ -202,15 +217,16 @@ function textOnlyAdmissions(workRoot, now, git) {
   for (const project of dirsIn(workRoot)) {
     const dir = path.join(workRoot, project);
     if (isRepoCopy(dir) || !fs.existsSync(path.join(dir, '.git'))) continue;
-    const r = git(dir, ['log', '--branches', '--remotes', '--no-merges', `--since=${since}`, '--format=%x1e%s%x1f%b']);
+    const r = git(dir, ['log', '--branches', '--remotes', '--no-merges', `--since=${since}`, '--format=%x1e%s%x1f%B']);
     if (r.code !== 0) continue;
     for (const chunk of r.stdout.split('\x1e').filter(Boolean)) {
-      const [subject, body = ''] = chunk.split('\x1f');
-      for (const m of body.matchAll(/^强制[：:][ \t]*(只靠文字.*)$/gm)) {
-        const key = `${project}\x1f${subject.trim()}\x1f${m[1]}`;
+      const [subject, message = ''] = chunk.split('\x1f');
+      // 认法和准入检查用同一个函数。不按提交号去重：同一个提交变基后会以不同的提交号出现在几条分支上，按「标题 + 申报」只算一次
+      for (const reason of admissionLines(message).textOnly) {
+        const key = `${project}\x1f${subject.trim()}\x1f${reason}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        out.push({ project, subject: subject.trim(), reason: m[1].trim() });
+        out.push({ project, subject: subject.trim(), reason });
       }
     }
   }
@@ -229,7 +245,7 @@ export function measure({ now = Date.now(), home = os.homedir(), env = process.e
     day: new Date(now).toISOString().slice(0, 10),
     global: installed,
     lessons: measureLessons(kit, dir, now, globalText),
-    projects: measureProjects(workRoot),
+    projects: measureProjects(workRoot, git),
     skills: measureSkills(workRoot, dir, home, now),
     memory: measureMemory(home, now),
     admissions: textOnlyAdmissions(workRoot, now, git),
@@ -247,14 +263,15 @@ export function cleanupItems(data) {
       f.hard ? '删掉或合并过期、重复、已由机器强制的内容；是一次提交，回滚那次提交就恢复' : '把旧的部分挪进 docs/history/ 下的归档文件，原文件留指针；挪回来就恢复');
   }
   for (const e of data.lessons.closed) add('全局坑已关闭', `${e.id} ${e.title}`, `坑已被代码消除，条目还占 ${n(e.bytes)} 字节`, '整条挪进 docs/history/LESSONS-归档.md，编号保留；挪回来就恢复');
-  for (const e of data.lessons.pointerable) add('文字规则已由机器强制', `${e.id} ${e.title}`, `〔${e.level}〕已升级，全局规则里还写着这条`, '全局规则里那句缩成一行指针（LESSONS「升上去之后」）；回滚那次提交就恢复');
+  for (const e of data.lessons.pointerable) add('机器已强制的坑全局规则里还提到', `${e.id} ${e.title}`, `〔${e.level}〕已升级，全局规则里出现了它的编号：看一眼是一行指针还是整句`, '还整句写着的缩成一行指针（LESSONS「升上去之后」），已经是指针的不动；回滚那次提交就恢复');
   for (const e of data.lessons.silent) add('全局坑触发词没响过', `${e.id} ${e.title}`, `近 ${LESSON_IDLE_DAYS} 天一次提醒都没有：可能过期，也可能触发词写得不对`, '先核对触发词；确认过期再归档，办法同「全局坑已关闭」');
-  for (const s of data.skills.idle) add('技能没人用', s.name, `近 ${SKILL_IDLE_DAYS} 天 Claude 没调用过（${s.last ? `上次 ${s.last.slice(0, 10)}` : '有记录以来没用过'}；Codex 的调用没有记录，删前问一句）`, '从 my-skills 的 links.tsv 去掉链接、目录挪进 my-skills/archive/；挪回来重新链接就恢复');
+  for (const s of data.skills.idle) add('技能 Claude 没调用过（Codex 用没用不知道）', s.name, `近 ${SKILL_IDLE_DAYS} 天 Claude 没调用过（${s.last ? `上次 ${s.last.slice(0, 10)}` : '有记录以来没用过'}）；Codex 的调用没有记录，先问一句再动`, '从 my-skills 的 links.tsv 去掉链接、目录挪进 my-skills/archive/；挪回来重新链接就恢复');
   for (const m of data.memory.overIndex) add('记忆索引超预算', `${m.project} MEMORY.md`, `${m.lines} 行、${n(m.bytes)} 字节，上限 ${MEMORY_LIMIT.lines} 行、${n(MEMORY_LIMIT.bytes)} 字节`, '合并重复的记忆、删掉过期的；删之前把文件挪进同目录的 _archive/');
-  for (const m of data.memory.stale) add('记忆很久没动', `${m.project} ${m.file}`, `${m.days} 天没改过`, '核对还成不成立；不成立的挪进同目录的 _archive/，并从 MEMORY.md 去掉那一行');
+  for (const m of data.memory.stale) add('记忆很久没改（待核对）', `${m.project} ${m.file}`, `${m.days} 天没改过；没改不等于没用，只是提醒核对`, '核对还成不成立；不成立的挪进同目录的 _archive/，并从 MEMORY.md 去掉那一行');
   for (const p of data.projects.filter(x => x.textOnly.length)) add('只靠文字的规则', p.project, `「规则 → 由谁强制」表里 ${p.textOnly.length} 条写着「只靠文字」：${p.textOnly.slice(0, 3).join('；')}${p.textOnly.length > 3 ? ' 等' : ''}`, '能交给机器的做成检查，做不成又没人违反过的删掉；回滚那次提交就恢复');
   for (const a of data.admissions) add('本周新收的文字规则', `${a.project}「${a.subject.slice(0, 40)}」`, a.reason, '看一眼理由站不站得住；站不住就回滚那次提交');
   for (const p of data.projects) for (const r of p.raised) add('预算被调高', `${p.project} ${r.name}`, `上限调到 ${n(r.limit)} 字节（默认 ${n(DEFAULTS.checkRules.budgets[r.name])}）`, '核对 scripts/hooks.json「说明」里有没有写常浩哪天同意的；没有就改回默认');
+  for (const p of data.projects.filter(x => x.off.length)) add('防臃肿检查被关掉', p.project, `scripts/hooks.json 里关了 ${p.off.join('、')}`, '核对「说明」里有没有写常浩哪天同意的；没有就打开');
   return items;
 }
 
@@ -263,7 +280,7 @@ export function formatCleanup(data) {
   const items = cleanupItems(data);
   const lines = ['只是建议，不自动删；每条都写了怎么撤回。拦新增的归推送前检查（篇幅预算、新规则准入），这里管已经在那儿的。', ''];
   const waiting = [];
-  if (data.skills.coverage < SKILL_IDLE_DAYS) waiting.push(`技能调用记录只有 ${data.skills.coverage} 天，满 ${SKILL_IDLE_DAYS} 天才列「没人用」的技能`);
+  if (data.skills.coverage < SKILL_IDLE_DAYS) waiting.push(`技能调用记录只有 ${data.skills.coverage} 天（或最近 7 天没在记），满 ${SKILL_IDLE_DAYS} 天才列没调用过的技能`);
   if (data.lessons.coverage < LESSON_IDLE_DAYS) waiting.push(`全局坑提醒记录只有 ${data.lessons.coverage} 天，满 ${LESSON_IDLE_DAYS} 天才列「触发词没响过」的坑`);
   if (waiting.length) lines.push(`还不能下结论的：${waiting.join('；')}。`, '');
   if (!items.length) return [...lines, '这一周没有建议删除或合并的。'];
@@ -288,6 +305,8 @@ export function formatBaseline(data) {
     const over = files.filter(f => f.over);
     lines.push(`| 项目 ${name} | ${files.length} 份，共 ${n(files.reduce((s, f) => s + f.bytes, 0))} 字节；最大 ${files[0].project} ${n(files[0].bytes)}；超线 ${over.length} 份 | ${n(files[0].limit)}${files[0].hard ? '' : '（只提醒）'} |`);
   }
+  const rules = data.projects.flatMap(p => p.rules.map(r => ({ ...r, project: p.project }))).sort((a, b) => b.bytes - a.bytes);
+  lines.push(`| 准入管的规则文件（全部） | ${rules.length} 份，共 ${n(rules.reduce((s, r) => s + r.bytes, 0))} 字节；前三：${rules.slice(0, 3).map(r => `${r.project} ${r.name} ${n(r.bytes)}`).join('、') || '无'} | 变大要申报 |`);
   lines.push(`| 自建技能 | ${data.skills.own.length} 个；已装目录 ~/.claude/skills ${data.skills.installed.claude}、~/.agents/skills ${data.skills.installed.agents}、~/.codex/skills ${data.skills.installed.codex} | 不设上限，按使用记录清 |`);
   lines.push(`| 记忆 | ${data.memory.dirs} 个项目目录、${data.memory.files} 条；最大的索引 ${data.memory.largest ? `${data.memory.largest.lines} 行、${n(data.memory.largest.bytes)} 字节` : '无'}；${MEMORY_IDLE_DAYS} 天没动 ${data.memory.stale.length} 条 | 索引 ${MEMORY_LIMIT.lines} 行、${n(MEMORY_LIMIT.bytes)} 字节（只提醒） |`);
   lines.push(`| 只靠文字的规则 | ${data.projects.reduce((s, p) => s + p.textOnly.length, 0)} 条（各项目「规则 → 由谁强制」表里） | 新增要过准入 |`);

@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RULES, checkRules } from '../git-hooks/check-rules.mjs';
+import { RULES, admissionLines, checkRules } from '../git-hooks/check-rules.mjs';
 import { DEFAULTS, readConfig } from '../git-hooks/config.mjs';
 
 // 共用的规则检查（git-hooks/check-rules.mjs，agent-kit#133）：用例从 my-skills 骨架 0.5.2 搬来，加上各仓库差异改由 scripts/hooks.json 配置的用例。
@@ -484,43 +484,76 @@ test('mobileOk 的通配对少见字符也认（#187 审查 P3-03）：? 配一�
   assert.deepEqual(only(root, 'desktop'), ['web/other.vue:1 <BottomNav />']);
 });
 
-// ---- 防臃肿（常浩 2026-12-02「彻底解决只加不减」）----
+// ---- 防臃肿（常浩 2026-12-02「彻底解决只加不减」，#209）----
+// 预算和准入都按已提交的那一版判断，所以用例里每一步都提交
+function ruleRepo(t) {
+  const repo = gitRepo(t);
+  repo.commit = (...lines) => { repo.git('add', '-A'); repo.git('commit', '-q', '--allow-empty', ...lines.flatMap(l => ['-m', l])); };
+  repo.rebase = () => repo.git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  return repo;
+}
+
 test('篇幅预算：超了上限的规则文件不能再变大，变小和没超限的照常；别的文件的上限写在 checkRules.budgets', t => {
-  const { root, write, git } = gitRepo(t);
+  const { root, write, commit, rebase } = ruleRepo(t);
   const budget = () => only(root, 'budget');
   // 真实样本：digital-twin 的 AGENTS.md 2026-12-02 是 150,406 字节，上限 20,000
   write('AGENTS.md', 'x'.repeat(150_406));
   write('CLAUDE.md', 'x'.repeat(700));
   write('LESSONS.md', 'x'.repeat(500));
+  commit('base');
   assert.deepEqual(budget(), [], '没有 origin/main（新项目）时跳过');
-  git('add', '-A'); git('commit', '-q', '-m', 'base');
-  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  rebase();
   assert.deepEqual(budget(), [], '存量超限但没再变大：不拦');
   write('AGENTS.md', 'x'.repeat(150_506));
+  commit('加 100 字节');
   assert.deepEqual(budget(), ['AGENTS.md:1 AGENTS.md 现在 150506 字节，上限 20000，比 origin/main 上（150406 字节）又大了 100 字节']);
   assert.match(checkRules(root).find(v => v.kind === 'budget').rule, /要加先减/);
   write('AGENTS.md', 'x'.repeat(150_000));
+  commit('减下来');
   assert.deepEqual(budget(), [], '超限但变小了：放行');
   // 没超限的文件随便加，直到越过上限
   write('CLAUDE.md', 'x'.repeat(20_000));
+  commit('加到正好');
   assert.deepEqual(budget(), []);
   write('CLAUDE.md', 'x'.repeat(20_001));
+  commit('多一个字节');
   assert.deepEqual(budget(), ['CLAUDE.md:1 CLAUDE.md 现在 20001 字节，上限 20000，比 origin/main 上（700 字节）又大了 19301 字节']);
   write('CLAUDE.md', 'x'.repeat(700));
   // 别的文件默认不管；写进 budgets 才管，也可以改默认的数字
   write('LESSONS.md', 'x'.repeat(900));
+  commit('改回去，LESSONS 变大');
   assert.deepEqual(budget(), []);
   write('scripts/hooks.json', JSON.stringify({ checkRules: { budgets: { 'LESSONS.md': 800, 'AGENTS.md': 200_000 } } }));
   write('AGENTS.md', 'x'.repeat(160_000));
+  commit('调设置');
   assert.deepEqual(budget(), ['LESSONS.md:1 LESSONS.md 现在 900 字节，上限 800，比 origin/main 上（500 字节）又大了 400 字节']);
   write('scripts/hooks.json', JSON.stringify({ checkRules: { off: ['budget'] } }));
   assert.deepEqual(budget(), []);
 });
 
+test('预算和准入看的是已提交的那一版，不看工作区（#213 审查 AK209-P1-02）', t => {
+  const { root, write, commit, rebase } = ruleRepo(t);
+  const both = () => checkRules(root).filter(v => ['budget', 'admission'].includes(v.kind)).map(v => v.kind);
+  write('AGENTS.md', 'x'.repeat(30_000));
+  commit('base');
+  rebase();
+  // 已提交的超限又变大、也没申报；工作区里没提交地缩回去：照样拦（推送出去的是已提交的那一版）
+  write('AGENTS.md', 'x'.repeat(30_100));
+  commit('加规则不申报');
+  write('AGENTS.md', 'x'.repeat(30_000));
+  assert.deepEqual(both(), ['budget', 'admission']);
+  // 已提交的没问题；工作区里没提交的扩写不连累这次推送
+  commit('缩回去');
+  write('AGENTS.md', 'x'.repeat(40_000));
+  write('CLAUDE.md', 'x'.repeat(40_000));
+  assert.deepEqual(both(), []);
+});
+
 test('checkRules.budgets、ruleFiles 写错了直接报错', t => {
   const { root, write } = tempRoot(t);
   const names = Object.keys(RULES);
-  for (const bad of [['AGENTS.md'], { 'AGENTS.md': '20000' }, { 'AGENTS.md': 0 }, { '../AGENTS.md': 10 }, { '/abs.md': 10 }]) {
+  // 预算只认完整路径：写通配看着合法、实际一个文件都查不到（#213 审查 AK209-P3-01）
+  for (const bad of [['AGENTS.md'], { 'AGENTS.md': '20000' }, { 'AGENTS.md': 0 }, { '../AGENTS.md': 10 }, { '/abs.md': 10 }, { 'global/*.md': 10 }, { 'docs/a?.md': 10 }]) {
     write('scripts/hooks.json', JSON.stringify({ checkRules: { budgets: bad } }));
     assert.throws(() => readConfig(root, names), /checkRules\.budgets 要写成/, JSON.stringify(bad));
   }
@@ -530,11 +563,19 @@ test('checkRules.budgets、ruleFiles 写错了直接报错', t => {
   assert.deepEqual(readConfig(root, names).checkRules.budgets, { ...DEFAULTS.checkRules.budgets, 'LESSONS.md': 9 }, '和默认值合并');
 });
 
+test('「强制：」怎样算写清：要有找得到的机制，或「只靠文字 / 不适用」加说得清的原因；凑数的、代码块里的示例不算（#213 审查 AK209-P2-03）', () => {
+  const ok = text => admissionLines(text).ok;
+  for (const good of ['强制：git-hooks/check-rules.mjs 的 budget 规则', '强制: tests/a.test.mjs', '强制：推送前检查的 desktop 规则', '强制：CI 里的 lint', '强制：只靠文字，行为变没变要读懂需求才能判', '强制：不适用，加的是文档导航不是规则']) assert.equal(ok(good), 1, good);
+  for (const bad of ['强制：abcd', '强制：有', '强制：已经强制了', '强制：只靠文字', '强制：只靠文字，xxxxxxxx', '强制：只靠文字，没办法', '强制：不适用，。。。。。。', '说明里提到 强制：tests/a.test.mjs']) assert.equal(ok(bad), 0, bad);
+  assert.equal(ok('写法示例：\n```\n强制：tests/a.test.mjs\n```\n'), 0, '代码块里的是示例');
+  assert.equal(ok('标题\n\n强制：tests/a.test.mjs\n强制：只靠文字，判断题机器读不懂需求\n'), 2);
+  assert.deepEqual(admissionLines('强制：只靠文字，判断题机器读不懂需求').textOnly, ['只靠文字，判断题机器读不懂需求']);
+  assert.match(admissionLines('强制：abcd').bad, /要写出检查、钩子或测试的名字和位置/);
+});
+
 test('新规则准入：规则文件变大的每个提交都要有一行「强制：…」；只靠文字要写原因；一进一出、别的文件不查', t => {
-  const { root, write, git } = gitRepo(t);
+  const { root, write, commit, rebase } = ruleRepo(t);
   const adm = () => only(root, 'admission');
-  const commit = (...lines) => { git('add', '-A'); git('commit', '-q', '--allow-empty', ...lines.flatMap(l => ['-m', l])); };
-  const rebase = () => git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   write('AGENTS.md', '# 规则\n\n- 改脚本跑全量测试。\n');
   write('global/shared/a.md', '甲\n');
   write('docs/guide.md', '说明\n');
@@ -543,19 +584,19 @@ test('新规则准入：规则文件变大的每个提交都要有一行「强�
   rebase();
   // 构造样本，照常浩 2026-12-02 点名的那类：全局规则第 3 节用两条文字底线兜「改坏已有功能」
   write('AGENTS.md', '# 规则\n\n- 改脚本跑全量测试。\n- 改变已有功能的行为，必须先列出来。\n');
-  assert.match(adm()[0], /^AGENTS\.md:1 规则文件比 origin\/main 上多了 \d+ 字节，变大的部分还没提交，提交说明里写清的「强制：」只有 0 行$/);
+  assert.deepEqual(adm(), [], '还没提交的不查');
   commit('加一条规则');
-  assert.match(adm()[0], /本分支有 1 个提交让它变大（[0-9a-f]+ 加一条规则），提交说明里写清的「强制：」只有 0 行$/, '提交了但没写「强制：」照样拦');
+  assert.match(adm()[0], /^AGENTS\.md:1 规则文件（AGENTS\.md）比 origin\/main 上多了 \d+ 字节，本分支有 1 个提交让它变大（[0-9a-f]+ 加一条规则），提交说明里写清的「强制：」只有 0 行$/);
   commit('补说明', '强制：只靠文字');
-  assert.match(adm()[0], /只有 0 行（「强制：只靠文字」没写清：「只靠文字」后面要跟原因）$/);
+  assert.match(adm()[0], /只有 0 行（「强制：只靠文字」没写清：「只靠文字」后面要跟说得清的原因（至少 6 个字））$/);
   commit('补说明', '强制：只靠文字，行为变没变要读懂需求才能判');
   assert.deepEqual(adm(), [], '后面补一次提交写清就放行，不用改历史');
   // 同一条分支再加一条规则：前面那一行不能管两条（2026-12-02 自验时发现「分支里有一行就行」会放过第二条）
   write('global/shared/a.md', '甲\n乙：推送前跑规则检查。\n');
   commit('加乙');
-  assert.match(adm()[0], /^AGENTS\.md:1 .*本分支有 2 个提交让它变大（[0-9a-f]+ 加一条规则；[0-9a-f]+ 加乙），提交说明里写清的「强制：」只有 1 行/);
+  assert.match(adm()[0], /^AGENTS\.md:1 规则文件（AGENTS\.md、global\/shared\/a\.md）.*本分支有 2 个提交让它变大（[0-9a-f]+ 加一条规则；[0-9a-f]+ 加乙），提交说明里写清的「强制：」只有 1 行/);
   commit('补说明', '强制：有');
-  assert.match(adm()[0], /只有 1 行（「强制：有」没写清：要写出检查、钩子或测试的名字和位置）$/);
+  assert.match(adm()[0], /只有 1 行（「强制：有」没写清：要写出检查、钩子或测试的名字和位置/);
   commit('补说明', '强制：git-hooks/check-rules.mjs 的 budget 规则（推送前）');
   assert.deepEqual(adm(), []);
   // 申报不能预存：变大之前多写的一行，抵不了后面新加的规则（2026-12-02 自验时第二次放过，就是这么漏的）
@@ -584,5 +625,31 @@ test('新规则准入：规则文件变大的每个提交都要有一行「强�
   assert.deepEqual(adm(), []);
   write('CLAUDE.md', '- 改变已有功能的行为，必须先列出。\n- 加的是导航。\n');
   commit('加导航', '强制：不适用，加的是文档导航不是规则');
+  assert.deepEqual(adm(), []);
+});
+
+test('新规则准入：合并提交本身不欠账，解决冲突时额外加进去的规则要申报（#213 审查 AK209-P1-01）', t => {
+  const { root, write, git, commit, rebase } = ruleRepo(t);
+  const adm = () => only(root, 'admission');
+  write('AGENTS.md', '# 规则\n\n- 甲\n');
+  commit('base');
+  rebase();
+  // 两条分支各加一条、各自申报过，合起来不用再申报
+  git('switch', '-q', '-c', 'side');
+  write('CLAUDE.md', '- 乙：推送前跑规则检查。\n');
+  commit('side 加乙', '强制：git-hooks/check-rules.mjs 的 budget 规则');
+  git('switch', '-q', 'main');
+  write('docs/x.md', '无关\n');
+  commit('无关改动，先写一行申报', '强制：不适用，这个提交没有加规则');
+  git('merge', '-q', '--no-ff', '--no-commit', 'side');
+  commit('合并 side');
+  assert.deepEqual(adm(), [], '干净的合并不欠账');
+  // 审查给的路径：前面有一行合法申报但那个提交没加规则，合并时在规则文件里额外加内容
+  git('reset', '-q', '--hard', 'HEAD~1');
+  git('merge', '-q', '--no-ff', '--no-commit', 'side');
+  write('AGENTS.md', '# 规则\n\n- 甲\n- 丙：合并时顺手塞进来的规则。\n');
+  commit('合并 side（顺手加丙）');
+  assert.match(adm()[0], /本分支有 2 个提交让它变大（[0-9a-f]+ side 加乙；[0-9a-f]+ 合并 side（顺手加丙）），提交说明里写清的「强制：」只有 1 行/);
+  commit('补说明', '强制：只靠文字，丙是判断题机器读不懂');
   assert.deepEqual(adm(), []);
 });

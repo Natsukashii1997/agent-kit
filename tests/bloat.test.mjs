@@ -39,13 +39,25 @@ test('清单：超预算的规则文件、过大的 CURRENT、调高的预算、
   write('work/raised/AGENTS.md', 'x'.repeat(25_000));
   write('work/raised/scripts/hooks.json', JSON.stringify({ checkRules: { budgets: { 'AGENTS.md': 30_000 } } }));
   write('work/.hidden/AGENTS.md', 'x'.repeat(99_999));
-  const items = cleanupItems(measure(opts));
+  // 自己把检查关掉的仓库；ruleFiles 里的规则文件也要量到（#213 审查 AK209-P2-02、P2-06）
+  write('work/offrepo/AGENTS.md', 'x');
+  write('work/offrepo/scripts/hooks.json', JSON.stringify({ checkRules: { off: ['admission', 'time'] } }));
+  write('work/kit/AGENTS.md', 'x'.repeat(10));
+  write('work/kit/global/shared/a.md', 'x'.repeat(24_000));
+  write('work/kit/docs/guide.md', 'x'.repeat(90_000));
+  write('work/kit/scripts/hooks.json', JSON.stringify({ checkRules: { ruleFiles: ['global/**/*.md'] } }));
+  const git = (dir, args) => ({ code: 0, stdout: args[0] === 'ls-files' && dir.endsWith('kit') ? 'AGENTS.md\0global/shared/a.md\0docs/guide.md\0' : args[0] === 'ls-files' ? 'AGENTS.md\0' : '' });
+  const data = measure({ ...opts, git });
+  const items = cleanupItems(data);
   assert.deepEqual(items.map(i => `${i.kind}｜${i.target}`), [
     '规则文件超预算｜big AGENTS.md',
     '文件过大｜big CURRENT.md',
     '只靠文字的规则｜big',
     '预算被调高｜raised AGENTS.md',
+    '防臃肿检查被关掉｜offrepo',
   ]);
+  assert.deepEqual(data.projects.find(p => p.project === 'kit').rules, [{ name: 'global/shared/a.md', bytes: 24_000 }, { name: 'AGENTS.md', bytes: 10 }]);
+  assert.match(formatBaseline(data).join('\n'), /准入管的规则文件（全部） \| 6 份，共 [\d,]+ 字节；前三：big AGENTS\.md [\d,]+、raised AGENTS\.md 25,000、kit global\/shared\/a\.md 24,000/);
   assert.match(items[0].why, /150,\d{3} 字节，上限 20,000/);
   assert.ok(items.every(i => i.undo), '每一项都要写得出怎么撤回');
 });
@@ -71,13 +83,16 @@ test('清单：没人用的技能、没响过的坑要等记录满 30 天才列�
   // 记录只有 20 天：不下「没人用」「没响过」的结论，清单里写明在等
   write('state/skill-usage.jsonl', usage(20));
   write('state/lessons-hits.jsonl', hits(20));
-  assert.deepEqual(kinds(), ['全局坑已关闭｜G-04 坑没了', '文字规则已由机器强制｜G-03 已由机器强制']);
-  assert.match(formatCleanup(measure(opts)).join('\n'), /技能调用记录只有 20 天，满 30 天才列.*全局坑提醒记录只有 20 天/);
+  assert.deepEqual(kinds(), ['全局坑已关闭｜G-04 坑没了', '机器已强制的坑全局规则里还提到｜G-03 已由机器强制']);
+  assert.match(formatCleanup(measure(opts)).join('\n'), /技能调用记录只有 20 天.*满 30 天才列.*全局坑提醒记录只有 20 天/);
   // 记录满 35 天：列出来
   write('state/skill-usage.jsonl', usage(35));
   write('state/lessons-hits.jsonl', hits(35));
-  assert.deepEqual(kinds(), ['全局坑已关闭｜G-04 坑没了', '文字规则已由机器强制｜G-03 已由机器强制', '全局坑触发词没响过｜G-02 没响过', '技能没人用｜idle']);
+  assert.deepEqual(kinds(), ['全局坑已关闭｜G-04 坑没了', '机器已强制的坑全局规则里还提到｜G-03 已由机器强制', '全局坑触发词没响过｜G-02 没响过', '技能 Claude 没调用过（Codex 用没用不知道）｜idle']);
   assert.doesNotMatch(formatCleanup(measure(opts)).join('\n'), /还不能下结论/);
+  // 记录够长，但最近 7 天一条都没有（钩子可能坏了）：不下结论
+  write('state/skill-usage.jsonl', [{ time: ago(35), skill: 'used' }, { time: ago(9), skill: 'used' }].map(r => JSON.stringify(r)).join('\n'));
+  assert.ok(!kinds().some(k => k.startsWith('技能')));
 });
 
 test('清单：记忆索引超预算、记忆 90 天没动；本周申报「只靠文字」的新规则', t => {
@@ -94,15 +109,16 @@ test('清单：记忆索引超预算、记忆 90 天没动；本周申报「只�
   write('work/repo/AGENTS.md', 'x');
   const calls = [];
   const git = (dir, args) => {
+    if (args[0] !== 'log') return { code: 0, stdout: 'AGENTS.md\0' };
     calls.push([path.basename(dir), args.find(a => a.startsWith('--since='))]);
-    // 同一个提交在两条分支上各出现一次：只算一次
-    const one = '\x1e加一条规则\x1f正文\n强制：只靠文字，行为变没变要读懂需求才能判\n';
-    return { code: 0, stdout: `${one}${one}\x1e加检查\x1f强制：tests/a.test.mjs\n` };
+    // 同一个提交在两条分支上各出现一次：只算一次；没写清原因的不算收进来的
+    const one = '\x1e加一条规则\x1f加一条规则\n\n正文\n强制：只靠文字，行为变没变要读懂需求才能判\n';
+    return { code: 0, stdout: `${one}${one}\x1e加检查\x1f加检查\n\n强制：tests/a.test.mjs\n\x1e凑数\x1f凑数\n\n强制：只靠文字\n` };
   };
   const data = measure({ ...opts, git });
   assert.deepEqual(cleanupItems(data).map(i => `${i.kind}｜${i.target}｜${i.why}`), [
     '记忆索引超预算｜p1 MEMORY.md｜101 行、1,597 字节，上限 100 行、10,000 字节',
-    '记忆很久没动｜p1 old.md｜91 天没改过',
+    '记忆很久没改（待核对）｜p1 old.md｜91 天没改过；没改不等于没用，只是提醒核对',
     '本周新收的文字规则｜repo「加一条规则」｜只靠文字，行为变没变要读懂需求才能判',
   ]);
   assert.deepEqual(calls, [['repo', `--since=${ago(7)}`]]);
