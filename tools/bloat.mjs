@@ -215,10 +215,19 @@ function measureMemory(home, now) {
   return out;
 }
 
-const defaultGit = (dir, args) => {
-  const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 64 * 1024 * 1024 });
+const defaultGit = (dir, args, input) => {
+  const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 64 * 1024 * 1024, input });
   return { code: r.status, stdout: r.stdout || '' };
 };
+
+// 一个提交相对第一个父提交的补丁指纹（git patch-id --stable）：变基、拣选之后提交号变了，指纹不变；合并提交也按第一个父提交算。
+// 没有父提交的（仓库第一个提交）用 git show 的补丁。算不出来时退回提交号：宁可多列一条，不把两个提交并成一条
+function patchId(git, dir, sha) {
+  let diff = git(dir, ['diff', `${sha}^1`, sha]);
+  if (diff.code !== 0) diff = git(dir, ['show', '--format=', '-p', sha]);
+  const id = diff.code === 0 ? git(dir, ['patch-id', '--stable'], diff.stdout) : { code: 1, stdout: '' };
+  return id.code === 0 ? id.stdout.trim().split(' ')[0] : sha;
+}
 
 // 近 7 天提交说明里申报「强制：只靠文字」的：准入放进来的文字规则，每周摆出来看一眼
 function textOnlyAdmissions(workRoot, now, git) {
@@ -232,13 +241,13 @@ function textOnlyAdmissions(workRoot, now, git) {
     if (r.code !== 0) continue;
     for (const chunk of r.stdout.split('\x1e').filter(Boolean)) {
       const [subject, at = '', author = '', sha = '', message = ''] = chunk.split('\x1f');
-      let stat = null;
+      let patch = null;
       // 认法和准入检查用同一个函数，合并提交里写的申报也算（准入认它）。不按提交号去重：同一个提交变基后会以不同的提交号出现在几条分支上，
-      // 作者、作者时间、改了哪些文件各几行都不变，按「标题 + 作者 + 作者时间 + 改动行数 + 申报」只算一次；
-      // 两个不同的提交碰巧同标题同理由、甚至同一秒的，改的东西不一样就不会被并掉（#213 审查 AK209-P3-02）
+      // 作者、作者时间、补丁内容都不变，按「标题 + 作者 + 作者时间 + 补丁指纹 + 申报」只算一次；
+      // 两个不同的提交碰巧同标题同理由、同一秒、连改动行数都一样的，只要改的内容不同就不会被并掉（#213 审查 AK209-P3-02）
       for (const reason of admissionLines(message).textOnly) {
-        stat ??= git(dir, ['show', '--format=', '--numstat', sha]).stdout.trim();
-        const key = [project, subject.trim(), at, author, stat, reason].join('\x1f');
+        patch ??= patchId(git, dir, sha);
+        const key = [project, subject.trim(), at, author, patch, reason].join('\x1f');
         if (seen.has(key)) continue;
         seen.add(key);
         out.push({ project, subject: subject.trim(), reason });

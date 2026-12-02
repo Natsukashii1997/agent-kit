@@ -566,9 +566,9 @@ test('checkRules.budgets、ruleFiles 写错了直接报错', t => {
 
 test('「强制：」怎样算写清：要有找得到的机制，或「只靠文字 / 不适用」加说得清的原因；凑数的、代码块里的示例不算（#213 审查 AK209-P2-03）', () => {
   const ok = text => admissionLines(text).ok;
-  for (const good of ['强制：git-hooks/check-rules.mjs 的 budget 规则', '强制: tests/a.test.mjs', '强制：推送前检查的 desktop 规则', '强制：CI 里的 lint', '强制：Makefile 的 check target', '强制：只靠文字，行为变没变要读懂需求才能判', '强制：不适用，加的是文档导航不是规则']) assert.equal(ok(good), 1, good);
+  for (const good of ['强制：git-hooks/check-rules.mjs 的 budget 规则', '强制: tests/a.test.mjs', '强制：推送前检查的 desktop 规则', '强制：CI 里的 lint', '强制：CI 上的 check-rules 检查', '强制：Makefile 的 check target', '强制：只靠文字，行为变没变要读懂需求才能判', '强制：不适用，加的是文档导航不是规则']) assert.equal(ok(good), 1, good);
   // 只有泛泛的「检查」「钩子」、没有名字的不算
-  for (const bad of ['强制：test', '强制：lint', '强制：check', '强制：hook', '强制：test test', '强制：跑一下 test 检查', '强制：abcd', '强制：有', '强制：已经强制了', '强制：提交前检查一遍', '强制：钩子里加一下', '强制：只靠文字', '强制：只靠文字，xxxxxxxx', '强制：只靠文字，没办法', '强制：不适用，。。。。。。', '说明里提到 强制：tests/a.test.mjs']) assert.equal(ok(bad), 0, bad);
+  for (const bad of ['强制：check lint', '强制：test target', '强制：hook lint', '强制：CI', '强制：test', '强制：lint', '强制：check', '强制：hook', '强制：test test', '强制：跑一下 test 检查', '强制：abcd', '强制：有', '强制：已经强制了', '强制：提交前检查一遍', '强制：钩子里加一下', '强制：只靠文字', '强制：只靠文字，xxxxxxxx', '强制：只靠文字，没办法', '强制：不适用，。。。。。。', '说明里提到 强制：tests/a.test.mjs']) assert.equal(ok(bad), 0, bad);
   assert.equal(ok('写法示例：\n```\n强制：tests/a.test.mjs\n```\n'), 0, '代码块里的是示例');
   assert.equal(ok('写法示例：\n~~~text\n强制：tests/a.test.mjs\n~~~\n强制：tests/b.test.mjs\n'), 1, '波浪线围栏里的也是示例，围栏外的照认');
   assert.equal(ok('标题\n\n强制：tests/a.test.mjs\n强制：只靠文字，判断题机器读不懂需求\n'), 2);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { cleanupItems, formatBaseline, formatCleanup, measure, textOnlyRules } from '../tools/bloat.mjs';
 import { build, buildJson } from '../tools/weekly-review.mjs';
 
@@ -118,15 +119,16 @@ test('清单：记忆索引超预算、记忆 90 天没动；本周申报「只�
   write('work/repo/.git/HEAD', 'ref: refs/heads/main\n');
   write('work/repo/AGENTS.md', 'x');
   const calls = [];
-  const git = (dir, args) => {
-    // 去重指纹里的改动行数：c 开头的提交号改的东西和别的不一样
-    if (args[0] === 'show') return { code: 0, stdout: args.at(-1).startsWith('c') ? '9\t0\tAGENTS.md\n' : '3\t0\tAGENTS.md\n' };
+  const git = function (dir, args) {
+    // 去重用的补丁指纹：c 开头的提交号改的内容和别的不一样
+    if (args[0] === 'diff') return { code: 0, stdout: args.at(-1).startsWith('c') ? '+丙\n' : '+甲\n' };
+    if (args[0] === 'patch-id') return { code: 0, stdout: `${Buffer.from(arguments[2]).toString('hex')} 0000\n` };
     if (args[0] !== 'log') return { code: 0, stdout: 'AGENTS.md\0' };
     // 这一周动过检查设置的提交另查一次，只看 scripts/hooks.json
     if (args.at(-1) === 'scripts/hooks.json') return { code: 0, stdout: 'abc1234 把 AGENTS.md 上限调到 99999\n' };
     calls.push([path.basename(dir), args.find(a => a.startsWith('--since=')), args.includes('--no-merges')]);
     // 同一个提交变基后在两条分支上各出现一次（提交号不同，作者、作者时间、改动都相同）：只算一次；两个不同的提交碰巧同标题同理由：
-    // 作者时间不同的各算一次，同一秒但改的东西不一样的也各算一次；没写清原因的不算收进来的
+    // 作者时间不同的各算一次，同一秒但改的内容不一样的也各算一次；没写清原因的不算收进来的
     const one = (at, sha = 'a1') => `\x1e加一条规则\x1f${at}\x1fa@x\x1f${sha}\x1f加一条规则\n\n正文\n强制：只靠文字，行为变没变要读懂需求才能判\n`;
     return { code: 0, stdout: `${one(100)}${one(100, 'a2')}${one(200)}${one(200, 'c1')}\x1e加检查\x1f300\x1fa@x\x1fa3\x1f加检查\n\n强制：tests/a.test.mjs\n\x1e凑数\x1f400\x1fa@x\x1fa4\x1f凑数\n\n强制：只靠文字\n\x1eMerge side\x1f500\x1fa@x\x1fa5\x1fMerge side\n\n强制：只靠文字，合并提交里申报的也要列出来给人看\n` };
   };
@@ -142,6 +144,39 @@ test('清单：记忆索引超预算、记忆 90 天没动；本周申报「只�
   ]);
   assert.deepEqual(calls, [['repo', `--since=${ago(7)}`, false]], '合并提交也要查，不带 --no-merges');
   assert.match(formatBaseline(data).join('\n'), /\| 记忆 \| 2 个项目目录、2 条；最大的索引 101 行/);
+});
+
+test('本周新收的文字规则在真仓库里去重：同一个补丁出现在几条分支上只算一次，同秒同标题同理由同行数但内容不同的各算一次，合并提交照算（#213 审查 AK209-P3-02）', t => {
+  const { write, at, opts } = fixture(t);
+  const dir = at('work/real');
+  fs.mkdirSync(dir, { recursive: true });
+  const when = new Date(Date.now() - DAY).toISOString();
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@x', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@x', GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const git = (...args) => execFileSync('git', ['-C', dir, ...args], { env, encoding: 'utf8' });
+  const declared = '加一条规则\n\n强制：只靠文字，行为变没变要读懂需求才能判\n';
+  const commit = (text, message) => {
+    write('work/real/AGENTS.md', text);
+    git('add', '-A');
+    git('commit', '-q', '-m', message);
+  };
+  git('init', '-q', '-b', 'main');
+  commit('base\n', 'base');
+  // 两个不同的提交：同作者、同一秒、同标题、同理由，都是 AGENTS.md 加 1 行删 1 行，只有内容不同
+  commit('alpha\n', declared);
+  commit('bravo\n', declared);
+  // 第二个提交换个提交时间重做一遍放到另一条分支上：提交号不同、补丁相同（变基、拣选后的样子）
+  git('switch', '-q', '-c', 'copy');
+  execFileSync('git', ['-C', dir, 'commit', '-q', '--amend', '--no-edit'], { env: { ...env, GIT_COMMITTER_DATE: new Date(Date.now() - DAY / 2).toISOString() } });
+  assert.notEqual(git('rev-parse', 'copy').trim(), git('rev-parse', 'main').trim());
+  // 合并提交里写的申报
+  git('switch', '-q', '-c', 'side', 'main');
+  write('work/real/other.md', 'x\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'side');
+  git('switch', '-q', 'main');
+  git('merge', '-q', '--no-ff', '-m', 'Merge side\n\n强制：只靠文字，合并带进来的也是判断题读不懂\n', 'side');
+  const { admissions } = measure({ ...opts, now: Date.now(), git: undefined });
+  assert.deepEqual(admissions.map(a => a.subject).sort(), ['Merge side', '加一条规则', '加一条规则']);
 });
 
 test('什么都没有时：清单写「没有建议」，不报错', t => {
