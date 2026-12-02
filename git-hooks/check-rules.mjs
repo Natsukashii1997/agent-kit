@@ -366,10 +366,10 @@ function checkBudget(root, hit, git, base, { budgets }) {
 // 新规则准入：规则文件加起来比起点大了，就看本分支每个让它变大的提交：有几个这样的提交，提交说明里就要有几行写清的「强制：…」。
 // 按总量算：把一段话从一个规则文件挪到另一个不算变大；删旧的换新的（一进一出）也不算。
 // 按提交数对行数，不是「分支里有一行就行」：不然先写一行申报，后面再加多少条规则都放行。
-// 前面写漏、写坏的不用改历史，后面补一次提交（可以是空提交）写对就行。
+// 前面写漏、写坏的不用改历史，后面补一次提交（可以是空提交）写对就行；记账办法见 checkAdmission。
 const ENFORCED = /^强制[：:][ \t]*(.*)$/gm;
 const NEEDS_REASON = /^(只靠文字|不适用)(?:[，,：:\s]+(.*))?$/;
-// 提交说明里的「强制：」行：{ ok: 写清的几行, bad: 最近一个没写清的怎么不对（git log 新的在前） }
+// 一段提交说明里的「强制：」行：{ ok: 写清的几行, bad: 没写清的那行怎么不对 }
 export function admissionLines(messages) {
   let ok = 0, bad = '';
   for (const [, raw] of String(messages).matchAll(ENFORCED)) {
@@ -395,13 +395,22 @@ function checkAdmission(root, hit, git, base, { ruleFiles }) {
   const now = [...new Set([...git('ls-files', '-z').split('\0'), ...untrackedFiles(git)])].filter(f => f && isRule(f));
   const total = now.reduce((n, f) => n + sizeNow(root, f), 0);
   if (total <= totalAt(base)) return;
-  // 让规则文件变大的提交。中途又减回到不比起点大的，之前的不算：那些加的已经删掉了
-  let grew = [];
-  for (const [sha, title] of git('log', '--no-merges', '--reverse', '--format=%H%x1f%h %s', `${base}..HEAD`).split('\n').filter(Boolean).map(l => l.split('\x1f'))) {
-    if (totalAt(sha) <= totalAt(base)) grew = [];
-    else if (totalAt(sha) > totalAt(`${sha}^`)) grew.push([sha, title]);
+  // 按提交先后记账：让规则文件变大的提交各欠一行，写清的「强制：」各还一行。
+  // 申报不能预存：变大之前多写的行不能抵后面新加的规则（不然先写几行就能一路放行）；写漏的由后面的提交补。
+  // 中途又减回到不比起点大的，之前的账清零：那些加的已经删掉了
+  let grew = [], ok = 0, bad = '';
+  for (const chunk of git('log', '--no-merges', '--reverse', '--format=%H%x1f%h %s%x1f%B%x1e', `${base}..HEAD`).split('\x1e')) {
+    const [sha, title, body = ''] = chunk.trim().split('\x1f');
+    if (!sha) continue;
+    const lines = admissionLines(body);
+    if (lines.bad) bad = lines.bad;
+    if (totalAt(sha) <= totalAt(base)) [grew, ok] = [[], 0];
+    else if (totalAt(sha) > totalAt(`${sha}^`)) {
+      ok = Math.min(ok, grew.length);
+      grew.push([sha, title]);
+    }
+    ok += lines.ok;
   }
-  const { ok, bad } = admissionLines(git('log', '--format=%B', `${base}..HEAD`));
   // 变大的部分还没提交（或是合并带进来的）：也要有一行
   const need = Math.max(grew.length, 1);
   if (ok >= need) return;
