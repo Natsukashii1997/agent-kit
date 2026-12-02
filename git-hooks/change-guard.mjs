@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { stateDir } from '../hooks/lib/common.mjs';
+import { isEntry, stateDir } from '../hooks/lib/common.mjs';
 
 export const UNTESTED_MIN = 20;
 // 认得的代码文件（不止 JS：各仓库技术栈不同，Python、Go、Swift、shell 都有）
@@ -301,10 +301,12 @@ export function upsertBlock(body, block) {
   return old ? text.replace(old.text, () => block) : `${text.trimEnd()}${text.trim() ? '\n\n' : ''}${block}\n`;
 }
 
-// 合并前核对 PR（hooks/guard-git.mjs 用）：files 是 PR 改到的文件名。只动文档、没有代码和测试的 PR 不要求。
+// 合并前核对 PR（hooks/guard-git.mjs 和数字分身的合并执行器用）：files 是 PR 改到的文件名，changedFiles 是 GitHub
+// 报的改动文件总数。只动文档、没有代码和测试的 PR 不要求；gh 最多列 100 个文件，没列全时不能据此判「只动文档」。
 // 返回 null（放行）或拒绝的原因
-export function mergeProblem({ body, headRefOid, files }) {
-  if (!files.some(f => isCode(f) || isTest(f) || isSnapshot(f))) return null;
+export function mergeProblem({ body, headRefOid, files, changedFiles }) {
+  const listed = !(changedFiles > files.length);
+  if (listed && !files.some(f => isCode(f) || isTest(f) || isSnapshot(f))) return null;
   const block = parseBlock(body);
   const how = '在这个 PR 的分支上跑 node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs pr（有未审的项先跑同目录的 review）';
   if (!block) return `PR 正文没有脚本生成的改动清单。${how}`;
@@ -314,4 +316,25 @@ export function mergeProblem({ body, headRefOid, files }) {
     return `改动清单的结论是「${verdict}」：没有测试保护的结构改动要先补测试，改变了已有行为的项要另一家模型审过且通过。${how}`;
   }
   return null;
+}
+
+// 命令行（数字分身 hermes/scripts/merge_act.py 合并前调用，它不在 Claude / Codex 的钩子里）：
+//   node change-guard.mjs merge-check < PR.json
+// PR.json 是 gh pr view --json body,headRefOid,files,changedFiles 的输出。退出码：0 可以合并；1 不能合并，原因打在标准输出；
+// 2 用法或输入不对
+if (isEntry(import.meta.url)) {
+  let code = 2;
+  try {
+    if (process.argv[2] !== 'merge-check' || process.argv.length !== 3) throw new Error('用法：node change-guard.mjs merge-check < PR.json');
+    const p = JSON.parse(fs.readFileSync(0, 'utf8'));
+    if (typeof p?.headRefOid !== 'string' || !Array.isArray(p.files)) throw new Error('输入要有 headRefOid 和 files（gh pr view --json body,headRefOid,files,changedFiles）');
+    const files = p.files.map(f => (typeof f === 'string' ? f : f?.path)).filter(Boolean);
+    const reason = mergeProblem({ body: p.body, headRefOid: p.headRefOid, files, changedFiles: p.changedFiles });
+    logEvent({ event: reason ? 'merge-denied' : 'merge-checked', via: 'merge-check', repo: p.repo, pr: p.number, head: p.headRefOid });
+    if (reason) process.stdout.write(`${reason}\n`);
+    code = reason ? 1 : 0;
+  } catch (err) {
+    process.stderr.write(`change-guard merge-check：${err.message}\n`);
+  }
+  process.exitCode = code;
 }

@@ -163,6 +163,27 @@ test('改动清单：写进 PR 正文、原地刷新、能读回版本和结论�
   assert.equal(mergeProblem({ body: body2, headRefOid: a.head, files }), null);
   assert.match(mergeProblem({ body: body2, headRefOid: 'f'.repeat(40), files }), /旧版本/);
   assert.equal(mergeProblem({ body: 'Closes #1', headRefOid: a.head, files: ['README.md', 'docs/x.md'] }), null);
+  assert.match(mergeProblem({ body: 'Closes #1', headRefOid: a.head, files: ['README.md'], changedFiles: 101 }), /没有脚本生成的改动清单/,
+    'gh 只列了一部分文件：不能据此判只动文档');
+
+  // 命令行入口（数字分身的合并执行器调用）：0 放行、1 拦下并说原因、2 用法或输入不对
+  const cli = (input, ...args) => {
+    try {
+      return { code: 0, out: execFileSync(process.execPath, [path.resolve('git-hooks/change-guard.mjs'), ...args], { input, encoding: 'utf8', stdio: 'pipe' }) };
+    } catch (err) {
+      return { code: err.status, out: err.stdout, err: err.stderr };
+    }
+  };
+  const pr = (b, extra = {}) => JSON.stringify({ number: 1, repo: 'o/r', body: b, headRefOid: a.head, files: files.map(f => ({ path: f })), changedFiles: 2, ...extra });
+  assert.deepEqual(cli(pr(body2), 'merge-check'), { code: 0, out: '' });
+  const denied = cli(pr(body), 'merge-check');
+  assert.equal(denied.code, 1);
+  assert.match(denied.out, /改动清单的结论是「不能合并（1 项未审）」/);
+  assert.equal(cli(pr(body2), 'merge-check', 'x').code, 2);
+  assert.equal(cli('{"body":""}', 'merge-check').code, 2, '缺 headRefOid、files 不当成放行');
+  assert.equal(cli('不是 JSON', 'merge-check').code, 2);
+  const log = fs.readFileSync(path.join(STATE, 'change-guard', 'events.jsonl'), 'utf8');
+  assert.match(log, /"event":"merge-denied","via":"merge-check","repo":"o\/r"/);
 });
 
 test('改动清单列出新增、修改、删除、改名，行数对得上', t => {

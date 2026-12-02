@@ -279,11 +279,11 @@ export function defaultCheckMerge({ dir, repo, pr }) {
   let p;
   try {
     if (repo && !repo.includes('/')) full = JSON.parse(gh(['repo', 'view', repo, '--json', 'nameWithOwner'])).nameWithOwner;
-    p = JSON.parse(gh(['pr', 'view', ...(pr ? [pr] : []), '--json', 'number,body,headRefOid,files', ...(full ? ['--repo', full] : [])]));
+    p = JSON.parse(gh(['pr', 'view', ...(pr ? [pr] : []), '--json', 'number,body,headRefOid,files,changedFiles', ...(full ? ['--repo', full] : [])]));
   } catch (err) {
     return `读不到要合并的 PR（${String(err.stderr || err.message).trim().split('\n')[0]}），没法核对改动清单。确认 gh 能用、PR 号对，再交合并`;
   }
-  const reason = mergeProblem({ body: p.body, headRefOid: p.headRefOid, files: (p.files || []).map(f => f.path) });
+  const reason = mergeProblem({ body: p.body, headRefOid: p.headRefOid, files: (p.files || []).map(f => f.path), changedFiles: p.changedFiles });
   logEvent({ event: reason ? 'merge-denied' : 'merge-checked', repo: full || path.basename(dir || '.'), pr: p.number, head: p.headRefOid });
   return reason;
 }
