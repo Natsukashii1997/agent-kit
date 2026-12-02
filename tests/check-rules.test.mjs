@@ -4,7 +4,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RULES, admissionLines, checkRules } from '../git-hooks/check-rules.mjs';
+import { RULES, admissionLines, checkPushed, checkRules, configDrift, report } from '../git-hooks/check-rules.mjs';
+import { pushedElsewhere } from '../git-hooks/pre-push.mjs';
 import { DEFAULTS, readConfig } from '../git-hooks/config.mjs';
 
 // 共用的规则检查（git-hooks/check-rules.mjs，agent-kit#133）：用例从 my-skills 骨架 0.5.2 搬来，加上各仓库差异改由 scripts/hooks.json 配置的用例。
@@ -565,9 +566,11 @@ test('checkRules.budgets、ruleFiles 写错了直接报错', t => {
 
 test('「强制：」怎样算写清：要有找得到的机制，或「只靠文字 / 不适用」加说得清的原因；凑数的、代码块里的示例不算（#213 审查 AK209-P2-03）', () => {
   const ok = text => admissionLines(text).ok;
-  for (const good of ['强制：git-hooks/check-rules.mjs 的 budget 规则', '强制: tests/a.test.mjs', '强制：推送前检查的 desktop 规则', '强制：CI 里的 lint', '强制：只靠文字，行为变没变要读懂需求才能判', '强制：不适用，加的是文档导航不是规则']) assert.equal(ok(good), 1, good);
-  for (const bad of ['强制：abcd', '强制：有', '强制：已经强制了', '强制：只靠文字', '强制：只靠文字，xxxxxxxx', '强制：只靠文字，没办法', '强制：不适用，。。。。。。', '说明里提到 强制：tests/a.test.mjs']) assert.equal(ok(bad), 0, bad);
+  for (const good of ['强制：git-hooks/check-rules.mjs 的 budget 规则', '强制: tests/a.test.mjs', '强制：推送前检查的 desktop 规则', '强制：CI 里的 lint', '强制：Makefile 的 check target', '强制：只靠文字，行为变没变要读懂需求才能判', '强制：不适用，加的是文档导航不是规则']) assert.equal(ok(good), 1, good);
+  // 只有泛泛的「检查」「钩子」、没有名字的不算
+  for (const bad of ['强制：abcd', '强制：有', '强制：已经强制了', '强制：提交前检查一遍', '强制：钩子里加一下', '强制：只靠文字', '强制：只靠文字，xxxxxxxx', '强制：只靠文字，没办法', '强制：不适用，。。。。。。', '说明里提到 强制：tests/a.test.mjs']) assert.equal(ok(bad), 0, bad);
   assert.equal(ok('写法示例：\n```\n强制：tests/a.test.mjs\n```\n'), 0, '代码块里的是示例');
+  assert.equal(ok('写法示例：\n~~~text\n强制：tests/a.test.mjs\n~~~\n强制：tests/b.test.mjs\n'), 1, '波浪线围栏里的也是示例，围栏外的照认');
   assert.equal(ok('标题\n\n强制：tests/a.test.mjs\n强制：只靠文字，判断题机器读不懂需求\n'), 2);
   assert.deepEqual(admissionLines('强制：只靠文字，判断题机器读不懂需求').textOnly, ['只靠文字，判断题机器读不懂需求']);
   assert.match(admissionLines('强制：abcd').bad, /要写出检查、钩子或测试的名字和位置/);
@@ -628,28 +631,123 @@ test('新规则准入：规则文件变大的每个提交都要有一行「强�
   assert.deepEqual(adm(), []);
 });
 
-test('新规则准入：合并提交本身不欠账，解决冲突时额外加进去的规则要申报（#213 审查 AK209-P1-01）', t => {
-  const { root, write, git, commit, rebase } = ruleRepo(t);
+test('新规则准入：只沿本分支主线记账。合并 main 不欠账；合并带进来的、解决冲突时净增的规则记在合并提交头上；旁支的申报和旁支回到起点都不算（#213 审查 AK209-P1-01、P1-03）', t => {
+  const { root, write, git, commit } = ruleRepo(t);
   const adm = () => only(root, 'admission');
+  const origin = ref => git('update-ref', 'refs/remotes/origin/main', ref);
   write('AGENTS.md', '# 规则\n\n- 甲\n');
   commit('base');
-  rebase();
-  // 两条分支各加一条、各自申报过，合起来不用再申报
-  git('switch', '-q', '-c', 'side');
-  write('CLAUDE.md', '- 乙：推送前跑规则检查。\n');
-  commit('side 加乙', '强制：git-hooks/check-rules.mjs 的 budget 规则');
-  git('switch', '-q', 'main');
+  origin('HEAD');
+  git('branch', 'start');
+
+  // 一、审查给的绕过路径：A 两次加规则都没申报；B 从原始 main 分出、只改文档、带一行合法申报；把 B 合进 A。
+  // B 那个提交的规则总量等于起点，但它是旁支，不能把 A 的账清掉，它的申报也不能替 A 还
+  git('switch', '-q', '-c', 'a');
+  write('AGENTS.md', '# 规则\n\n- 甲\n- 乙：加一条。\n');
+  commit('A1 加乙');
+  write('AGENTS.md', '# 规则\n\n- 甲\n- 乙：加一条。\n- 丙：再加一条。\n');
+  commit('A2 加丙');
+  git('switch', '-q', '-c', 'b', 'start');
   write('docs/x.md', '无关\n');
-  commit('无关改动，先写一行申报', '强制：不适用，这个提交没有加规则');
+  commit('B1 只改文档', '强制：不适用，这个提交没有加规则');
+  git('switch', '-q', 'a');
+  git('merge', '-q', '--no-ff', '--no-commit', 'b');
+  commit('M 合并 b');
+  assert.match(adm()[0], /本分支有 2 个提交让它变大（[0-9a-f]+ A1 加乙；[0-9a-f]+ A2 加丙），提交说明里写清的「强制：」只有 0 行/);
+  commit('补 A1', '强制：只靠文字，乙是判断题机器读不懂');
+  assert.equal(adm().length, 1, '两笔账一行不够');
+  commit('补 A2', '强制：只靠文字，丙也是判断题机器读不懂');
+  assert.deepEqual(adm(), []);
+
+  // 二、把 main 合进分支：main 上别人加的规则不算本分支的，合并提交不欠账
+  git('switch', '-q', '-c', 'main2', 'start');
+  write('CLAUDE.md', '- main 上别人加的一大段规则，和本分支无关。\n');
+  commit('main 上加规则', '强制：tests/a.test.mjs');
+  origin('main2');
+  git('switch', '-q', 'a');
+  git('merge', '-q', '--no-ff', '--no-commit', 'main2');
+  commit('合并 main');
+  assert.deepEqual(adm(), []);
+  // 合并 main 时顺手再加规则：净增记在这个合并提交头上
+  git('reset', '-q', '--hard', 'HEAD~1');
+  git('merge', '-q', '--no-ff', '--no-commit', 'main2');
+  write('CLAUDE.md', '- main 上别人加的一大段规则，和本分支无关。\n- 丁：合并时顺手塞进来的。\n');
+  commit('合并 main（顺手加丁）');
+  assert.match(adm()[0], /本分支有 3 个提交让它变大（.*A1 加乙；.*A2 加丙；[0-9a-f]+ 合并 main（顺手加丁）），提交说明里写清的「强制：」只有 2 行/);
+  commit('补丁', '强制：git-hooks/check-rules.mjs 的 admission 规则');
+  assert.deepEqual(adm(), []);
+
+  // 三、合并别的分支带进来的规则：记在合并提交头上，旁支自己的申报不算，要在主线上再申报一次
+  git('switch', '-q', '-c', 'c', 'main2');
+  origin('main2');
+  git('switch', '-q', '-c', 'side', 'main2');
+  write('AGENTS.md', '# 规则\n\n- 甲\n- 戊：旁支加的。\n');
+  commit('side 加戊', '强制：tests/b.test.mjs');
+  git('switch', '-q', 'c');
+  write('docs/y.md', '无关\n');
+  commit('c 改文档');
   git('merge', '-q', '--no-ff', '--no-commit', 'side');
   commit('合并 side');
-  assert.deepEqual(adm(), [], '干净的合并不欠账');
-  // 审查给的路径：前面有一行合法申报但那个提交没加规则，合并时在规则文件里额外加内容
-  git('reset', '-q', '--hard', 'HEAD~1');
-  git('merge', '-q', '--no-ff', '--no-commit', 'side');
-  write('AGENTS.md', '# 规则\n\n- 甲\n- 丙：合并时顺手塞进来的规则。\n');
-  commit('合并 side（顺手加丙）');
-  assert.match(adm()[0], /本分支有 2 个提交让它变大（[0-9a-f]+ side 加乙；[0-9a-f]+ 合并 side（顺手加丙）），提交说明里写清的「强制：」只有 1 行/);
-  commit('补说明', '强制：只靠文字，丙是判断题机器读不懂');
+  assert.match(adm()[0], /本分支有 1 个提交让它变大（[0-9a-f]+ 合并 side），提交说明里写清的「强制：」只有 0 行/);
+  commit('补说明', '强制：tests/b.test.mjs（side 分支带进来的戊）');
   assert.deepEqual(adm(), []);
+
+  // 四、CI 检出的 PR 合成合并提交：第一个父提交是 main，主线要走到 PR 自己的提交上
+  git('switch', '-q', '--detach', 'main2');
+  git('merge', '-q', '--no-ff', '--no-commit', 'c');
+  commit('Merge c into main2');
+  assert.deepEqual(adm(), [], 'PR 自己的提交申报过，合成的合并提交不欠账');
+  git('switch', '-q', '-c', 'd', 'main2');
+  write('AGENTS.md', '# 规则\n\n- 甲\n- 己：没申报。\n');
+  commit('d 加己');
+  git('switch', '-q', '--detach', 'main2');
+  git('merge', '-q', '--no-ff', '--no-commit', 'd');
+  commit('Merge d into main2', '强制：不适用，合成的合并提交上写的不算数才对');
+  assert.equal(adm().length, 0, '合成合并提交也在主线上，它写的申报算数：CI 上的合并提交由 GitHub 生成，写不进这一行');
+});
+
+test('推的不是当前检出的分支：那个提交也查预算和准入（#213 审查 AK209-P1-04）', t => {
+  const { root, write, git, commit, rebase } = ruleRepo(t);
+  write('AGENTS.md', 'x'.repeat(30_000));
+  commit('base');
+  rebase();
+  git('switch', '-q', '-c', 'bloat');
+  write('AGENTS.md', 'x'.repeat(30_100));
+  commit('加规则不申报');
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+  git('switch', '-q', 'main');
+  assert.deepEqual(checkRules(root).map(v => v.kind), [], '当前检出的 main 没问题');
+  assert.deepEqual(checkPushed(root, sha).map(v => v.kind), ['budget', 'admission']);
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+  assert.deepEqual(checkPushed(root, head), [], '就在 origin/main 上的提交不用查');
+  // 钩子从标准输入里挑出「不是 HEAD」的提交；删除远端分支、推标签不算
+  const zero = '0'.repeat(40);
+  const input = `refs/heads/main ${head} refs/heads/main ${zero}\nrefs/heads/bloat ${sha} refs/heads/bloat ${zero}\n(delete) ${zero} refs/heads/old ${sha}\nrefs/tags/v1 ${sha} refs/tags/v1 ${zero}\nrefs/heads/bloat2 ${sha} refs/heads/bloat2 ${zero}\n`;
+  assert.deepEqual(pushedElsewhere(input, head), [sha]);
+  assert.deepEqual(pushedElsewhere('', head), []);
+});
+
+test('设置文件有没提交的改动：直接拦，不按那份设置查（#213 审查 AK209-P1-02）', t => {
+  const { root, write, commit, rebase } = ruleRepo(t);
+  write('AGENTS.md', 'x'.repeat(30_000));
+  assert.equal(configDrift(root), '', '还没有提交时不管');
+  commit('base');
+  rebase();
+  write('AGENTS.md', 'x'.repeat(30_100));
+  commit('加规则不申报');
+  const lines = [];
+  const log = { log: l => lines.push(l), error: l => lines.push(l) };
+  assert.equal(report(root, log), 1);
+  // 审查给的路径：临时在工作区把检查整个关掉再推
+  write('scripts/hooks.json', JSON.stringify({ checkRules: false }));
+  assert.match(configDrift(root), /scripts\/hooks\.json 有没提交的改动（\?\?）.*先提交或还原/);
+  lines.length = 0;
+  assert.equal(report(root, log), 1, '没提交的设置不生效，照样拦');
+  assert.match(lines.join('\n'), /有没提交的改动/);
+  // 提交了才算数（提交了就在 diff 里看得见，每周清单也会列出来）
+  commit('关掉检查');
+  assert.equal(configDrift(root), '');
+  assert.equal(report(root, log), 0);
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { off: ['admission'] } }));
+  assert.match(configDrift(root), /有没提交的改动（M）/);
 });

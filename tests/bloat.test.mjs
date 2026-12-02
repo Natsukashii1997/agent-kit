@@ -46,7 +46,10 @@ test('清单：超预算的规则文件、过大的 CURRENT、调高的预算、
   write('work/kit/global/shared/a.md', 'x'.repeat(24_000));
   write('work/kit/docs/guide.md', 'x'.repeat(90_000));
   write('work/kit/scripts/hooks.json', JSON.stringify({ checkRules: { ruleFiles: ['global/**/*.md'] } }));
-  const git = (dir, args) => ({ code: 0, stdout: args[0] === 'ls-files' && dir.endsWith('kit') ? 'AGENTS.md\0global/shared/a.md\0docs/guide.md\0' : args[0] === 'ls-files' ? 'AGENTS.md\0' : '' });
+  // 没有 AGENTS.md、只在 ruleFiles 里登记了规则文件的项目：也要量到，不能整个丢掉
+  write('work/onlyrules/rules/a.md', 'x'.repeat(7_000));
+  write('work/onlyrules/scripts/hooks.json', JSON.stringify({ checkRules: { ruleFiles: ['rules/*.md'] } }));
+  const git = (dir, args) => ({ code: 0, stdout: args[0] !== 'ls-files' ? '' : dir.endsWith('kit') ? 'AGENTS.md\0global/shared/a.md\0docs/guide.md\0' : dir.endsWith('onlyrules') ? 'rules/a.md\0' : 'AGENTS.md\0' });
   const data = measure({ ...opts, git });
   const items = cleanupItems(data);
   assert.deepEqual(items.map(i => `${i.kind}｜${i.target}`), [
@@ -57,7 +60,8 @@ test('清单：超预算的规则文件、过大的 CURRENT、调高的预算、
     '防臃肿检查被关掉｜offrepo',
   ]);
   assert.deepEqual(data.projects.find(p => p.project === 'kit').rules, [{ name: 'global/shared/a.md', bytes: 24_000 }, { name: 'AGENTS.md', bytes: 10 }]);
-  assert.match(formatBaseline(data).join('\n'), /准入管的规则文件（全部） \| 6 份，共 [\d,]+ 字节；前三：big AGENTS\.md [\d,]+、raised AGENTS\.md 25,000、kit global\/shared\/a\.md 24,000/);
+  assert.deepEqual(data.projects.find(p => p.project === 'onlyrules').rules, [{ name: 'rules/a.md', bytes: 7_000 }]);
+  assert.match(formatBaseline(data).join('\n'), /准入管的规则文件（全部） \| 7 份，共 [\d,]+ 字节；前三：big AGENTS\.md [\d,]+、raised AGENTS\.md 25,000、kit global\/shared\/a\.md 24,000/);
   assert.match(items[0].why, /150,\d{3} 字节，上限 20,000/);
   assert.ok(items.every(i => i.undo), '每一项都要写得出怎么撤回');
 });
@@ -93,6 +97,10 @@ test('清单：没人用的技能、没响过的坑要等记录满 30 天才列�
   // 记录够长，但最近 7 天一条都没有（钩子可能坏了）：不下结论
   write('state/skill-usage.jsonl', [{ time: ago(35), skill: 'used' }, { time: ago(9), skill: 'used' }].map(r => JSON.stringify(r)).join('\n'));
   assert.ok(!kinds().some(k => k.startsWith('技能')));
+  // 坑的提醒记录同理：最近 7 天没在记，不说「没响过」
+  write('state/lessons-hits.jsonl', [{ time: ago(35), ids: ['G-01'], reminded: ['G-01'] }, { time: ago(9), ids: ['G-01'], reminded: ['G-01'] }].map(r => JSON.stringify(r)).join('\n'));
+  assert.ok(!kinds().some(k => k.startsWith('全局坑触发词没响过')));
+  assert.match(formatCleanup(measure(opts)).join('\n'), /全局坑提醒记录只有 0 天（或最近 7 天没在记）/);
 });
 
 test('清单：记忆索引超预算、记忆 90 天没动；本周申报「只靠文字」的新规则', t => {
@@ -110,18 +118,23 @@ test('清单：记忆索引超预算、记忆 90 天没动；本周申报「只�
   const calls = [];
   const git = (dir, args) => {
     if (args[0] !== 'log') return { code: 0, stdout: 'AGENTS.md\0' };
-    calls.push([path.basename(dir), args.find(a => a.startsWith('--since='))]);
-    // 同一个提交在两条分支上各出现一次：只算一次；没写清原因的不算收进来的
-    const one = '\x1e加一条规则\x1f加一条规则\n\n正文\n强制：只靠文字，行为变没变要读懂需求才能判\n';
-    return { code: 0, stdout: `${one}${one}\x1e加检查\x1f加检查\n\n强制：tests/a.test.mjs\n\x1e凑数\x1f凑数\n\n强制：只靠文字\n` };
+    // 这一周动过检查设置的提交另查一次，只看 scripts/hooks.json
+    if (args.at(-1) === 'scripts/hooks.json') return { code: 0, stdout: 'abc1234 把 AGENTS.md 上限调到 99999\n' };
+    calls.push([path.basename(dir), args.find(a => a.startsWith('--since=')), args.includes('--no-merges')]);
+    // 同一个提交变基后在两条分支上各出现一次（作者时间相同）：只算一次；两个不同的提交碰巧同标题同理由（作者时间不同）：各算一次；没写清原因的不算收进来的
+    const one = at => `\x1e加一条规则\x1f${at}\x1f加一条规则\n\n正文\n强制：只靠文字，行为变没变要读懂需求才能判\n`;
+    return { code: 0, stdout: `${one(100)}${one(100)}${one(200)}\x1e加检查\x1f300\x1f加检查\n\n强制：tests/a.test.mjs\n\x1e凑数\x1f400\x1f凑数\n\n强制：只靠文字\n\x1eMerge side\x1f500\x1fMerge side\n\n强制：只靠文字，合并提交里申报的也要列出来给人看\n` };
   };
   const data = measure({ ...opts, git });
   assert.deepEqual(cleanupItems(data).map(i => `${i.kind}｜${i.target}｜${i.why}`), [
     '记忆索引超预算｜p1 MEMORY.md｜101 行、1,597 字节，上限 100 行、10,000 字节',
     '记忆很久没改（待核对）｜p1 old.md｜91 天没改过；没改不等于没用，只是提醒核对',
     '本周新收的文字规则｜repo「加一条规则」｜只靠文字，行为变没变要读懂需求才能判',
+    '本周新收的文字规则｜repo「加一条规则」｜只靠文字，行为变没变要读懂需求才能判',
+    '本周新收的文字规则｜repo「Merge side」｜只靠文字，合并提交里申报的也要列出来给人看',
+    '本周改过检查设置｜repo「abc1234 把 AGENTS.md 上限调到 99999」｜scripts/hooks.json 这周有提交：上限、规则文件名单、开关都在这个文件里',
   ]);
-  assert.deepEqual(calls, [['repo', `--since=${ago(7)}`]]);
+  assert.deepEqual(calls, [['repo', `--since=${ago(7)}`, false]], '合并提交也要查，不带 --no-merges');
   assert.match(formatBaseline(data).join('\n'), /\| 记忆 \| 2 个项目目录、2 条；最大的索引 101 行/);
 });
 

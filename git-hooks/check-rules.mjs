@@ -280,11 +280,11 @@ export function unquote(name) {
 
 // 本分支相对 origin/main 的起点。不在 git 仓库、没有 origin/main、还没有提交：返回 null（新项目还没有远端，跳过）；
 // 有 origin/main 却找不到共同提交（浅克隆、历史不相连）：返回 undefined，由调用方报出来
-function branchBase(git) {
-  for (const ref of ['origin/main^{commit}', 'HEAD^{commit}']) {
+function branchBase(git, rev = 'HEAD') {
+  for (const ref of ['origin/main^{commit}', `${rev}^{commit}`]) {
     try { git('rev-parse', '--verify', '--quiet', ref); } catch { return null; }
   }
-  try { return git('merge-base', 'origin/main', 'HEAD').trim(); } catch { return undefined; }
+  try { return git('merge-base', 'origin/main', rev).trim(); } catch { return undefined; }
 }
 
 // 当前分支相对 origin/main 改了很多文件时，CURRENT.md 要比 origin/main 上多一节改前改后对照。
@@ -349,14 +349,14 @@ const sizeAt = (git, rev, file) => {
   try { return Number(git('cat-file', '-s', `${rev}:./${file}`).trim()); } catch { return 0; }
 };
 
-// 篇幅预算和新规则准入都按已提交的那一版（HEAD）判断，不看工作区：推送出去的是 HEAD，
-// 工作区里没提交的改动既不能把已提交的增长盖过去，也不该连累一次本来合规的推送（#213 审查 AK209-P1-02）。
+// 篇幅预算和新规则准入都按已提交的那一版判断（默认 HEAD，推的是别的分支时是那个分支，见 checkPushed），不看工作区：
+// 推送出去的是提交，工作区里没提交的改动既不能把已提交的增长盖过去，也不该连累一次本来合规的推送（#213 审查 AK209-P1-02）。
 
 // 篇幅预算：超了上限的规则文件只许变小。只在超限时才和起点比，所以存量超限的文件不用先清完才能推送，但再加就得先减。
 // 没超限的随便改；没有 origin/main（新项目、浅克隆的 CI）时跳过，和别的看本分支改动的检查一样
-function checkBudget(root, hit, git, base, { budgets }) {
+function checkBudget(root, hit, git, base, { budgets }, rev = 'HEAD') {
   for (const [file, limit] of Object.entries(budgets)) {
-    const size = sizeAt(git, 'HEAD', file);
+    const size = sizeAt(git, rev, file);
     if (size <= limit) continue;
     const before = sizeAt(git, base, file);
     if (size > before) hit(path.join(root, file), 1, 'budget', `${file} 现在 ${size} 字节，上限 ${limit}，比 origin/main 上（${before} 字节）又大了 ${size - before} 字节`);
@@ -364,84 +364,136 @@ function checkBudget(root, hit, git, base, { budgets }) {
 }
 
 // 新规则准入：规则文件加起来比起点大了，就看本分支每个让它变大的提交：有几个这样的提交，提交说明里就要有几行写清的「强制：…」。
-// 按总量算：把一段话从一个规则文件挪到另一个不算变大；删旧的换新的（一进一出）也不算。
+// 按总量算：把一段话从一个规则文件挪到另一个不算变大；删旧的换新的（一进一出）也不算，合并时也一样只看净增。
 // 按提交数对行数，不是「分支里有一行就行」：不然先写一行申报，后面再加多少条规则都放行。
 // 前面写漏、写坏的不用改历史，后面补一次提交（可以是空提交）写对就行；记账办法见 checkAdmission。
 const ENFORCED = /^强制[：:][ \t]*(.*)$/gm;
 const NEEDS_REASON = /^(只靠文字|不适用)(?:[，,：:\s]+(.*))?$/;
-// 写的是不是一个找得到的机制：带扩展名的文件、规则名，或者说了是检查、钩子、测试、CI
-const MECHANISM = /[\w一-鿿./-]+\.(?:mjs|cjs|js|ts|py|sh|ya?ml|json|rules)\b|检查|钩子|测试|机检|体检|\b(?:CI|hook|test|lint)\b/i;
+// 写的是不是一个找得到的机制：带扩展名的文件名；或者一个英文名字（规则名、工具名，如 desktop、Makefile、lint）加上它是什么（规则、检查、钩子、测试、CI）。
+// 只说「检查一遍」「钩子里加一下」不算：没有名字，找不到（#213 审查 AK209-P2-03）。写的机制是不是真的存在，机器不验，靠人看。
+const FILE_NAME = /[\w一-鿿./-]+\.(?:mjs|cjs|js|ts|py|sh|ya?ml|json|rules|toml)\b/;
+const NAMED = /[A-Za-z][\w.-]{2,}/;
+const KIND = /规则|检查|钩子|测试|机检|体检|\b(?:CI|hook|test|target|check|lint)\b/i;
+const isMechanism = line => FILE_NAME.test(line) || (NAMED.test(line) && KIND.test(line));
 // 原因不能是凑数的：至少 6 个字、4 种不同的字（挡住 xxxx、。。。。这类）
 const realReason = text => text.length >= 6 && new Set(text).size >= 4;
-// 一段提交说明里的「强制：」行：{ ok: 写清的几行, bad: 没写清的那行怎么不对, textOnly: 申报只靠文字的原因 }。代码块里的是示例，不算
+// 一段提交说明里的「强制：」行：{ ok: 写清的几行, bad: 没写清的那行怎么不对, textOnly: 申报只靠文字的原因 }。
+// 代码块里的是示例，不算：``` 和 ~~~ 两种围栏都认
 export function admissionLines(message) {
   let ok = 0, bad = '';
   const textOnly = [];
   const text = String(message).split('\n').reduce((acc, line) => {
-    if (/^\s*```/.test(line)) acc.fence = !acc.fence;
+    const fence = line.match(/^\s*(```|~~~)/)?.[1];
+    if (fence && (!acc.fence || acc.fence === fence)) acc.fence = acc.fence ? '' : fence;
     else if (!acc.fence) acc.lines.push(line);
     return acc;
-  }, { fence: false, lines: [] }).lines.join('\n');
+  }, { fence: '', lines: [] }).lines.join('\n');
   for (const [, raw] of text.matchAll(ENFORCED)) {
     const line = raw.trim();
     const m = line.match(NEEDS_REASON);
-    if (m ? realReason((m[2] || '').trim()) : MECHANISM.test(line)) {
+    if (m ? realReason((m[2] || '').trim()) : isMechanism(line)) {
       ok += 1;
       if (m?.[1] === '只靠文字') textOnly.push(line);
-    } else if (!bad) bad = `「强制：${line}」没写清：${m ? `「${m[1]}」后面要跟说得清的原因（至少 6 个字）` : '要写出检查、钩子或测试的名字和位置（如 tests/a.test.mjs、check-rules 的 xx 规则）'}`;
+    } else if (!bad) bad = `「强制：${line}」没写清：${m ? `「${m[1]}」后面要跟说得清的原因（至少 6 个字）` : '要写出检查、钩子或测试的名字和位置（如 tests/a.test.mjs、check-rules 的 budget 规则）'}`;
   }
   return { ok, bad, textOnly };
 }
-function checkAdmission(root, hit, git, base, { ruleFiles }) {
+
+// 记账只沿「本分支自己的主线」走，是一条直线，不看整张提交图（#213 审查 AK209-P1-01、P1-03）：
+// - 主线：从要推送的那个提交往回走，每到一个合并提交，走不在 origin/main 上的那个父提交（都不在就走第一个）。
+//   这样把 main 合进分支时不会拐到 main 上去；CI 检出的 PR 合成合并提交（第一个父提交是 main）会走到 PR 自己的提交上。
+// - 每个主线提交量一个数：这一版的规则文件，比它和 origin/main 的共同起点多出多少字节（「本分支多出来的」）。
+//   这个数比主线上前一个提交大，就欠一行。合并 main 进来，两边一起变，这个数不变，不欠；
+//   合并别的分支带进来的规则、解决冲突时净增的规则，都记在这个合并提交头上，由它（或后面的主线提交）申报。
+// - 只认主线提交的提交说明。旁支上的申报、旁支把总量带回起点，都不影响主线的账：
+//   旁支回到起点不代表主线撤销了增长，旁支多写的申报也不能替主线还账。
+// - 申报不能预存：变大之前多写的行不能抵后面新加的规则；写漏的由后面的主线提交补。
+// - 主线上某一版已经不比起点多了，之前的账清零：那些加的确实已经从这条线上删掉。
+// 按字节总量算，分不出「加了 5 个字节、同时删了 10 个」：一进一出不查是有意的，普通提交和合并提交同一个口径。
+function checkAdmission(root, hit, git, base, { ruleFiles }, rev = 'HEAD') {
   const named = ['AGENTS.md', 'CLAUDE.md', ...ruleFiles].map(globRe);
   const isRule = file => named.some(r => r.test(file));
   // 某一版里每个规则文件多少字节（ls-tree -l 直接给出大小）
   const trees = new Map();
-  const sizesAt = rev => {
-    if (!trees.has(rev)) trees.set(rev, new Map(git('ls-tree', '-r', '-l', '-z', rev, '.').split('\0').flatMap(row => {
+  const sizesAt = at => {
+    if (!trees.has(at)) trees.set(at, new Map(git('ls-tree', '-r', '-l', '-z', at, '.').split('\0').flatMap(row => {
       const m = row.match(/^\S+ blob \S+\s+(\d+)\t(.*)$/s);
       return m && isRule(m[2]) ? [[m[2], Number(m[1])]] : [];
     })));
-    return trees.get(rev);
+    return trees.get(at);
   };
-  const totalAt = rev => [...sizesAt(rev).values()].reduce((a, b) => a + b, 0);
-  const total = totalAt('HEAD');
+  const totalAt = at => [...sizesAt(at).values()].reduce((a, b) => a + b, 0);
+  const total = totalAt(rev);
   if (total <= totalAt(base)) return;
-  // 一个提交让规则文件净增了多少。普通提交和父提交比；合并提交和「两边各自的改动加起来」比：
-  // 合并本身不欠账（两边的提交各自记过），解决冲突时额外加进去的才算（#213 审查 AK209-P1-01）。
-  const growth = (sha, parents) => {
-    if (parents.length < 2) return totalAt(sha) - totalAt(parents[0]);
-    let fork;
-    try { fork = git('merge-base', ...parents).trim(); } catch { return totalAt(sha) - Math.max(...parents.map(totalAt)); }
-    return totalAt(sha) - parents.reduce((sum, p) => sum + totalAt(p) - totalAt(fork), totalAt(fork));
+  // 本分支上的提交（不在 origin/main 上的）和各自的父提交
+  const parentsOf = new Map(git('rev-list', '--parents', `${base}..${rev}`).split('\n').filter(Boolean).map(l => l.split(' ')).map(([sha, ...ps]) => [sha, ps]));
+  const mainline = [];
+  for (let at = git('rev-parse', rev).trim(); parentsOf.has(at);) {
+    mainline.unshift(at);
+    const ps = parentsOf.get(at);
+    at = ps.find(p => parentsOf.has(p)) ?? ps[0];
+  }
+  // 本分支多出来的：这一版比它和 origin/main 的共同起点多多少。起点随合并 main 往前挪，所以每个提交各算各的
+  const extra = at => {
+    try { return totalAt(at) - totalAt(git('merge-base', 'origin/main', at).trim()); } catch { return totalAt(at) - totalAt(base); }
   };
-  // 按提交先后记账：让规则文件变大的提交各欠一行，写清的「强制：」各还一行。
-  // 申报不能预存：变大之前多写的行不能抵后面新加的规则（不然先写几行就能一路放行）；写漏的由后面的提交补。
-  // 中途又减回到不比起点大的，之前的账清零：那些加的已经删掉了
-  let grew = [], ok = 0, bad = '';
-  for (const chunk of git('log', '--topo-order', '--reverse', '--format=%H%x1f%P%x1f%h %s%x1f%B%x1e', `${base}..HEAD`).split('\x1e')) {
-    const [sha, parents = '', title, body = ''] = chunk.trim().split('\x1f');
-    if (!sha) continue;
+  let grew = [], ok = 0, bad = '', prev = 0;
+  for (const sha of mainline) {
+    const [title, body] = git('log', '-1', '--format=%h %s%x1f%B', sha).split('\x1f');
     const lines = admissionLines(body);
     if (lines.bad) bad = lines.bad;
-    if (totalAt(sha) <= totalAt(base)) [grew, ok] = [[], 0];
-    else if (growth(sha, parents.split(' ').filter(Boolean)) > 0) {
+    const now = extra(sha);
+    if (now <= 0) [grew, ok] = [[], 0];
+    else if (now > prev) {
       ok = Math.min(ok, grew.length);
       grew.push([sha, title]);
     }
     ok += lines.ok;
+    prev = now;
   }
-  // 逐个提交没找出是谁（历史不是一条线时会这样），但整条分支确实变大了：至少要一行
+  // 主线上没找出是哪个提交（少见），但整条分支确实变大了：至少要一行
   const need = Math.max(grew.length, 1);
   if (ok >= need) return;
   const before = sizesAt(base);
-  const bigger = [...sizesAt('HEAD')].filter(([f, n]) => n > (before.get(f) ?? 0)).map(([f]) => f);
+  const bigger = [...sizesAt(rev)].filter(([f, n]) => n > (before.get(f) ?? 0)).map(([f]) => f);
   const where = grew.length ? `本分支有 ${grew.length} 个提交让它变大（${grew.map(g => g[1]).join('；')}）` : '说不清是哪个提交加的';
   hit(path.join(root, bigger[0] ?? 'AGENTS.md'), 1, 'admission', `规则文件（${bigger.join('、')}）比 origin/main 上多了 ${total - totalAt(base)} 字节，${where}，提交说明里写清的「强制：」只有 ${ok} 行${bad ? `（${bad}）` : ''}`);
 }
 
+// 推送的不是当前检出的分支时（git push origin 别的分支、git push --all），推出去的那个提交也要过篇幅预算和新规则准入：
+// 别的检查看的是工作区，管不到它（#213 审查 AK209-P1-04）。设置用当前这份；没有 origin/main、或那个提交就在 origin/main 上，跳过
+export function checkPushed(root, sha, config = readConfig(root, Object.keys(RULES)).checkRules) {
+  if (!config) return [];
+  const on = kind => !config.off.includes(kind);
+  const found = [];
+  const hit = (file, line, kind, text) => on(kind) && found.push({ file: path.relative(root, file), line, kind, rule: RULES[kind], text: text.trim() });
+  const git = gitIn(root);
+  const base = branchBase(git, sha);
+  if (base === undefined) hit(path.join(root, '.git'), 1, 'nobase', `git merge-base origin/main ${sha} 失败`);
+  else if (base) {
+    if (on('budget')) checkBudget(root, hit, git, base, config, sha);
+    if (on('admission')) checkAdmission(root, hit, git, base, config, sha);
+  }
+  return found;
+}
+
+// 设置文件有没提交的改动时不查、直接拦：检查按工作区这份设置跑，推出去的却是已提交的那份。
+// 临时把检查关掉、把预算调高、把规则文件名单改短，推完再还原，就能整个绕过去（#213 审查 AK209-P1-02）。
+// 返回要报的话；没问题、不在 git 仓库里、还没有提交时返回空串
+export function configDrift(root) {
+  const git = gitIn(root);
+  try { git('rev-parse', '--verify', '--quiet', 'HEAD^{commit}'); } catch { return ''; }
+  const dirty = git('status', '--porcelain', '--', CONFIG_FILE).trim();
+  return dirty ? `${CONFIG_FILE} 有没提交的改动（${dirty.slice(0, 2).trim()}）：推送前检查按这份设置跑，推出去的却是已提交的那份。先提交或还原它再推` : '';
+}
+
 // 打印结果，返回退出码。root 是被检查的仓库根目录
 export function report(root, log = console) {
+  const drift = configDrift(root);
+  if (drift) {
+    log.error(drift);
+    return 1;
+  }
   const config = readConfig(root, Object.keys(RULES)).checkRules;
   if (!config) {
     log.log(`本仓库在 ${CONFIG_FILE} 里关掉了规则检查`);

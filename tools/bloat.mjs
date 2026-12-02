@@ -88,7 +88,8 @@ export function textOnlyRules(text) {
   return rows;
 }
 
-function measureProjects(workRoot, git) {
+function measureProjects(workRoot, git, now) {
+  const since = new Date(now - 7 * DAY).toISOString();
   return dirsIn(workRoot).filter(name => !isRepoCopy(path.join(workRoot, name))).map(project => {
     const dir = path.join(workRoot, project);
     let budgets = DEFAULTS.checkRules.budgets;
@@ -118,8 +119,12 @@ function measureProjects(workRoot, git) {
     });
     const raised = Object.entries(budgets).filter(([name, n]) => n > (DEFAULTS.checkRules.budgets[name] ?? Infinity)).map(([name, n]) => ({ name, limit: n }));
     const textOnly = ['AGENTS.md', 'docs/LESSONS.md'].flatMap(name => textOnlyRules(readText(path.join(dir, name))));
-    return { project, files, raised, textOnly, rules, off };
-  }).filter(p => p.files.length);
+    // 这一周谁动过检查设置：上限调高、规则文件名单变短、检查被关，都在这个文件里。机器分不清改得对不对，每周摆出来看（#213 审查 AK209-P2-02）
+    const log = git(dir, ['log', `--since=${since}`, '--format=%h %s', '--', 'scripts/hooks.json']);
+    const configChanged = log.code === 0 ? log.stdout.split('\n').filter(Boolean) : [];
+    return { project, files, raised, textOnly, rules, off, configChanged };
+    // 只登记了 ruleFiles、没有任何带预算文件的项目也要留下（#213 审查 AK209-P2-06）
+  }).filter(p => p.files.length || p.rules.length || p.off.length || p.configChanged.length);
 }
 
 // 全局 LESSONS：每条多大、什么状态；已关闭的可以归档，触发词一个观察期没响过的可能过期
@@ -129,7 +134,8 @@ function measureLessons(kit, dir, now, globalText) {
   const lines = text.split('\n');
   const sized = entries.map((e, i) => ({ ...e, bytes: Buffer.byteLength(lines.slice(e.line - 1, (entries[i + 1]?.line ?? lines.length + 1) - 1).join('\n')) }));
   const hits = jsonl(readText(path.join(dir, 'lessons-hits.jsonl')));
-  const coverage = coverageDays(hits, now);
+  // 和技能记录同一个口径：最近 7 天没在记的，不下「没响过」的结论（#213 审查 AK209-P2-05）
+  const coverage = hits.some(r => now - Date.parse(r.time) <= 7 * DAY) ? coverageDays(hits, now) : 0;
   const reminded = new Set(hits.filter(r => now - Date.parse(r.time) <= LESSON_IDLE_DAYS * DAY).flatMap(r => r.reminded || []));
   const brief = e => ({ id: e.id, title: e.title, bytes: e.bytes, level: e.level, status: e.status });
   const live = sized.filter(e => !['关闭', '并入'].includes(e.status));
@@ -217,13 +223,14 @@ function textOnlyAdmissions(workRoot, now, git) {
   for (const project of dirsIn(workRoot)) {
     const dir = path.join(workRoot, project);
     if (isRepoCopy(dir) || !fs.existsSync(path.join(dir, '.git'))) continue;
-    const r = git(dir, ['log', '--branches', '--remotes', '--no-merges', `--since=${since}`, '--format=%x1e%s%x1f%B']);
+    const r = git(dir, ['log', '--branches', '--remotes', `--since=${since}`, '--format=%x1e%s%x1f%at%x1f%B']);
     if (r.code !== 0) continue;
     for (const chunk of r.stdout.split('\x1e').filter(Boolean)) {
-      const [subject, message = ''] = chunk.split('\x1f');
-      // 认法和准入检查用同一个函数。不按提交号去重：同一个提交变基后会以不同的提交号出现在几条分支上，按「标题 + 申报」只算一次
+      const [subject, at = '', message = ''] = chunk.split('\x1f');
+      // 认法和准入检查用同一个函数，合并提交里写的申报也算（准入认它）。不按提交号去重：同一个提交变基后会以不同的提交号出现在几条分支上，
+      // 作者时间不变，按「标题 + 作者时间 + 申报」只算一次；两个不同的提交碰巧同标题同理由的不会被并掉（#213 审查 AK209-P3-02）
       for (const reason of admissionLines(message).textOnly) {
-        const key = `${project}\x1f${subject.trim()}\x1f${reason}`;
+        const key = `${project}\x1f${subject.trim()}\x1f${at}\x1f${reason}`;
         if (seen.has(key)) continue;
         seen.add(key);
         out.push({ project, subject: subject.trim(), reason });
@@ -245,7 +252,7 @@ export function measure({ now = Date.now(), home = os.homedir(), env = process.e
     day: new Date(now).toISOString().slice(0, 10),
     global: installed,
     lessons: measureLessons(kit, dir, now, globalText),
-    projects: measureProjects(workRoot, git),
+    projects: measureProjects(workRoot, git, now),
     skills: measureSkills(workRoot, dir, home, now),
     memory: measureMemory(home, now),
     admissions: textOnlyAdmissions(workRoot, now, git),
@@ -271,6 +278,7 @@ export function cleanupItems(data) {
   for (const p of data.projects.filter(x => x.textOnly.length)) add('只靠文字的规则', p.project, `「规则 → 由谁强制」表里 ${p.textOnly.length} 条写着「只靠文字」：${p.textOnly.slice(0, 3).join('；')}${p.textOnly.length > 3 ? ' 等' : ''}`, '能交给机器的做成检查，做不成又没人违反过的删掉；回滚那次提交就恢复');
   for (const a of data.admissions) add('本周新收的文字规则', `${a.project}「${a.subject.slice(0, 40)}」`, a.reason, '看一眼理由站不站得住；站不住就回滚那次提交');
   for (const p of data.projects) for (const r of p.raised) add('预算被调高', `${p.project} ${r.name}`, `上限调到 ${n(r.limit)} 字节（默认 ${n(DEFAULTS.checkRules.budgets[r.name])}）`, '核对 scripts/hooks.json「说明」里有没有写常浩哪天同意的；没有就改回默认');
+  for (const p of data.projects) for (const c of p.configChanged) add('本周改过检查设置', `${p.project}「${c.slice(0, 60)}」`, 'scripts/hooks.json 这周有提交：上限、规则文件名单、开关都在这个文件里', '看一眼那次提交改了什么；上限调高、名单变短、检查被关而没写常浩哪天同意的，回滚那次提交');
   for (const p of data.projects.filter(x => x.off.length)) add('防臃肿检查被关掉', p.project, `scripts/hooks.json 里关了 ${p.off.join('、')}`, '核对「说明」里有没有写常浩哪天同意的；没有就打开');
   return items;
 }
@@ -281,7 +289,7 @@ export function formatCleanup(data) {
   const lines = ['只是建议，不自动删；每条都写了怎么撤回。拦新增的归推送前检查（篇幅预算、新规则准入），这里管已经在那儿的。', ''];
   const waiting = [];
   if (data.skills.coverage < SKILL_IDLE_DAYS) waiting.push(`技能调用记录只有 ${data.skills.coverage} 天（或最近 7 天没在记），满 ${SKILL_IDLE_DAYS} 天才列没调用过的技能`);
-  if (data.lessons.coverage < LESSON_IDLE_DAYS) waiting.push(`全局坑提醒记录只有 ${data.lessons.coverage} 天，满 ${LESSON_IDLE_DAYS} 天才列「触发词没响过」的坑`);
+  if (data.lessons.coverage < LESSON_IDLE_DAYS) waiting.push(`全局坑提醒记录只有 ${data.lessons.coverage} 天（或最近 7 天没在记），满 ${LESSON_IDLE_DAYS} 天才列「触发词没响过」的坑`);
   if (waiting.length) lines.push(`还不能下结论的：${waiting.join('；')}。`, '');
   if (!items.length) return [...lines, '这一周没有建议删除或合并的。'];
   const kinds = [...new Set(items.map(i => i.kind))];
