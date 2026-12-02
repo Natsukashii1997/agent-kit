@@ -8,6 +8,8 @@
 //      worktree 目录（.git 是文件）不算单独的项目，免得同一份 LESSONS 算两遍（#76）。
 //   4. 等批的提升（#76）：各项目 LESSONS 里「升级」行写着「可提议提升 / 提议提升 / 未升级」、还没提升为全局 G-xx 的条目，
 //      按项目列出；没有「升级」行的单独计数。给「提案 7 天收口」（《工程流程》8.2）当清单用。
+//   7. 卡在常浩那里（#211）：近 7 个整天会话停下等他的次数、等了多久、为什么等、他回的是不是推荐（tools/owner-wait.mjs）。
+//      会话记录目录默认 ~/.claude/projects，可用 AGENT_KIT_SESSIONS_ROOT 覆盖。
 // 会话复盘本身用 my-skills 的 session-retro（my-skills#28），这里不重复做。
 // 它只汇总、不下结论，也不写任何规则；「哪条该升级、哪个是新坑」由每周整理的人来判断，照 LESSONS「只出提案」。
 // 自己不带调度。第 3、4 节另有机器可读输出 --json（#80）：数字分身每周提案收口（digital-twin proposal_digest.py）
@@ -22,6 +24,7 @@ import path from 'node:path';
 import { isEntry, stateDir } from '../hooks/lib/common.mjs';
 import { parseLessons, LESSONS_FILE } from '../hooks/lessons-remind.mjs';
 import { formatReport, runDoctor } from './doctor.mjs';
+import { collect as collectWaits, formatSummary as formatWaits, summarize as summarizeWaits, windowOf } from './owner-wait.mjs';
 
 // 真正提醒和关键词匹配分开数（和 doctor「近 7 天坑提醒」同口径，2026-11-21 常浩批）：同一会话同一条只提醒一次，
 // 只看匹配数会把常见词放大几十倍（G-03 一周匹配 3126 次、提醒 127 次）。按提醒次数排，项目按匹配到的目录算。
@@ -353,7 +356,9 @@ export function buildJson({ now = Date.now(), workRoot = defaultWorkRoot(), less
   };
 }
 
-export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWorkRoot() } = {}) {
+const defaultSessionsRoot = () => process.env.AGENT_KIT_SESSIONS_ROOT || path.join(os.homedir(), '.claude', 'projects');
+
+export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWorkRoot(), sessionsRoot = defaultSessionsRoot() } = {}) {
   const day = new Date(now).toISOString().slice(0, 10);
   const lines = [`# 每周整理输入（${day}）`, '', '自动汇总，只是材料，不是结论。新坑、升级都按 LESSONS 只出提案。', ''];
 
@@ -374,6 +379,10 @@ export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWo
   lines.push('## 5. 会话复盘', '', '用 my-skills 的 session-retro（my-skills#28）：纯本地、只出提案。把它的提案和上面第 2 部分对照着看：被 hook 提醒过、复盘里又出了事的坑，是升级的首选。', '');
 
   lines.push('## 6. 同一处修到第三次', '', ...summarizeHotspots(workRoot, now), '');
+
+  const win = windowOf({ days: 7, now });
+  const waits = formatWaits(summarizeWaits(collectWaits({ root: sessionsRoot, win }).events, win, now)).split('\n').slice(2);
+  lines.push('## 7. 卡在常浩那里', '', ...waits, '', '看法提示：「可以不问」里他只是放行的那部分，是规则已经放权、会话仍在问的；哪一类多，就查那一类的规则文字和收尾钩子。目标见 docs/授权分级.md。', '');
   return { day, text: `${lines.join('\n')}\n` };
 }
 
