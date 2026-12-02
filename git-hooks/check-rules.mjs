@@ -1,4 +1,4 @@
-// 通用规则检查（各仓库共用一份）：只查机器能判定的几条（AGENTS.md「规则」；全局坑 G-02、G-07、G-08；LESSONS「升级」行；大改动的改前改后对照）。
+// 通用规则检查（各仓库共用一份）：只查机器能判定的几条（AGENTS.md「规则」；全局坑 G-02、G-07、G-08；LESSONS「升级」行；大改动的改前改后对照；产品界面只做电脑版）。
 // 扫哪些目录、允许哪些依赖、关掉哪几条，写在被检查仓库的 scripts/hooks.json（写法见 config.mjs），不在这里改。
 // 推送前由 pre-push.mjs 调用；CI 上要跑的仓库检出 agent-kit 的固定提交后跑：node <agent-kit>/git-hooks/check-rules.mjs <仓库根目录>
 // 项目长出自己的硬规矩、且能机检的，先问是不是各仓库都适用：适用的照 RULES 的样子往下加，只一个仓库用的写进那个仓库自己的测试。
@@ -15,6 +15,8 @@ export const RULES = {
   optvar: '带 set -u 的脚本里，可选开关要写成 ${X:-}，裸引用在变量没设时会让整段退出（全局坑 G-08）',
   lessons: 'docs/LESSONS.md 每条坑都要有「- 升级：」一行，开头是〔结构〕〔机检〕〔体检〕〔文字〕〔提醒〕之一，后面写状态和去处，如「- 升级：〔提醒〕未升级。」「- 升级：〔机检〕已升级（2026-11-18，#12）：agent-kit git-hooks/check-rules.mjs 的 xx 规则」；层级怎么选见全局 LESSONS「怎么升级」',
   bigchange: '一次改动 100 个文件及以上（当前分支相对 origin/main，含未提交和未跟踪的），CURRENT.md 的交接里要新增一节「### 改前改后功能对照」：逐项写原有功能、改后还在不在、怎么核对的（docs/templates/handoff.md）',
+  desktop: '产品界面只做电脑版（全局规则「产品界面只做电脑版」）：不新加窄屏断点、先手机后电脑的类、汉堡菜单和底部标签栏。常浩点名要手机版的页面，把文件写进 scripts/hooks.json 的 checkRules.mobileOk（可用 * ** ?），并在「说明」里写哪天点的名；已有的响应式代码不动，这条只查本分支新加的行；项目写明支持手机的，在 scripts/hooks.json 的 checkRules.off 关掉 desktop 并在「说明」里写依据',
+  nobase: '找不到本分支的起点：origin/main 存在，但和 HEAD 没有共同提交（常见于浅克隆，或远端历史被改写）。只看本分支改动的两项检查（只做电脑版、改前改后对照）没法执行，不能当成通过；浅克隆的先 git fetch --unshallow 再重跑',
 };
 // 截取 *At 字段当日期时间显示，或把 ISO 的 T 换成空格：多半把 UTC 当成了北京时间
 const TIME = [/\b\w*(?:At|_at)\.slice\(\s*(?:0\s*,\s*1[06]|5\s*,\s*16|11\s*,\s*16)\s*\)/, /\.replace\(\s*["']T["']\s*,\s*["'] ["']\s*\)/];
@@ -161,6 +163,10 @@ const LEVELS = ['结构', '机检', '体检', '文字', '提醒'];
 const BIG_CHANGE = 100;
 // 「### 改前改后功能对照」小节，或交接里的「- 改前改后功能对照：」一行
 const COMPARE = /^(?:#{2,4} |- )改前改后功能对照/gm;
+// 新加的窄屏写法（只查 scan 目录里、本分支相对 origin/main 新加的行）：max-width 断点、grid-cols-1 后接 sm/md/lg 前缀、汉堡菜单和底部标签栏组件名
+const MOBILE = [/@media[^{]*\(\s*max-width/i, /\bgrid-cols-1\s+(?:sm|md|lg):/, /\b(?:Hamburger|BottomTab|BottomNav)\w*/];
+// 「只做电脑版」除了 checkRules.exts，还查样式和模板文件
+const UI_EXTRA = ['.css', '.scss', '.less', '.vue', '.svelte', '.html'];
 
 function files(dir, exts, skipDirs) {
   if (!fs.existsSync(dir)) return [];
@@ -205,7 +211,16 @@ export function checkRules(root, config = readConfig(root, Object.keys(RULES)).c
     for (const name of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).filter(n => !config.allowedDeps.includes(n))) hit(pkgFile, at(name), 'deps', name);
   }
   if (on('lessons')) checkLessons(root, hit);
-  if (on('bigchange')) checkBigChange(root, hit);
+  // 只看本分支改动的检查共用一个起点；没有 origin/main 跳过，有 origin/main 却找不到起点要报，不能静默当成通过
+  if (on('bigchange') || on('desktop')) {
+    const git = gitIn(root);
+    const base = branchBase(git);
+    if (base === undefined) hit(path.join(root, '.git'), 1, 'nobase', 'git merge-base origin/main HEAD 失败');
+    else if (base) {
+      if (on('bigchange')) checkBigChange(root, hit, git, base);
+      if (on('desktop')) checkDesktopOnly(root, hit, git, base, config);
+    }
+  }
   return found;
 }
 
@@ -233,13 +248,45 @@ function checkLessons(root, hit) {
   close();
 }
 
+// core.quotePath=false：中文文件名照原样输出，不转成八进制转义（否则认不出扩展名，整个文件被跳过）。
+// 文件名带引号、反斜杠、控制字符的 git 仍会加引号转义：列文件用 -z，diff 文件头用 unquote 解开（#187 审查 P2-02）
+const gitIn = root => (...args) => execFileSync('git', ['-c', 'core.quotePath=false', ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+
+const untrackedFiles = git => git('ls-files', '-z', '--others', '--exclude-standard').split('\0').filter(Boolean);
+
+// git 的 C 风格引号文件名："b/a\"b.css" → b/a"b.css；\ooo 是 UTF-8 的一个字节。没加引号的原样返回
+export function unquote(name) {
+  if (!name.startsWith('"') || !name.endsWith('"')) return name;
+  const ESC = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
+  const chars = [...name.slice(1, -1)];
+  const bytes = [];
+  for (let i = 0; i < chars.length; i += 1) {
+    if (chars[i] !== '\\') { bytes.push(...Buffer.from(chars[i])); continue; }
+    const next = chars[i + 1] ?? '';
+    if (/[0-7]/.test(next)) {
+      bytes.push(parseInt(chars.slice(i + 1, i + 4).join(''), 8));
+      i += 3;
+    } else {
+      bytes.push(...(next in ESC ? [ESC[next]] : Buffer.from(next)));
+      i += 1;
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+// 本分支相对 origin/main 的起点。不在 git 仓库、没有 origin/main、还没有提交：返回 null（新项目还没有远端，跳过）；
+// 有 origin/main 却找不到共同提交（浅克隆、历史不相连）：返回 undefined，由调用方报出来
+function branchBase(git) {
+  for (const ref of ['origin/main^{commit}', 'HEAD^{commit}']) {
+    try { git('rev-parse', '--verify', '--quiet', ref); } catch { return null; }
+  }
+  try { return git('merge-base', 'origin/main', 'HEAD').trim(); } catch { return undefined; }
+}
+
 // 当前分支相对 origin/main 改了很多文件时，CURRENT.md 要比 origin/main 上多一节改前改后对照。
-// 只看项目目录（项目在仓库子目录里时只数子目录）；不在 git 仓库、没有 origin/main 或还没有提交时跳过
-function checkBigChange(root, hit) {
-  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  let base;
-  try { base = git('merge-base', 'origin/main', 'HEAD').trim(); } catch { return; }
-  const changed = new Set([...git('diff', '--name-only', '--relative', base).split('\n'), ...git('ls-files', '--others', '--exclude-standard').split('\n')].filter(Boolean));
+// 只看项目目录（项目在仓库子目录里时只数子目录）；起点怎么取见 branchBase
+function checkBigChange(root, hit, git, base) {
+  const changed = new Set([...git('diff', '--name-only', '-z', '--relative', base).split('\0'), ...untrackedFiles(git)].filter(Boolean));
   if (changed.size < BIG_CHANGE) return;
   const count = text => (text.match(COMPARE) ?? []).length;
   let before = '';
@@ -247,6 +294,50 @@ function checkBigChange(root, hit) {
   const file = path.join(root, 'CURRENT.md');
   if (count(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '') > count(before)) return;
   hit(file, 1, 'bigchange', `本分支相对 origin/main 改了 ${changed.size} 个文件（阈值 ${BIG_CHANGE}），CURRENT.md 没有新增「改前改后功能对照」一节`);
+}
+
+// mobileOk 名单的一项（相对仓库根目录）转成正则：* 不跨目录，** 跨任意层目录，? 是一个字符，别的照字面。
+// u：? 按字符算（表情等也是一个）；s：** 跨过名字里带换行的目录（#187 审查 P3-03）
+const globRe = pattern => new RegExp(`^${pattern.replace(/^(?:\.\/)+/, '').replace(/\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g, t => ({ '**/': '(?:.*/)?', '**': '.*', '*': '[^/]*', '?': '[^/]' })[t] ?? `\\${t}`)}$`, 'us');
+
+// 本分支新加的行里有窄屏写法就报（全局规则「产品界面只做电脑版」）。范围同别的检查：checkRules.scan 目录（按路径前缀，
+// 多层目录如 apps/web/src 也认）、跳过 skipDirs；已有的响应式代码不报；mobileOk 名单里的文件（常浩点名要手机版的）不查
+function checkDesktopOnly(root, hit, git, base, { scan, exts, skipDirs, mobileOk }) {
+  // 「.」「./」是整个仓库（#187 审查 P1-01），规范成空前缀
+  const dirs = scan.map(d => d.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '')).map(d => (d === '.' ? '' : d));
+  const uiExts = [...new Set([...exts, ...UI_EXTRA])];
+  const named = mobileOk.map(globRe);
+  const isUi = file => uiExts.includes(path.extname(file)) && dirs.some(d => !d || file.startsWith(`${d}/`)) && !file.split('/').some(part => skipDirs.includes(part)) && !named.some(r => r.test(file));
+  const check = (file, line, text) => { if (MOBILE.some(r => r.test(text))) hit(path.join(root, file), line, 'desktop', text); };
+  // 文件头（diff --git / --- / +++）只在 hunk 外认；进了 @@ 以后，+ 开头的都是新加的源码行，哪怕源码本身以「++ 」开头。
+  // 前缀写死成 a/ b/：用户开了 diff.noprefix、diff.mnemonicPrefix 也照样按 b/ 切出文件名
+  let file = null, line = 0, inHunk = false;
+  // 改名照认（--find-renames）：用户关了 diff.renames 时，改名的文件会整份显示成新加，把原有的响应式代码也报出来
+  for (const text of git('diff', '-U0', '--relative', '--no-color', '--no-ext-diff', '--find-renames', '--src-prefix=a/', '--dst-prefix=b/', base).split('\n')) {
+    if (text.startsWith('diff --git ')) { file = null; inHunk = false; continue; }
+    if (!inHunk) {
+      // 文件名带空格时 git 在行尾补一个制表符；带引号、反斜杠的整个加引号转义
+      if (text.startsWith('+++ ')) {
+        const name = unquote(text.slice(4).replace(/\t$/, ''));
+        file = name === '/dev/null' ? null : name.slice(2);
+      }
+      const hunk = text.match(/^@@ -\S+ \+(\d+)/);
+      if (hunk) [line, inHunk] = [Number(hunk[1]), true];
+      continue;
+    }
+    const hunk = text.match(/^@@ -\S+ \+(\d+)/);
+    if (hunk) { line = Number(hunk[1]); continue; }
+    if (!file || !isUi(file)) continue;
+    if (text.startsWith('+')) check(file, line++, text.slice(1));
+    else if (!text.startsWith('-') && !text.startsWith('\\')) line++;
+  }
+  // 只读普通文件：符号链接本身不是源码（git 只记它指向哪），不跟过去读（lstat）；读不了的跳过，不让整个检查崩掉、拦下推送
+  const isFile = f => { try { return fs.lstatSync(path.join(root, f)).isFile(); } catch { return false; } };
+  for (const untracked of untrackedFiles(git).filter(f => isUi(f) && isFile(f))) {
+    let src;
+    try { src = fs.readFileSync(path.join(root, untracked), 'utf8'); } catch { continue; }
+    src.split('\n').forEach((text, i) => check(untracked, i + 1, text));
+  }
 }
 
 // 打印结果，返回退出码。root 是被检查的仓库根目录

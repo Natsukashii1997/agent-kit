@@ -164,6 +164,9 @@ export function hardLinked(root, limit = 5) {
 export const RULES = [
   '只修改当前工作树里的文件。不要提交、不要推送、不要安装依赖、不要联网。',
   '按任务里给的接口和验收标准做；任务没说清、或你认为接口有问题，停下在回复里写明，不要自己改接口。',
+  // 2026-12-02 实测：GIT_COMMON_DIR 指向只读的净化副本，测试里 git init 临时仓库会往那里写、报 Operation not permitted；
+  // 只对跑测试的命令去掉它，看本工作树的 git 仍要它。沙箱也不许绑本机端口（bind 127.0.0.1 报同样的错）。
+  '跑测试时在命令前加 env -u GIT_COMMON_DIR（看本工作树的 git log、git diff 时不加）：它指向一份只读的 git 数据，测试新建临时 git 仓库会被它带偏。要开本机端口的测试在这里跑不了，原样写明，不要改测试绕过。',
   '做完用简体中文交回：1. 改了哪些文件、各改了什么；2. 跑了哪些测试，原样贴结果；3. 没做完的、拿不准的。',
 ].join('\n');
 
@@ -400,15 +403,18 @@ export function checkWorktree(dir, { tmpDirs = codexTmpDirs() } = {}) {
 // - 只放开对象库、引用、HEAD、info 和本工作树自己的管理目录；
 // - 仓库配置换成一份净化副本：只抄格式相关的几个键，钩子路径指向 /dev/null、关 fsmonitor，用 GIT_COMMON_DIR 指过去，
 //   副本里的对象库、引用是指向原处的链接（沙箱按链接解析后的真实路径判权限，原 config、hooks 照样读不到）。
-// 带别的 extensions（如 worktreeConfig、partialClone）或本工作树有 config.worktree 的，抄不全就拒绝，不猜。
+// 带别的 extensions（如 partialClone）或本工作树有 config.worktree 的，抄不全就拒绝，不猜。
+// worktreeConfig 例外：它只让 git 去读各工作树的 config.worktree，本工作树没有这份文件（下面核）就和没开一样，
+// 所以放行、不抄进副本（Claude Code 会给仓库打开它，2026-12-02 本机 9 个活跃仓库里 8 个开着，不放行就派不了活）。
 // 放开的每一项都不能是符号链接：Codex 建读取权限时会把根路径解析成链接目标、递归放开（objects → .git 就等于放开整个 .git）。
 const GIT_SHARED = ['HEAD', 'objects', 'refs', 'packed-refs', 'info', 'shallow', 'reftable'];
 const GIT_CORE_KEYS = ['repositoryformatversion', 'filemode', 'ignorecase', 'precomposeunicode', 'symlinks', 'logallrefupdates'];
 const GIT_EXT_KEYS = ['objectformat', 'refstorage'];
+const GIT_EXT_IGNORED = ['worktreeconfig'];
 export function gitView({ common, admin }, into) {
   const conf = path.join(common, 'config');
   const all = gitIn(common, ['config', '--file', conf, '--list']).out.split('\n').filter(Boolean).map(l => l.split('=')[0].toLowerCase());
-  const odd = all.filter(k => k.startsWith('extensions.') && !GIT_EXT_KEYS.includes(k.slice(11)));
+  const odd = all.filter(k => k.startsWith('extensions.') && !GIT_EXT_KEYS.includes(k.slice(11)) && !GIT_EXT_IGNORED.includes(k.slice(11)));
   if (odd.length) return { error: `仓库配置里有抄不了的 git 扩展（${[...new Set(odd)].join('、')}），拒绝派活` };
   if (fs.existsSync(path.join(admin, 'config.worktree'))) return { error: `${admin}/config.worktree 存在（工作树单独的 git 配置），拒绝派活` };
   const get = key => {

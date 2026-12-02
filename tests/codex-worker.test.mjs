@@ -64,6 +64,7 @@ test('命令：权限档案（根目录不可读、只放开运行目录、断�
   assert.equal(fresh[fresh.indexOf('-C') + 1], '/wt');
   assert.ok(fresh.includes(MODEL) && fresh.includes(`model_reasoning_effort="${EFFORT}"`));
   assert.match(fresh.at(-1), /只修改当前工作树里的文件[\s\S]*---\n\nT$/);
+  assert.match(fresh.at(-1), /env -u GIT_COMMON_DIR/);
 
   const resumed = buildArgs({ task: 'T2', resume: 'sid', lastFile: '/x/last.md', dir: '/wt' });
   const at = resumed.indexOf('resume');
@@ -337,12 +338,22 @@ test('git 数据：给 Codex 的是净化副本，原 config（含凭据）和 h
     assert.match(gitView(g, path.join(r.base, 'view-link')).error, /符号链接/);
     fs.rmSync(info);
     fs.renameSync(`${info}.bak`, info);
-    // 抄不全的扩展、本工作树单独的配置：拒绝
+    // worktreeConfig 开着、本工作树没有 config.worktree：放行，不抄进副本，git 照常
     git(r.main, 'config', 'extensions.worktreeConfig', 'true');
-    assert.match(gitView(g, path.join(r.base, 'view2')).error, /worktreeconfig/);
-    git(r.main, 'config', '--unset', 'extensions.worktreeConfig');
+    const v2 = gitView(g, path.join(r.base, 'view2'));
+    assert.ok(!v2.error, v2.error);
+    assert.doesNotMatch(fs.readFileSync(path.join(r.base, 'view2', 'config'), 'utf8'), /worktreeconfig/i);
+    const env2 = { ...ENV, GIT_COMMON_DIR: path.join(r.base, 'view2'), GIT_CONFIG_GLOBAL: '/dev/null' };
+    assert.equal(spawnSync('git', ['status', '--porcelain'], { cwd: r.wt, encoding: 'utf8', env: env2 }).status, 0);
+    // 本工作树单独的配置：worktreeConfig 开着关着都拒绝
     fs.writeFileSync(path.join(g.admin, 'config.worktree'), '[http]\n\textraHeader = x\n');
     assert.match(gitView(g, path.join(r.base, 'view3')).error, /config\.worktree/);
+    git(r.main, 'config', '--unset', 'extensions.worktreeConfig');
+    assert.match(gitView(g, path.join(r.base, 'view4')).error, /config\.worktree/);
+    fs.rmSync(path.join(g.admin, 'config.worktree'));
+    // 别的抄不全的扩展：照旧拒绝
+    git(r.main, 'config', 'extensions.partialClone', 'origin');
+    assert.match(gitView(g, path.join(r.base, 'view5')).error, /partialclone/);
   } finally {
     r.cleanup();
   }
