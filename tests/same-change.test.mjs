@@ -1,4 +1,4 @@
-// tools/same-change.mjs：agent-kit#201 三轮审查找到的反例都固化在这里。
+// tools/same-change.mjs：agent-kit#201 四轮审查找到的反例都固化在这里。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -46,7 +46,7 @@ const afterTarget = (src, n, line) => {
   return src.split('\n').flatMap(l => (l === '    target()' && ++seen === n ? [l, line] : [l])).join('\n');
 };
 
-test('只是变基、主分支动的是 PR 没碰的文件：同一份（0）', () => {
+test('主分支动的是 PR 没碰的文件，也要重送审（1）', () => {
   const r = repo();
   r.write('a.py', PY);
   r.write('other.txt', 'x\n');
@@ -57,7 +57,56 @@ test('只是变基、主分支动的是 PR 没碰的文件：同一份（0）', 
   r.commit('main moves other.txt');
   r.g('checkout', '-q', '-b', 'rebased', pr);
   r.g('rebase', '-q', 'main');
-  assert.equal(compare(r.dir, pr, r.g('rev-parse', 'HEAD'), 'main').code, 0);
+  assert.equal(compare(r.dir, pr, r.g('rev-parse', 'HEAD'), 'main').code, 1);
+});
+
+test('主分支改了 PR 依赖、但 PR 没改的文件（check() 从 true 变 false）：重送审（1）', () => {
+  const r = repo();
+  r.write('lib/check.js', 'export const check = () => true;\n');
+  const base = r.commit('base');
+  const app = "import { check } from './lib/check.js';\nexport const run = () => { if (!check()) throw new Error('blocked'); return true; };\n";
+  const pr = r.branch('pr', base, { 'app.js': app });
+  r.g('checkout', '-q', 'main');
+  r.write('lib/check.js', 'export const check = () => false;\n');
+  r.commit('main: check false');
+  r.g('checkout', '-q', '-b', 'rebased', pr);
+  r.g('rebase', '-q', 'main');
+  assert.equal(compare(r.dir, pr, r.g('rev-parse', 'HEAD'), 'main').code, 1);
+});
+
+test('内容一点没变、只是历史变了：算数（0）', () => {
+  const r = repo();
+  r.write('f', '0\n');
+  const base = r.commit('base');
+  // 受审版本是两个提交
+  r.branch('two', base, { f: '1\n' });
+  r.write('g', 'g\n');
+  const two = r.commit('second');
+  // 压成一个提交、改了提交说明
+  r.g('checkout', '-q', '-b', 'squashed', base);
+  r.g('merge', '-q', '--squash', two);
+  r.g('commit', '-qm', 'squashed with another message');
+  assert.equal(compare(r.dir, two, r.g('rev-parse', 'HEAD'), 'main').code, 0);
+  // 主分支只加了一个空提交（内容没变），变基上去
+  r.g('checkout', '-q', 'main');
+  r.g('commit', '-q', '--allow-empty', '-m', 'empty');
+  r.g('checkout', '-q', '-b', 'rebasedOnEmpty', two);
+  r.g('rebase', '-q', 'main');
+  assert.equal(compare(r.dir, two, r.g('rev-parse', 'HEAD'), 'main').code, 0);
+});
+
+test('多一个空目录（ls-tree -r 看不出来，只能用底层命令造）：不算数（1）', () => {
+  const r = repo();
+  r.write('a', '0\n');
+  const base = r.commit('base');
+  const plain = r.branch('plain', base, { a: '1\n' });
+  const blob = r.g('rev-parse', `${plain}:a`);
+  const empty = r.g('mktree', '--missing');
+  const tree = spawnSync('git', ['-C', r.dir, 'mktree'], { input: `100644 blob ${blob}\ta\n040000 tree ${empty}\tempty\n`, encoding: 'utf8', env: ENV }).stdout.trim();
+  const commit = spawnSync('git', ['-C', r.dir, 'commit-tree', tree, '-p', base, '-m', 'with empty dir'], { encoding: 'utf8', env: ENV }).stdout.trim();
+  const ls = sha => r.g('ls-tree', '-r', sha);
+  assert.equal(ls(plain), ls(commit), '前提：ls-tree -r 分不出这两份');
+  assert.equal(compare(r.dir, plain, commit, 'main').code, 1);
 });
 
 test('主分支动过 PR 改的文件（哪怕离改动很远）：不是同一份（1）', () => {
@@ -175,15 +224,18 @@ test('算不出一律 2：提交不存在、没有改动、主分支名不存在
   assert.equal(compare(r.dir, 'deadbeef', a, 'main').code, 2);
   assert.equal(compare(r.dir, base, base, 'main').code, 2);
   assert.equal(compare(r.dir, a, a, 'no-such-branch').code, 2);
-  // 交叉合并：x、y 各自合并对方，分叉点有两个
+  // 交叉合并：原始的 x、y 各自合并对方原始的那个提交，分叉点有两个
   const x = r.branch('x', base, { x: '1\n' });
   const y = r.branch('y', base, { y: '1\n' });
-  r.g('checkout', '-q', 'x');
-  r.g('merge', '-q', '--no-edit', y);
-  const xm = r.g('rev-parse', 'HEAD');
-  r.g('checkout', '-q', 'y');
-  r.g('merge', '-q', '--no-edit', x);
-  assert.equal(compare(r.dir, xm, xm, 'y').code, 2);
+  r.g('checkout', '-q', '-b', 'xm', x);
+  r.g('merge', '-q', '--no-ff', '--no-edit', y);
+  r.write('xm-only', '1\n');
+  const xm = r.commit('xm change');
+  r.g('checkout', '-q', '-b', 'ym', y);
+  r.g('merge', '-q', '--no-ff', '--no-edit', x);
+  const ym = r.g('rev-parse', 'HEAD');
+  assert.equal(r.g('merge-base', '--all', xm, ym).split('\n').length, 2, '前提：真的有两个分叉点');
+  assert.equal(compare(r.dir, xm, xm, ym).code, 2);
 });
 
 test('参数缺值、多余、不认识：报错，不用默认值', () => {
@@ -209,7 +261,7 @@ test('命令行：退出码和输出；经符号链接启动也照样执行', ()
     const run = (...args) => spawnSync(process.execPath, [entry, ...args], { encoding: 'utf8', env: ENV });
     const same = run(a, a, '--base', 'main', '--repo', r.dir);
     assert.equal(same.status, 0, entry);
-    assert.match(same.stdout, /同一份改动/);
+    assert.match(same.stdout, /照样有效/);
     assert.equal(run(a, b, '--base', 'main', '--repo', r.dir).status, 1, entry);
     assert.equal(run('deadbeef', a, '--base', 'main', '--repo', r.dir).status, 2, entry);
     assert.equal(run(a, b, '--base').status, 2, entry);

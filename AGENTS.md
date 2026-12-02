@@ -25,7 +25,7 @@ LESSONS「怎么升级」要求每个项目维护这张表。全局坑 G-xx 的�
 | 改 hooks、git-hooks、config、tools 跑全量测试 | CI `.github/workflows/ci.yml`（`node --test tests/*.test.mjs`） |
 | LESSONS 条目要有「触发」「升级」两行、层级词合法 | `tests/lessons-remind.test.mjs` |
 | 两份全局指令「跨项目沉淀」一节逐字一致；Claude 版拼装后不超增长报警线 | `tests/global-instructions.test.mjs`（不检查两份其余内容是否同步） |
-| 《工程流程》第 5 节：变基后判断原审查结论还算不算数 | `tools/same-change.mjs`（`tests/same-change.test.mjs`）；用不用它只靠文字 |
+| 《工程流程》第 5 节：提交历史变了，判断原审查结论还算不算数 | `tools/same-change.mjs`（`tests/same-change.test.mjs`）；用不用它只靠文字 |
 
 ## Agent skills
 
