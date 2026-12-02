@@ -30,6 +30,8 @@ const HANDOFF = 'context-handoff/context_handoff.py';
 // 旧路径 ~/.claude/hooks/session-organize-once/…、~/.claude/hooks/context-handoff/… 也带「hooks/<同名>/…」，重装时会被认出来换掉
 const HOOK_FILES = ['guard-git.mjs', 'lessons-remind.mjs', 'skill-usage.mjs', 'thinking-review-nudge.mjs', 'bash-precheck.mjs', 'wrapup-guard.mjs', ORGANIZE, HANDOFF];
 const TIMEOUT_SEC = 10;
+// guard-git 合并前要读 PR、在本地重算改动（agent-kit#210），给足时间：超时等于放行
+const GUARD_TIMEOUT_SEC = 30;
 const ORGANIZE_TIMEOUT_SEC = 5;
 export const ORGANIZE_LEGACY_DIR = home => path.join(home, '.claude', 'hooks', 'session-organize-once');
 export const HANDOFF_LEGACY_DIR = home => path.join(home, '.claude', 'hooks', 'context-handoff');
@@ -118,7 +120,7 @@ export function ourHookGroups(tool, node = stableNode(), base = KIT) {
   const cmd = file => `"${node}" "${path.join(base, 'hooks', file)}"`;
   const remindMatcher = tool === 'claude' ? 'Bash|Edit|Write|MultiEdit|NotebookEdit' : 'Bash|apply_patch|Edit|Write';
   return [
-    { matcher: 'Bash', hooks: [{ type: 'command', command: cmd('guard-git.mjs'), timeout: TIMEOUT_SEC }] },
+    { matcher: 'Bash', hooks: [{ type: 'command', command: cmd('guard-git.mjs'), timeout: GUARD_TIMEOUT_SEC }] },
     { matcher: remindMatcher, hooks: [{ type: 'command', command: cmd('lessons-remind.mjs'), timeout: TIMEOUT_SEC }] },
     // thinking-review 准入提醒（#35）：第一次改项目文件前、退出计划模式前。只有 Claude 有 thinking-review
     ...(tool === 'claude' ? [{ matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit|ExitPlanMode', hooks: [{ type: 'command', command: cmd('thinking-review-nudge.mjs'), timeout: TIMEOUT_SEC }] }] : []),

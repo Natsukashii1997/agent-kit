@@ -9,8 +9,8 @@ import path from 'node:path';
 const STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'change-review-state-'));
 process.env.AGENT_KIT_STATE_DIR = STATE;
 process.on('exit', () => fs.rmSync(STATE, { recursive: true, force: true }));
-const { main, parseVerdicts, pickReviewer, pr, review, reviewPrompt } = await import('../tools/change-review.mjs');
-const { mergeProblem, parseBlock } = await import('../git-hooks/change-guard.mjs');
+const { authorOf, main, parseVerdicts, pickReviewer, pr, review, reviewPrompt } = await import('../tools/change-review.mjs');
+const { mergeCheck, parseBlock, readVerdicts } = await import('../git-hooks/change-guard.mjs');
 
 const quiet = () => {
   const out = [];
@@ -33,10 +33,17 @@ function priceRepo(t) {
   write('src/price.js', 'export const price = n => n * 90;\n');
   write('tests/price.test.mjs', "test('price', () => {\n  assert.equal(price(2), 180);\n});\n");
   git('add', '-A'); git('commit', '-q', '-m', 'feat: 价格打九折', '-m', '需求：全场九折');
-  return { root, git, head: git('rev-parse', 'HEAD').trim() };
+  return { root, git, head: git('rev-parse', 'HEAD').trim(), base: git('rev-parse', 'origin/main').trim() };
 }
 
-test('谁来审：Claude 写的交 Codex，Codex 写的交 Claude，指定了就按指定', () => {
+test('谁来审：Claude 写的交 Codex，Codex 写的交 Claude，指定了就按指定；不许指定成写代码的那一家', t => {
+  assert.equal(authorOf({ CLAUDECODE: '1' }), 'claude');
+  assert.equal(authorOf({ CODEX_THREAD_ID: 'x' }), 'codex');
+  assert.equal(authorOf({ CODEX_HOME: '/h' }), null, '人在终端里跑');
+  const { root } = priceRepo(t);
+  const q = quiet();
+  assert.equal(review(root, { env: { CLAUDECODE: '1' }, reviewer: 'claude', dir: path.join(STATE, 'case-self'), run: () => assert.fail('不该送审'), log: q.log }), 2);
+  assert.match(q.out.join('\n'), /不能让写代码的 claude 自己审/);
   assert.equal(pickReviewer({ CLAUDECODE: '1' }), 'codex');
   assert.equal(pickReviewer({ CODEX_THREAD_ID: 'x', CODEX_HOME: '/h' }), 'claude');
   assert.equal(pickReviewer({ CODEX_HOME: '/h' }), 'codex', '只有 CODEX_HOME 不算在 Codex 里');
@@ -66,39 +73,39 @@ test('送审：未审的项交给审查方，结论记下来，清单变成可�
   assert.match(q.out.join('\n'), /\*\*未审\*\*/);
 
   const failQ = quiet();
-  assert.equal(review(root, { reviewer: 'codex', dir, run: stub('1 不通过 九折没写进需求'), log: failQ.log }), 1);
+  assert.equal(review(root, { env: { CLAUDECODE: '1' }, dir, run: stub('1 不通过 九折没写进需求'), log: failQ.log }), 1);
   assert.match(failQ.out.join('\n'), /不通过 {2}tests\/price\.test\.mjs:2 断言或用例被删改：九折没写进需求/);
   assert.match(calls[0].prompt, /〔断言或用例被删改〕tests\/price\.test\.mjs:2：assert\.equal\(price\(2\), 200\);/);
   assert.match(calls[0].prompt, /需求：全场九折/, '提交说明交给审查方');
 
   const okQ = quiet();
-  assert.equal(review(root, { reviewer: 'codex', dir, run: stub('1 通过 需求要求九折，提交说明写明了'), log: okQ.log }), 0, '不通过的项可以重新送审');
+  assert.equal(review(root, { env: {}, reviewer: 'codex', dir, run: stub('1 通过 需求要求九折，提交说明写明了'), log: okQ.log }), 0, '不通过的项可以重新送审');
   assert.equal(calls.length, 2);
-  assert.equal(review(root, { reviewer: 'codex', dir, run: stub('x'), log: quiet().log }), 0);
+  assert.equal(review(root, { env: {}, reviewer: 'codex', dir, run: stub('x'), log: quiet().log }), 0);
   assert.equal(calls.length, 2, '审过通过的不再送');
   // 临时工作树和分支都收拾掉了
   assert.equal(fs.readdirSync(path.join(dir, 'worktrees')).length, 0);
   assert.doesNotMatch(execFileSync('git', ['-C', root, 'branch'], { encoding: 'utf8' }), /change-review/);
   const verdicts = fs.readFileSync(path.join(dir, 'verdicts.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-  assert.deepEqual(verdicts.map(v => `${v.verdict} ${v.reviewer} ${v.repo} ${v.branch}`), ['不通过 codex Owner/shop claude/3-price', '通过 codex Owner/shop claude/3-price']);
+  assert.deepEqual(verdicts.map(v => `${v.verdict} ${v.reviewer} ${v.author} ${v.repo} ${v.branch}`), ['不通过 codex claude Owner/shop claude/3-price', '通过 codex null Owner/shop claude/3-price']);
 
   // 审查方改了文件：结论作废、不记
   const { root: r2 } = priceRepo(t);
   const dir2 = path.join(STATE, 'case-dirty');
   const dirty = ({ dir: wt, out }) => { fs.writeFileSync(path.join(wt, 'src', 'price.js'), 'x'); fs.writeFileSync(out, '1 通过 改好了'); return { ok: true }; };
   const dq = quiet();
-  assert.equal(review(r2, { reviewer: 'codex', dir: dir2, run: dirty, log: dq.log }), 2);
+  assert.equal(review(r2, { env: {}, reviewer: 'codex', dir: dir2, run: dirty, log: dq.log }), 2);
   assert.match(dq.out.join('\n'), /审查方改了工作树里的文件或提交，这次结论作废/);
   assert.ok(!fs.existsSync(path.join(dir2, 'verdicts.jsonl')));
 });
 
 test('写 PR 正文：本地版本要和 PR 对上；写进去的清单合并核对认得；没有 PR、版本不一致都报出来', t => {
-  const { root, head } = priceRepo(t);
+  const { root, head, base } = priceRepo(t);
   const dir = path.join(STATE, 'case-pr');
   let body = 'Closes #3\n\n## 做了什么\n九折';
   const edits = [];
   const gh = args => {
-    if (args[1] === 'view') return JSON.stringify({ number: 3, body, headRefOid: head, baseRefName: 'main' });
+    if (args[1] === 'view') return JSON.stringify({ number: 3, body, headRefOid: head, baseRefOid: base, baseRefName: 'main' });
     if (args[1] === 'edit') { body = fs.readFileSync(args[args.indexOf('--body-file') + 1], 'utf8'); edits.push(args[2]); return ''; }
     throw new Error(`没想到的调用 ${args.join(' ')}`);
   };
@@ -107,16 +114,20 @@ test('写 PR 正文：本地版本要和 PR 对上；写进去的清单合并核
   assert.deepEqual(edits, ['3']);
   assert.match(body, /^Closes #3\n\n## 做了什么\n九折\n\n<!-- change-guard:begin/);
   assert.equal(parseBlock(body).head, head);
-  assert.match(mergeProblem({ body, headRefOid: head, files: ['src/price.js'] }), /不能合并/);
+  const check = () => mergeCheck({ dir: root, pr: { repo: 'Owner/shop', number: 3, body, headRefOid: head, baseRefOid: base }, verdicts: readVerdicts(dir) });
+  assert.match(check(), /不能合并（1 项未审）/);
   assert.match(q.out.join('\n'), /1 项未审或不通过：跑 review/);
 
-  review(root, { reviewer: 'codex', dir, run: ({ out }) => (fs.writeFileSync(out, '1 通过 九折是需求'), { ok: true }), log: quiet().log });
+  review(root, { env: {}, reviewer: 'codex', dir, run: ({ out }) => (fs.writeFileSync(out, '1 通过 九折是需求'), { ok: true }), log: quiet().log });
   assert.equal(pr(root, { dir, gh, log: quiet().log }), 0);
-  assert.equal(mergeProblem({ body, headRefOid: head, files: ['src/price.js'] }), null);
+  assert.equal(check(), null);
   assert.match(body, /审查：通过（codex）：九折是需求/);
 
   const stale = quiet();
-  assert.equal(pr(root, { dir, gh: args => JSON.stringify({ number: 3, body, headRefOid: 'c'.repeat(40), baseRefName: 'main' }), log: stale.log }), 2);
+  assert.equal(pr(root, { dir, gh: args => JSON.stringify({ number: 3, body, headRefOid: 'c'.repeat(40), baseRefOid: base, baseRefName: 'main' }), log: stale.log }), 2);
+  const noBase = quiet();
+  assert.equal(pr(root, { dir, gh: args => JSON.stringify({ number: 3, body, headRefOid: head, baseRefOid: 'd'.repeat(40), baseRefName: 'nope' }), log: noBase.log }), 2, '取不到 PR 的基线就不生成（P1-09）');
+  assert.match(noBase.out.join('\n'), /本地取不到 PR 的基线 ddddddd/);
   assert.match(stale.out.join('\n'), /和 PR 的 ccccccc 不一致：先推送/);
   const none = quiet();
   assert.equal(pr(root, { dir, gh: () => { throw Object.assign(new Error('x'), { stderr: 'no pull requests found for branch' }); }, log: none.log }), 2);

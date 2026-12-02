@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -301,7 +301,13 @@ test('合并前核对：认得 gh pr merge 和合并执行器的写法，不是�
   assert.deepEqual(t('gh pr merge --squash --match-head-commit abc 12 -R Owner/x'), { pr: '12', repo: 'Owner/x' });
   assert.deepEqual(t('gh pr merge --subject "合并 7" --repo=a/b'), { pr: null, repo: 'a/b' });
   assert.deepEqual(t('/usr/bin/python3 ~/.hermes/scripts/merge_act.py auto digiworld#139@0123abcd'), { repo: 'digiworld', pr: '139', head: '0123abcd' });
-  for (const cmd of ['gh pr view 9', 'gh pr create --fill', 'python3 merge_act.py status', 'echo merge_act.py auto x#1@a', 'cat merge_act.py']) assert.equal(t(cmd), null, cmd);
+  // 审查 #214 P1-08：解释器参数、uv run、gh api 调合并接口都认
+  assert.deepEqual(t('python3 -B -u /x/merge_act.py auto kit#7@ab12'), { repo: 'kit', pr: '7', head: 'ab12' });
+  assert.deepEqual(t('uv run --quiet python3 merge_act.py auto kit#8'), { repo: 'kit', pr: '8', head: null });
+  assert.deepEqual(t('gh api -X PUT repos/Owner/kit/pulls/9/merge -f merge_method=squash'), { repo: 'Owner/kit', pr: '9' });
+  assert.deepEqual(t('gh api --method=PUT /repos/Owner/kit/pulls/10/merge'), { repo: 'Owner/kit', pr: '10' });
+  for (const cmd of ['gh pr view 9', 'gh pr create --fill', 'python3 merge_act.py status', 'echo merge_act.py auto x#1@a', 'cat merge_act.py',
+    'gh api repos/Owner/kit/pulls/9/merge', 'grep -r x merge_act.py auto']) assert.equal(t(cmd), null, cmd);
 
   const seen = [];
   const checkMerge = target => (seen.push(target), target.pr === '13' ? '改动清单的结论是「不能合并（1 项未审）」' : null);
@@ -314,41 +320,71 @@ test('合并前核对：认得 gh pr merge 和合并执行器的写法，不是�
   assert.deepEqual(seen[0], { dir: '/w/r', pr: '9', repo: null });
   assert.equal(seen[1].dir, '/tmp');
   assert.equal(decide('gh pr view 13', opts), null);
+  // 核对本身出错：拦下，不放行（P2-04）
+  const boom = decide('gh pr merge 9', { ...opts, checkMerge: () => { throw new Error('炸了'); } });
+  assert.equal(boom.decision, 'deny');
+  assert.match(boom.reason, /合并前核对出错（炸了），这次不放行/);
 });
 
-test('合并前核对真跑 gh：清单对不上版本、读不到 PR 都拦下，只动文档的放行（用假的 gh）', async t => {
+test('合并前核对真跑 gh：在本地仓库按 PR 真实版本重算，正文手写的结论不算；旧清单、读不到 PR、本机没有仓库都拦下，只动文档的放行（用假的 gh）', async t => {
   const { defaultCheckMerge } = await import('../hooks/guard-git.mjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-merge-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const state = path.join(dir, 'state');
-  const head = 'a'.repeat(40);
-  const block = s => `<!-- change-guard:begin head=${head} status=${s} -->\n结论：${s === 'ok' ? '可以合并' : '不能合并（1 项未审）'}\n<!-- change-guard:end -->`;
+  const repo = path.join(dir, 'kit');
+  fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo, encoding: 'utf8', env }).trim();
+  const w = (f, x) => fs.writeFileSync(path.join(repo, f), x);
+  const commit = m => { git('add', '-A'); git('commit', '-q', '-m', m); return git('rev-parse', 'HEAD'); };
+  git('init', '-q', '-b', 'main');
+  git('remote', 'add', 'origin', 'git@github.com:Owner/kit.git');
+  w('a.js', 'export const a = 1;\n');
+  w('tests/a.test.mjs', "import { a } from '../a.js';\ntest('a', () => {\n  assert.equal(a, 1);\n});\n");
+  const base = commit('base');
+  w('a.js', 'export const a = 1; // 注释\n');
+  const plain = commit('只改实现一行');
+  git('switch', '-q', '-c', 'b2', base);
+  w('a.js', 'export const a = 2;\n');
+  w('tests/a.test.mjs', "import { a } from '../a.js';\ntest('a', () => {\n  assert.equal(a, 2);\n});\n");
+  const asserted = commit('改断言');
+  git('switch', '-q', '-c', 'b4', base);
+  w('README.md', '说明\n');
+  const docs = commit('docs');
+  const block = (h, st = 'ok') => `<!-- change-guard:begin head=${h} status=${st} -->\n结论：可以合并\n<!-- change-guard:end -->`;
   const prs = {
-    1: { number: 1, body: block('ok'), headRefOid: head, files: [{ path: 'src/a.js' }] },
-    2: { number: 2, body: block('blocked'), headRefOid: head, files: [{ path: 'src/a.js' }] },
-    3: { number: 3, body: block('ok'), headRefOid: 'b'.repeat(40), files: [{ path: 'tests/a.test.mjs' }] },
-    4: { number: 4, body: '只改文档', headRefOid: head, files: [{ path: 'README.md' }] },
+    1: { number: 1, body: block(plain), headRefOid: plain, baseRefOid: base, baseRefName: 'main' },
+    2: { number: 2, body: block(asserted), headRefOid: asserted, baseRefOid: base, baseRefName: 'main' }, // 手写「可以合并」，实际 1 项未审
+    3: { number: 3, body: block(base), headRefOid: plain, baseRefOid: base, baseRefName: 'main' },
+    4: { number: 4, body: '只改文档', headRefOid: docs, baseRefOid: base, baseRefName: 'main' },
   };
   fs.writeFileSync(path.join(dir, 'prs.json'), JSON.stringify(prs));
-  // 假 gh：repo view 补全账号；pr view <号> 按号回 JSON，5 号读不到
+  // 假 gh：repo view 补全账号；pr view <号> 按号回 JSON，5 号读不到；zzz 仓库的 PR 读得到，但本机没有这个仓库
   fs.writeFileSync(path.join(dir, 'gh'), `#!/usr/bin/env node
 const a = process.argv.slice(2);
 if (a[0] === 'repo') { console.log(JSON.stringify({ nameWithOwner: 'Owner/' + a[2] })); process.exit(0); }
 const prs = JSON.parse(require('fs').readFileSync(${JSON.stringify(path.join(dir, 'prs.json'))}, 'utf8'));
-const p = prs[a[2]];
-if (!p || !a.includes('--repo') || a[a.indexOf('--repo') + 1] !== 'Owner/kit') { console.error('GraphQL: Could not resolve to a PullRequest'); process.exit(1); }
-console.log(JSON.stringify(p));
+const r = a[a.indexOf('--repo') + 1];
+const p = r === 'Owner/zzz' ? prs[1] : prs[a[2]];
+if (!p || !a.includes('--repo') || !['Owner/kit', 'Owner/zzz'].includes(r)) { console.error('GraphQL: Could not resolve to a PullRequest'); process.exit(1); }
+console.log(JSON.stringify({ ...p, url: 'https://github.com/' + r + '/pull/' + p.number }));
 `, { mode: 0o755 });
-  const oldPath = process.env.PATH, oldState = process.env.AGENT_KIT_STATE_DIR;
-  process.env.PATH = `${dir}:${oldPath}`;
+  const saved = { PATH: process.env.PATH, AGENT_KIT_STATE_DIR: process.env.AGENT_KIT_STATE_DIR, AGENT_KIT_ROSTER: process.env.AGENT_KIT_ROSTER };
+  process.env.PATH = `${dir}:${saved.PATH}`;
   process.env.AGENT_KIT_STATE_DIR = state;
-  t.after(() => { process.env.PATH = oldPath; if (oldState === undefined) delete process.env.AGENT_KIT_STATE_DIR; else process.env.AGENT_KIT_STATE_DIR = oldState; });
-  const check = pr => defaultCheckMerge({ dir, repo: 'kit', pr: String(pr) });
+  process.env.AGENT_KIT_ROSTER = path.join(dir, 'no-roster.json');
+  t.after(() => { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v; });
+  const check = (pr, repoName = 'kit', at = repo) => defaultCheckMerge({ dir: at, repo: repoName, pr: String(pr) });
   assert.equal(check(1), null);
-  assert.match(check(2), /不能合并（1 项未审）/);
-  assert.match(check(3), /旧版本（aaaaaaa）生成的，PR 现在是 bbbbbbb/);
+  assert.match(check(2), /重新核对，结论是不能合并（1 项未审）/, '正文写着可以合并也不算');
+  assert.match(check(3), /旧版本（[0-9a-f]{7}）生成的/);
   assert.equal(check(4), null);
   assert.match(check(5), /读不到要合并的 PR（GraphQL: Could not resolve/);
+  assert.match(check(1, 'zzz'), /本机找不到 Owner\/zzz 的目录/);
+  // 当前目录不是那个仓库：按项目名册找
+  fs.writeFileSync(path.join(dir, 'roster.json'), JSON.stringify({ projects: [{ id: 'kit', github: 'Owner/kit', path: repo }] }));
+  process.env.AGENT_KIT_ROSTER = path.join(dir, 'roster.json');
+  assert.equal(check(1, 'kit', dir), null);
   const events = fs.readFileSync(path.join(state, 'change-guard', 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-  assert.deepEqual(events.map(e => `${e.event} ${e.repo}#${e.pr}`), ['merge-checked Owner/kit#1', 'merge-denied Owner/kit#2', 'merge-denied Owner/kit#3', 'merge-checked Owner/kit#4']);
+  assert.deepEqual(events.map(e => `${e.event} ${e.repo}#${e.pr}`), ['merge-checked Owner/kit#1', 'merge-denied Owner/kit#2', 'merge-denied Owner/kit#3', 'merge-checked Owner/kit#4', 'merge-denied Owner/zzz#1', 'merge-checked Owner/kit#1']);
 });

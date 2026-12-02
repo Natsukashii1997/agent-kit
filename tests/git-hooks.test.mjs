@@ -273,7 +273,7 @@ test('pre-push 真跑：没有测试保护的已有代码被大改，推不上�
   assert.equal(ok.status, 0, ok.stderr);
 });
 
-test('pre-push 真跑：改了原有测试的断言，推送照常，但提示改变了已有行为、合并前要送审', t => {
+test('pre-push 真跑：改了原有测试的断言，推送照常，但提示动了原有测试或检查、合并前要送审', t => {
   const { env } = tempRuntime(t);
   const { dir, git } = tempRepo(t, env);
   mkdirSync(path.join(dir, 'src'));
@@ -290,5 +290,12 @@ test('pre-push 真跑：改了原有测试的断言，推送照常，但提示�
   git('commit', '-q', '-m', 'refactor: 整理价格计算');
   const push = git('push', '-q', 'origin', 'claude/2-price');
   assert.equal(push.status, 0, push.stderr);
-  assert.match(push.stderr, /改变了已有行为 1 项（tests\/price\.test\.mjs:5），1 项还没审过[\s\S]*change-review\.mjs review/);
+  assert.match(push.stderr, /动了原有测试或检查 1 项（tests\/price\.test\.mjs:5），1 项还没审过[\s\S]*change-review\.mjs review/);
+
+  // 同样的改动直接推 main：没有合并前核对可兜，推送前就拦下（审查 #214 P1-08）
+  git('switch', '-q', 'main');
+  git('merge', '-q', '--ff-only', 'claude/2-price');
+  const direct = git('push', '-q', 'origin', 'main');
+  assert.notEqual(direct.status, 0);
+  assert.match(direct.stderr, /直接推到 refs\/heads\/main 的 2 个文件，结论是不能合并（1 项未审），推送已拦下/);
 });

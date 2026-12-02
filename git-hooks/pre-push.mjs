@@ -3,9 +3,10 @@
 // 全量测试超过 3 分钟的仓库，prePushTests 只放快的部分；全量照《工程流程》第 5 节，合并前在干净 worktree 跑。
 // 不用 --no-verify 绕过（agent-kit 的 guard-git 会拦）；检查本身有问题就在 agent-kit 修这一份。
 import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import { CONFIG_FILE, isEntry, readConfig } from './config.mjs';
 import { RULES, checkRules } from './check-rules.mjs';
-import { analyze } from './change-guard.mjs';
+import { analyze, conclusion } from './change-guard.mjs';
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -25,7 +26,15 @@ export function cleanEnv(env, localVars, execPath) {
   return out;
 }
 
+// git 从标准输入给出这次要推的引用：<本地引用> <本地版本> <远端引用> <远端版本>，一行一个
+export function readPushes(text) {
+  return String(text || '').split('\n').map(l => l.trim().split(/\s+/)).filter(f => f.length === 4)
+    .map(([localRef, localSha, remoteRef, remoteSha]) => ({ localRef, localSha, remoteRef, remoteSha }));
+}
+
 function main() {
+  let stdin = '';
+  try { stdin = fs.readFileSync(0, 'utf8'); } catch {}
   const root = git('rev-parse', '--show-toplevel');
   const env = cleanEnv(process.env, git('rev-parse', '--local-env-vars').split('\n').filter(Boolean), git('--exec-path'));
   for (const name of Object.keys(process.env)) if (!(name in env)) delete process.env[name];
@@ -42,20 +51,42 @@ function main() {
     }
     console.error('通用规则检查通过');
   }
+  if (guardMainPush(root, readPushes(stdin))) return 1;
   noticeBehavior(root);
   console.error(`[pre-push] 测试：${config.prePushTests}`);
   return spawnSync('sh', ['-c', config.prePushTests], { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] }).status ?? 1;
 }
 
-// 改变了已有行为的项（删改原有测试、断言、快照等，判定见 change-guard.mjs）不拦推送：推上去才能开 PR。
-// 这里只提示还有几项没审；合并前由 hooks/guard-git.mjs 核对 PR 正文的改动清单（agent-kit#210）。分析本身出错不影响推送
+// 直接推到 main / master 没有合并前核对可兜（agent-kit#210）：推上去的这几个提交要过和合并前同一套判定，
+// 没有测试保护的大改、动了原有测试或检查却没审过的，都拦下。新建远端 main（远端版本全 0）、删 main 不在这里管。
+// 返回 true 表示拦下
+export function guardMainPush(root, pushes, { analyzeFn = analyze } = {}) {
+  const ZERO = /^0+$/;
+  for (const p of pushes) {
+    if (!/^refs\/heads\/(?:main|master)$/.test(p.remoteRef) || ZERO.test(p.localSha) || ZERO.test(p.remoteSha)) continue;
+    let a;
+    try { a = analyzeFn(root, { base: p.remoteSha, head: p.localSha }); } catch (err) { a = { error: err.message }; }
+    if (a.error) {
+      console.error(`[pre-push] 直接推到 ${p.remoteRef} 前的改动核对跑不成，推送已拦下：${a.error}（远端版本本地没有的先 git fetch）`);
+      return true;
+    }
+    if (!a.ok) {
+      console.error(`[pre-push] 直接推到 ${p.remoteRef} 的 ${a.files.length} 个文件，结论是${conclusion(a)}，推送已拦下。改动走 PR；确实要直接推，先在分支上补测试或跑 node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs review 审过`);
+      return true;
+    }
+  }
+  return false;
+}
+
+// 动了原有测试或检查的项（删改原有测试、断言、测试数据、快照，关检查等，判定见 change-guard.mjs）推分支时不拦：推上去才能开 PR。
+// 这里只提示还有几项没审；合并前由 hooks/guard-git.mjs 和合并执行器按 PR 的真实版本重算（agent-kit#210）。分析本身出错不影响推送
 function noticeBehavior(root) {
   let a;
   try { a = analyze(root); } catch { return; }
   if (a.error || !a.review.length) return;
   const where = a.review.slice(0, 5).map(r => `${r.file}${r.line ? `:${r.line}` : ''}`).join('、') + (a.review.length > 5 ? ` 等 ${a.review.length} 处` : '');
   const todo = a.pending.length + a.failed.length;
-  console.error(`[pre-push] 改变了已有行为 ${a.review.length} 项（${where}），${todo ? `${todo} 项还没审过或审查不通过。推送照常，合并前要另一家模型审过：node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs review` : '都已审过通过'}`);
+  console.error(`[pre-push] 动了原有测试或检查 ${a.review.length} 项（${where}），${todo ? `${todo} 项还没审过或审查不通过。推送照常，合并前要另一家模型审过：node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs review` : '都已审过通过'}`);
 }
 
 if (isEntry(import.meta.url)) {

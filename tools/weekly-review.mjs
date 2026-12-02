@@ -325,7 +325,7 @@ export function summarizeHotspots(root, now, git = defaultGit) {
 // ---- 改坏已有功能（agent-kit#210，全局规则「代码库归你」的效果数据）----
 // 只看各仓库 main（有 origin/main 用它）上的第一父链：squash 合并后一个 PR 是一个提交，合进来之前在分支上修掉的不算。
 // - 分母：改动了已有代码的提交（代码文件有删改的行；测试、文档、锁文件不算）。
-// - 回滚：标题以 Revert 开头或「回滚」「撤回」开头的提交。
+// - 回滚：标题以 Revert 开头或「回滚」「撤回」开头、而且动了代码的提交（只动文档、测试的回滚不算）。
 // - 事后修复改坏已有功能：修复类提交（认法同提交检查）删改的行，逐行追到写下它的提交 X；X 在修复之前 BREAK_DAYS 天内、
 //   而且 X 写这几行时替换掉了原有的代码（不是新加的），就算 X 改坏了已有功能。新功能自己的 bug 不算。
 // 局限：没按修复类写标题的修复数不到；一次修复追到几个 X 只算一次。
@@ -368,7 +368,7 @@ export function breakageOf(dir, since, until, git = defaultGit) {
   const byHash = new Map(all.map(c => [c.hash, c]));
   const inWindow = all.filter(c => c.time >= since && c.time <= until);
   const changed = inWindow.filter(c => c.files.some(f => codeOnly(f.file) && f.deleted > 0));
-  const reverts = inWindow.filter(c => REVERT.test(c.subject));
+  const reverts = inWindow.filter(c => REVERT.test(c.subject) && c.files.some(f => codeOnly(f.file)));
   const diffCache = new Map();
   const hunksOf = (sha, file) => {
     const k = `${sha}\0${file}`;

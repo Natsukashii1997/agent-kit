@@ -5,12 +5,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// 改代码的机器兜底（git-hooks/change-guard.mjs，agent-kit#210）：认出改变了已有行为的地方、没有测试保护的大改，
+// 改代码的机器兜底（git-hooks/change-guard.mjs，agent-kit#210）：认出动了原有测试或检查的地方、没有测试保护的大改，
 // 生成 PR 正文的改动清单，合并前核对。记录写到临时状态目录，不碰本机真实的。
 const STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'change-guard-state-'));
 process.env.AGENT_KIT_STATE_DIR = STATE;
 process.on('exit', () => fs.rmSync(STATE, { recursive: true, force: true }));
-const { analyze, behaviorChanges, changedFiles, gitIn, isTest, mergeProblem, parseBlock, parseDiff, probeName, renderBlock, untestedChanges, upsertBlock } = await import('../git-hooks/change-guard.mjs');
+const { analyze, behaviorChanges, changedFiles, gitIn, isTest, mergeCheck, parseBlock, parseDiff, probeName, refersTo, renderBlock, untestedChanges, upsertBlock } = await import('../git-hooks/change-guard.mjs');
 const { checkRules } = await import('../git-hooks/check-rules.mjs');
 
 function repo(t) {
@@ -33,6 +33,23 @@ function startBranch(r) {
   return base;
 }
 const lines = (n, f = i => `export const v${i} = ${i};`) => `${Array.from({ length: n }, (_, i) => f(i)).join('\n')}\n`;
+
+test('测试引用了代码文件才算有保护：注释、用例描述里提到名字不算；index.js 认目录（审查 #214 P1-05）', () => {
+  const cases = [
+    ["import { price } from '../src/price.js';", 'src/price.js', true],
+    ['// price 的测试以后补', 'src/price.js', false],
+    ["describe('price', () => {", 'src/price.js', false],
+    ["const p = require('../lib/price-utils');", 'lib/price.js', false],
+    ["import x from '../src/other.js';", 'src/index.js', false],
+    ["import x from '../src';", 'src/index.js', true],
+    ["execFileSync(node, [path.join(ROOT, 'tools', 'install.mjs')]);", 'tools/install.mjs', true],
+    ['from shop.price import total', 'shop/price.py', true],
+    ['# import price', 'shop/price.py', false],
+    ['run ./deploy.sh', 'scripts/deploy.sh', true],
+    ['# deploy.sh 以前的写法', 'scripts/deploy.sh', false],
+  ];
+  for (const [text, file, want] of cases) assert.equal(refersTo(text, file), want, `${file} ← ${text}`);
+});
 
 test('认得各语言的测试文件，按文件名认被测模块', () => {
   for (const f of ['tests/a.test.mjs', 'src/a.spec.ts', 'test/helper.js', 'pkg/__tests__/x.jsx', 'hermes/tests/test_merge.py', 'a/b_test.py', 'x/y_test.go', 'AppTests.swift', 'tests/run.bats', 'src/__snapshots__/a.test.js.snap'])
@@ -69,6 +86,35 @@ test('行为变化：断言被改、用例被删、测试文件被删、新加�
     'deleted-test tests/c.test.mjs:0 删除测试文件（含 2 条断言或用例）',
     'skip tests/b.test.mjs:1 test.skip(\'b\', () => {',
     'snapshot tests/__snapshots__/a.test.js.snap:1 快照改了 1 行',
+  ]);
+});
+
+test('原有测试的其他内容也算：参数表、测试数据、pytest 跳过、关规则检查、换推送前测试；重复的行按次数抵', t => {
+  const r = repo(t);
+  r.write('tests/ship.test.mjs', "test.each([\n  [9900, true],\n  [9899, false],\n])('ship', (p, want) => {\n  expect(free(p)).toBe(want);\n});\n");
+  r.write('tests/fixtures/prices.json', '{ "limit": 9900 }\n');
+  r.write('tests/test_ship.py', 'def test_ship():\n    assert free(9900)\n');
+  r.write('tests/dup.test.mjs', "test('d', () => {\n  assert.ok(x);\n  assert.ok(x);\n});\n");
+  r.write('scripts/hooks.json', JSON.stringify({ checkRules: { off: ['listen'] } }));
+  r.write('tests/old.test.mjs', "test('o', () => {\n  assert.ok(y);\n  assert.ok(y);\n});\n");
+  const base = startBranch(r);
+  r.rm('tests/old.test.mjs'); // 两条一样的断言挪过去只剩一条：一条新行只抵一条删掉的行
+  r.write('tests/new.test.mjs', "test('o', () => {\n  assert.ok(y);\n});\n");
+  r.write('tests/ship.test.mjs', "test.each([\n  [9901, true],\n  [9899, false],\n])('ship', (p, want) => {\n  expect(free(p)).toBe(want);\n});\n");
+  r.write('tests/fixtures/prices.json', '{ "limit": 9901 }\n');
+  r.write('tests/test_ship.py', 'def test_ship():\n    pytest.skip("先跳过")\n    assert free(9900)\n');
+  r.write('tests/dup.test.mjs', "test('d', () => {\n  assert.ok(x);\n});\n"); // 两条一样的断言删了一条：不能拿剩下那条抵两次
+  r.write('scripts/hooks.json', JSON.stringify({ prePushTests: 'true', checkRules: { off: ['listen', 'untested'] } }));
+  const head = r.commit('change');
+  const got = behaviorChanges(gitIn(r.root), base, head).map(i => `${i.kind} ${i.file} ${i.text}`).sort();
+  assert.deepEqual(got, [
+    'assertion tests/dup.test.mjs assert.ok(x);',
+    'assertion tests/old.test.mjs assert.ok(y);', // git 认成改名；少了的那一条照样认出
+    'rule-off scripts/hooks.json 关掉了规则检查：untested',
+    'rule-off scripts/hooks.json 推送前测试从 "默认" 改成 "true"',
+    'skip tests/test_ship.py pytest.skip("先跳过")',
+    'test-change tests/fixtures/prices.json 删改原有测试内容 1 行，第一行：{ "limit": 9900 }',
+    'test-change tests/ship.test.mjs 删改原有测试内容 1 行，第一行：[9900, true],',
   ]);
 });
 
@@ -152,19 +198,31 @@ test('改动清单：写进 PR 正文、原地刷新、能读回版本和结论�
   assert.match(body, /^Closes #1/);
   assert.equal(parseBlock(body).head, a.head);
   assert.equal(parseBlock(body).status, 'blocked');
-  const files = ['src/a.js', 'tests/a.test.mjs'];
-  assert.match(mergeProblem({ body, headRefOid: a.head, files }), /不能合并/);
-  assert.match(mergeProblem({ body: 'Closes #1', headRefOid: a.head, files }), /没有脚本生成的改动清单/);
+  const baseOid = r.git('rev-parse', 'origin/main').trim();
+  const prOf = (b, extra = {}) => ({ number: 1, body: b, headRefOid: a.head, baseRefOid: baseOid, ...extra });
+  const check = (b, verdicts, extra) => mergeCheck({ dir: r.root, pr: prOf(b, extra), verdicts });
+  const none = new Map();
+  assert.match(check(body, none), /重新核对，结论是不能合并（1 项未审）/);
+  // 正文里手写一个「可以合并」的块没用：合并前按真实改动重算（审查 #214 P1-01）
+  const forged = `Closes #1\n\n<!-- change-guard:begin head=${a.head} status=ok -->\n结论：可以合并\n<!-- change-guard:end -->\n`;
+  assert.equal(parseBlock(forged).status, 'ok');
+  assert.match(check(forged, none), /不能合并（1 项未审）/);
 
-  const ok = analyze(r.root, { verdicts: new Map([[a.review[0].key, { verdict: '通过', reviewer: 'codex', reason: '需求要求 a 改成 2' }]]) });
+  const pass = new Map([[a.review[0].key, { verdict: '通过', reviewer: 'codex', author: 'claude', reason: '需求要求 a 改成 2' }]]);
+  const ok = analyze(r.root, { verdicts: pass });
+  assert.equal(ok.ok, true);
   const body2 = upsertBlock(body, renderBlock(ok));
   assert.equal(body2.match(/change-guard:begin/g).length, 1, '原地换掉，不叠加');
   assert.match(body2, /说明 \$status 不被当成替换符/);
-  assert.equal(mergeProblem({ body: body2, headRefOid: a.head, files }), null);
-  assert.match(mergeProblem({ body: body2, headRefOid: 'f'.repeat(40), files }), /旧版本/);
-  assert.equal(mergeProblem({ body: 'Closes #1', headRefOid: a.head, files: ['README.md', 'docs/x.md'] }), null);
-  assert.match(mergeProblem({ body: 'Closes #1', headRefOid: a.head, files: ['README.md'], changedFiles: 101 }), /没有脚本生成的改动清单/,
-    'gh 只列了一部分文件：不能据此判只动文档');
+  assert.equal(check(body2, pass), null);
+  assert.match(check('Closes #1', pass), /没有脚本生成的改动清单/);
+  assert.match(check(upsertBlock('x', renderBlock(ok)).replace(a.head, 'f'.repeat(40)), pass), /旧版本（fffffff）/);
+  // 自己审自己的结论不算（P1-03）
+  assert.match(check(body2, new Map([[a.review[0].key, { verdict: '通过', reviewer: 'claude', author: 'claude', reason: '我觉得行' }]])), /1 项未审/);
+  // 本地仓库不是 PR 所在的仓库、取不到 PR 的版本：拦下
+  assert.match(mergeCheck({ dir: r.root, pr: { ...prOf(body2), repo: 'other/repo' }, verdicts: pass }), /不是 PR 所在的 other\/repo/);
+  assert.match(check(body2, pass, { headRefOid: 'e'.repeat(40) }), /取不到 PR 的版本 eeeeeee/);
+  assert.match(check(body2, pass, { baseRefOid: undefined }), /读不到 PR 的基线和当前版本/);
 
   // 命令行入口（数字分身的合并执行器调用）：0 放行、1 拦下并说原因、2 用法或输入不对
   const cli = (input, ...args) => {
@@ -174,16 +232,29 @@ test('改动清单：写进 PR 正文、原地刷新、能读回版本和结论�
       return { code: err.status, out: err.stdout, err: err.stderr };
     }
   };
-  const pr = (b, extra = {}) => JSON.stringify({ number: 1, repo: 'o/r', body: b, headRefOid: a.head, files: files.map(f => ({ path: f })), changedFiles: 2, ...extra });
-  assert.deepEqual(cli(pr(body2), 'merge-check'), { code: 0, out: '' });
-  const denied = cli(pr(body), 'merge-check');
+  const json = b => JSON.stringify({ ...prOf(b), repo: path.basename(r.root) });
+  const denied = cli(json(body2), 'merge-check', '--dir', r.root); // 命令行读本机记录，没有这条审查结论
   assert.equal(denied.code, 1);
-  assert.match(denied.out, /改动清单的结论是「不能合并（1 项未审）」/);
-  assert.equal(cli(pr(body2), 'merge-check', 'x').code, 2);
-  assert.equal(cli('{"body":""}', 'merge-check').code, 2, '缺 headRefOid、files 不当成放行');
-  assert.equal(cli('不是 JSON', 'merge-check').code, 2);
+  assert.match(denied.out, /结论是不能合并（1 项未审）/);
+  assert.equal(cli(json(body2), 'merge-check').code, 2, '没写 --dir');
+  assert.equal(cli(json(body2), 'merge-check', '--dir', r.root, 'x').code, 2);
+  assert.equal(cli('不是 JSON', 'merge-check', '--dir', r.root).code, 2);
   const log = fs.readFileSync(path.join(STATE, 'change-guard', 'events.jsonl'), 'utf8');
-  assert.match(log, /"event":"merge-denied","via":"merge-check","repo":"o\/r"/);
+  assert.match(log, /"event":"merge-denied","via":"merge-check"/);
+
+  // 实现又改了、测试没动：之前的审查结论不再算数，要重审（P1-02）
+  r.write('src/a.js', 'export const a = 3;\n');
+  const head2 = r.commit('再改实现');
+  assert.match(check(upsertBlock('x', renderBlock(analyze(r.root, { verdicts: pass }))), pass, { headRefOid: head2 }), /1 项未审/);
+
+  // 只动文档的不要求；把代码文件改名成 .md 不算只动文档（P1-07）
+  r.git('switch', '-q', '-c', 'docs', baseOid);
+  r.write('README.md', '说明\n');
+  const docs = r.commit('docs');
+  assert.equal(check('Closes #1', none, { headRefOid: docs }), null);
+  r.git('mv', 'src/a.js', 'src/a.md');
+  const renamed = r.commit('改名');
+  assert.match(check('Closes #1', none, { headRefOid: renamed }), /没有脚本生成的改动清单/);
 });
 
 test('改动清单列出新增、修改、删除、改名，行数对得上', t => {

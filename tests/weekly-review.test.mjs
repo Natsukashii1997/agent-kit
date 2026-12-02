@@ -431,13 +431,15 @@ test('改坏率：回滚和「修复改的是别人重写过的旧代码」都�
   commit('Revert "feat: 某次上线"', 1);
   w('src/a.js', 'const a = 11;\nconst b = 20;\nconst c = 3;\nconst d = 5;\nconst e = 6;\n');
   commit('feat: 新加 e', 1); // 只新加，不算进分母
+  w('src/a.js', 'const a = 11;\nconst b = 20;\nconst c = 3;\nconst d = 5;\n');
+  commit('Revert "feat: 新加 e"', 0.5); // 动了代码的回滚：算回滚，也算进分母
 
   const run = (d, args) => {
     try { return { code: 0, stdout: execFileSync('git', ['-C', d, ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] }) }; } catch (e) { return { code: e.status ?? 1, stdout: '' }; }
   };
   const r = breakageOf(dir, now - 7 * day, now, run);
-  assert.equal(r.changed, 4, '分母：x 和三次修复（都删改了已有代码），回滚只动文档、新加 e 不算');
-  assert.deepEqual(r.reverts.map(c => c.subject), ['Revert "feat: 某次上线"']);
+  assert.equal(r.changed, 5, '分母：x、三次修复、撤回 e（都删改了已有代码）；只动文档的回滚、新加 e 不算');
+  assert.deepEqual(r.reverts.map(c => c.subject), ['Revert "feat: 新加 e"'], '只动文档的回滚不算');
   assert.deepEqual(r.regressions.map(g => `${g.fix.subject.split('\n')[0]} ← ${g.culprits.map(c => c.hash).join(',')}`), [`fix: a 算错了 ← ${x}`]);
 
   const state = path.join(work, 'state');
@@ -446,6 +448,6 @@ test('改坏率：回滚和「修复改的是别人重写过的旧代码」都�
   fs.writeFileSync(path.join(state, 'change-guard', 'events.jsonl'), [ev({ event: 'untested-blocked' }, 1), ev({ event: 'reviewed', items: 3, failed: 1 }, 2), ev({ event: 'merge-denied' }, 1), ev({ event: 'merge-checked' }, 1), ev({ event: 'untested-blocked' }, 30), ''].join('\n'));
   assert.equal(summarizeGuard(state, now), '机器兜底近 7 天的记录：推送拦下没有测试保护的大改 1 次；送审 1 次、3 项，不通过 1 项，送审没成 0 次；合并核对 2 次，拦下 1 次。');
   const text = summarizeBreakage(work, now, { git: run, dir: state }).join('\n');
-  assert.match(text, /1 个仓库的 main：改动了已有代码的提交 4 次；回滚 1 次，事后修复改坏已有功能 1 次，改坏率 50\.0%/);
+  assert.match(text, /1 个仓库的 main：改动了已有代码的提交 5 次；回滚 1 次，事后修复改坏已有功能 1 次，改坏率 40\.0%/);
   assert.match(text, /- shop 修复 `[0-9a-f]{7}`「fix: a 算错了」改的是 `[0-9a-f]{7}`「refactor: 重写 a」重写过的旧代码/);
 });

@@ -1,15 +1,19 @@
 // 改代码的机器兜底（全局规则第 3 节「代码库归你」，agent-kit#210）：AI 可以放手重构，改坏已有功能由检查拦下，
 // 不靠闯祸的一方自己报告，也不靠常浩审代码。这里只做分析，各处共用：
 // - 推送前（pre-push.mjs → check-rules.mjs 的 untested 规则）：没有测试保护的已有代码，不许大改结构；
-// - 推送前提示、合并前核对（hooks/guard-git.mjs）：认出改变了已有行为的地方；
+// - 推送前提示、合并前核对（hooks/guard-git.mjs、数字分身的合并执行器）：认出动了原有测试或检查的地方；
 // - tools/change-review.mjs：把这些地方送另一家模型审，把改动清单写进 PR 正文。
 //
 // 两种结论，都只看已提交的内容（base..head），工作区里没提交的不算：
-// 1. 改变了已有行为（behavior）：原有测试文件被删；测试里的断言或用例被删改（同样的行在别的测试里原样出现、只是挪了位置的不算）；
-//    测试里新加跳过标记；快照被改。测试是已有行为的记录，动它就是改行为。
+// 1. 动了原有测试（behavior，必须送审）：原有测试文件被删；断言或用例被删改；原有测试的其他内容（参数表、辅助函数、
+//    测试目录下的数据文件）被删改；新加跳过；快照被改；scripts/hooks.json 关掉规则或换掉推送前测试。同样的行在测试里
+//    原样出现、只是挪了位置的不算。测试是已有行为的记录，削弱它就可能放过改坏的行为。
+//    边界：只改实现、测试一行没动的，这里认不出，靠原有测试（CI）和下面第 2 条兜。
 // 2. 没有测试保护的结构改动（untested）：一个已有代码文件在本分支删改了 UNTESTED_MIN 行及以上，而它在本分支第一次被改之前，
-//    仓库里没有任何测试文件提到它（按文件名认）。要先单独提交一组记录现有行为的测试，再动结构；
-//    确实没法测的（界面、外部系统），在提交正文写一行「无法测试：<路径> <原因>」，不拦，转成必须送审的一项。
+//    没有测试引用它（JS / TS 看 import、require，Python 看 import，Go 看同目录有没有 _test.go，其他语言看非注释行里的名字）。
+//    要先单独提交一组记录现有行为的测试，再动结构；确实没法测的（界面、外部系统），在提交正文写一行「无法测试：<路径> <原因>」，
+//    不拦，转成必须送审的一项。整个删掉的文件不查（清理死代码是规则要求的；还有人用它，测试和构建会坏）。
+// 合并前不信 PR 正文写的结论：按 PR 的真实基线和当前版本重算一遍（mergeCheck）。
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -22,10 +26,16 @@ export const CODE_EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.vue', 
 // 测试文件：tests/、test/、__tests__/、spec/ 目录下的，或按各语言习惯命名的；快照目录单算
 export const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|\.(?:test|spec)\.[cm]?[jt]sx?$|Tests?\.swift$|\.bats$/;
 const SNAPSHOT = /(?:^|\/)__snapshots__\/|\.snap$/;
+const TEST_DIR = /(?:^|\/)(?:tests?|__tests__|specs?)\//;
+// 只有这些算文档：只动它们的 PR 合并前不要求改动清单。JSON、YAML、配置、样式、SQL 都不算文档
+const DOC_EXTS = ['.md', '.markdown', '.txt', '.rst', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.pdf'];
+const COMMENT = /^\s*(?:\/\/|#|\/\*|\*|--\s|<!--)/;
+const JS_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.vue', '.svelte']);
+export const HOOKS_JSON = 'scripts/hooks.json';
 // 断言和用例声明：node:test / assert、Jest / Vitest、pytest / unittest、Go、XCTest、bats
 const ASSERT = /\bassert\w*\s*[.(]|\bexpect\s*\(|\.(?:not\.)?to(?!String|Fixed|LowerCase|UpperCase|ISOString|JSON|Locale|Precision|Sorted|Reversed|Spliced|Array)[A-Z]\w*\s*\(|\.to\.(?:be|equal|eql|have|deep|include|match|throw|not)\b|\.should\b|\bself\.assert\w*\s*\(|\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail)\w*\s*\(|\bXCTAssert\w*\s*\(|\bassert\s|\[\s*"?\$status"?\s*-eq/;
 const CASE = /^\s*(?:(?:test|it|describe|suite)(?:\.\w+)?\s*\(|(?:async\s+)?def\s+test_\w*|func\s+Test\w*\s*\(|func\s+test\w*\s*\(|@test\s)/;
-const SKIP = /\b(?:test|it|describe|suite)\.(?:skip|todo)\s*\(|\bx(?:it|describe|test)\s*\(|\{\s*skip\s*:\s*(?!false)|@pytest\.mark\.(?:skip|xfail)|@unittest\.skip|\bt\.Skip\w*\s*\(|\bskip\s+["']|\bXCTSkip/;
+const SKIP = /\b(?:test|it|describe|suite)\.(?:skip|todo)\s*\(|\bx(?:it|describe|test)\s*\(|\{\s*skip\s*:\s*(?!false)|@pytest\.mark\.(?:skip|xfail)|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.skip|\.skipTest\s*\(|\bt\.Skip\w*\s*\(|\bskip\s+["']|\bXCTSkip/;
 const WAIVER = /^\s*无法测试[：:]\s*(\S+)\s*(.*)$/;
 // 太泛的文件名用上一级目录名去认（index.js 认成它所在目录的名字）
 const GENERIC = new Set(['index', 'main', '__init__', 'mod', 'lib', 'app']);
@@ -34,6 +44,9 @@ const norm = s => s.trim().replace(/\s+/g, ' ');
 export const isTest = file => SNAPSHOT.test(file) || (TEST_FILE.test(file) && CODE_EXTS.includes(path.extname(file)));
 export const isSnapshot = file => SNAPSHOT.test(file);
 export const isCode = file => CODE_EXTS.includes(path.extname(file));
+export const isDoc = file => DOC_EXTS.includes(path.extname(file).toLowerCase());
+// 测试文件，加上测试目录下的数据文件（夹具、期望值表）
+export const isTestAsset = file => !isDoc(file) && (isTest(file) || TEST_DIR.test(file));
 
 export const gitIn = root => (...args) => execFileSync('git', ['-c', 'core.quotePath=false', ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
 
@@ -114,37 +127,60 @@ export function parseDiff(text) {
 
 const diffOf = (git, base, head, files) => parseDiff(git('diff', '-U0', '--no-color', '--no-ext-diff', '--find-renames', '--src-prefix=a/', '--dst-prefix=b/', base, head, '--', ...files));
 
-// 改变了已有行为的地方。返回 [{ kind, file, line, text }]，kind：deleted-test | assertion | skip | snapshot
+// 动了原有测试的地方。返回 [{ kind, file, line, text }]，
+// kind：deleted-test | assertion | test-change | skip | snapshot | rule-off
 export function behaviorChanges(git, base, head, files = changedFiles(git, base, head)) {
-  const tests = files.filter(f => isTest(f.old || f.path) || (f.path && isTest(f.path)));
-  if (!tests.length) return [];
+  const items = ruleChanges(git, base, head, files);
+  const tests = files.filter(f => [f.old, f.path].some(p => p && isTestAsset(p)));
+  if (!tests.length) return items;
   const diffs = diffOf(git, base, head, [...new Set(tests.flatMap(f => [f.old, f.path].filter(Boolean)))]);
-  // 挪了位置的不算：删掉的行在测试文件新加的行里原样出现（忽略缩进和多余空格），就当是挪走了
+  // 挪了位置的不算：删掉的行在测试里新加的行中原样出现（忽略缩进和多余空格）。按次数抵，一条新行只抵一条删掉的行
   const moved = new Map();
   for (const d of diffs) for (const a of d.added) moved.set(norm(a.text), (moved.get(norm(a.text)) || 0) + 1);
-  const items = [];
+  const take = text => {
+    const k = norm(text);
+    if (!k) return true;
+    if (!moved.get(k)) return false;
+    moved.set(k, moved.get(k) - 1);
+    return true;
+  };
   for (const d of diffs) {
     const file = d.path || d.old;
-    if (!d.path && d.old) {
+    if (!d.old) continue; // 新建的测试文件谈不上改已有行为
+    if (!d.path) {
       const n = d.removed.filter(r => ASSERT.test(r.text) || CASE.test(r.text)).length;
-      const movedAll = d.removed.every(r => !norm(r.text) || moved.get(norm(r.text)));
-      if (!movedAll || !d.removed.length) items.push({ kind: 'deleted-test', file: d.old, line: 0, text: `删除测试文件（含 ${n} 条断言或用例）` });
+      const left = d.removed.filter(r => !take(r.text));
+      if (left.length || !d.removed.length) items.push({ kind: 'deleted-test', file: d.old, line: 0, text: `删除测试文件（含 ${n} 条断言或用例）` });
       continue;
     }
     if (isSnapshot(file)) {
-      const changed = d.removed.filter(r => norm(r.text) && !moved.get(norm(r.text)));
+      const changed = d.removed.filter(r => !take(r.text));
       if (changed.length) items.push({ kind: 'snapshot', file, line: changed[0].line, text: `快照改了 ${changed.length} 行` });
       continue;
     }
+    const other = [];
     for (const r of d.removed) {
-      if (!(ASSERT.test(r.text) || CASE.test(r.text))) continue;
-      const k = norm(r.text);
-      if (moved.get(k)) { moved.set(k, moved.get(k) - 1); continue; }
-      items.push({ kind: 'assertion', file: d.old || file, line: r.line, text: k });
+      if (take(r.text)) continue;
+      if (ASSERT.test(r.text) || CASE.test(r.text)) items.push({ kind: 'assertion', file: d.old, line: r.line, text: norm(r.text) });
+      else if (!COMMENT.test(r.text) && /[\p{L}\p{N}]/u.test(r.text)) other.push(r); // 只剩括号、标点的行（});）不算
     }
-    // 新加跳过只查原有的测试文件：新建的测试文件谈不上改已有行为
-    if (d.old) for (const a of d.added) if (SKIP.test(a.text)) items.push({ kind: 'skip', file, line: a.line, text: norm(a.text) });
+    if (other.length) items.push({ kind: 'test-change', file: d.old, line: other[0].line, text: `删改原有测试内容 ${other.length} 行，第一行：${norm(other[0].text)}` });
+    for (const a of d.added) if (SKIP.test(a.text)) items.push({ kind: 'skip', file, line: a.line, text: norm(a.text) });
   }
+  return items;
+}
+
+// scripts/hooks.json（共用钩子的仓库设置）：关掉规则检查、换掉推送前测试，都算削弱检查，要送审
+function hooksConfig(git, rev) {
+  try { return JSON.parse(git('show', `${rev}:${HOOKS_JSON}`)); } catch { return {}; }
+}
+export function ruleChanges(git, base, head, files) {
+  if (!files.some(f => f.path === HOOKS_JSON || f.old === HOOKS_JSON)) return [];
+  const [before, after] = [hooksConfig(git, base), hooksConfig(git, head)];
+  const off = c => (c.checkRules === false ? ['全部规则检查'] : Array.isArray(c.checkRules?.off) ? c.checkRules.off : []);
+  const items = off(after).filter(r => !off(before).includes(r)).map(r => ({ kind: 'rule-off', file: HOOKS_JSON, line: 0, text: `关掉了规则检查：${r}` }));
+  if ((before.prePushTests ?? null) !== (after.prePushTests ?? null))
+    items.push({ kind: 'rule-off', file: HOOKS_JSON, line: 0, text: `推送前测试从 ${JSON.stringify(before.prePushTests ?? '默认')} 改成 ${JSON.stringify(after.prePushTests ?? '默认')}` });
   return items;
 }
 
@@ -180,23 +216,58 @@ export function untestedChanges(git, base, head, { files = changedFiles(git, bas
   return out;
 }
 
-// 这个文件在本分支第一次被改之前，仓库里有没有测试文件提到它
+// 这个文件在本分支第一次被改之前，有没有测试引用它
 function covered(git, base, head, f) {
   const first = git('rev-list', '--reverse', '--no-merges', `${base}..${head}`, '--', ...new Set([f.old, f.path])).split('\n').filter(Boolean)[0];
   const at = first ? `${first}^` : base;
+  if (path.extname(f.old) === '.go') { // Go 的测试和代码在同一个包里，不按名字引用：同目录有 _test.go 就算
+    const dir = path.dirname(f.old);
+    try { return git('ls-tree', '--name-only', at, '--', dir === '.' ? '.' : `${dir}/`).split('\n').some(p => /_test\.go$/.test(p)); } catch { return false; }
+  }
+  const probe = probeName(f.old);
   let hits = '';
-  try { hits = git('grep', '-l', '-w', '-F', '-e', probeName(f.old), at, '--'); } catch { return false; } // 没有命中时 git grep 退出 1
-  return hits.split('\n').map(l => l.slice(at.length + 1)).some(p => p && p !== f.old && isTest(p));
+  try { hits = git('grep', '-l', '-w', '-F', '-e', probe, at, '--'); } catch { return false; } // 没有命中时 git grep 退出 1
+  return hits.split('\n').map(l => l.slice(at.length + 1)).filter(p => p && p !== f.old && isTest(p))
+    .some(p => { try { return refersTo(git('show', `${at}:${p}`), f.old); } catch { return false; } });
+}
+
+// 测试文本里有没有引用这个代码文件。注释、用例描述里提到名字不算
+export function refersTo(text, file) {
+  const ext = path.extname(file);
+  const probe = probeName(file);
+  const esc = probe.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const lines = text.split('\n').filter(l => !COMMENT.test(l));
+  if (JS_EXTS.has(ext)) {
+    const generic = probe !== path.basename(file, ext); // index.js 认的是目录：'./src'、'./src/index.js'
+    const target = new RegExp(generic ? `[/'"\`]${esc}(?:/index(?:\\.\\w+)?)?['"\`]` : `[/'"\`]${esc}(?:\\.\\w+)?['"\`]`);
+    // 也认带扩展名的路径字面量：按路径起子进程跑它的测试（path.join(ROOT, 'tools', 'x.mjs')）；不带扩展名的名字（describe('x')）不算
+    const literal = new RegExp(`[/'"\`]${path.basename(file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"\`]`);
+    return lines.some(l => (/\bimport\b|\brequire\s*\(|\bfrom\s*['"\`]/.test(l) && target.test(l)) || literal.test(l));
+  }
+  if (ext === '.py') return lines.some(l => /^\s*(?:from|import)\s/.test(l) && new RegExp(`\\b${esc}\\b`).test(l));
+  // 其他语言（shell、Swift、Ruby…）引用写法各异：非注释行里出现名字就算
+  return lines.some(l => new RegExp(`(?:^|[^\\w-])${esc}(?:$|[^\\w-])`).test(l));
 }
 
 // ---- 结论记在哪、送审结果怎么认 ----
 
 export const guardDir = (env = process.env) => path.join(stateDir(env), 'change-guard');
 
-// 每一项的指纹：仓库、分支、种类、文件、内容。行号不算（前面加几行就会变）
-export function itemKey(repo, branch, item) {
-  return crypto.createHash('sha1').update([repo, branch, item.kind, item.file, item.text].join('\0')).digest('hex').slice(0, 16);
+// 每一项的指纹：仓库、种类、文件、内容、同样内容的第几处，再加上整个改动（文档以外）的摘要 digest。
+// 行号不算（前面加几行就会变）；改动有任何变化（实现改了、测试又改了），之前的审查结论就不再算数，要重审
+export function itemKey(repo, item, digest = '') {
+  return crypto.createHash('sha1').update([repo, item.kind, item.file, item.text, item.n || 0, digest].join('\0')).digest('hex').slice(0, 16);
 }
+
+// 文档以外的全部改动的摘要：审查结论绑在它上面
+export function changeDigest(git, base, head, files) {
+  const paths = [...new Set(files.flatMap(f => [f.old, f.path]).filter(p => p && !isDoc(p)))];
+  const diff = paths.length ? git('diff', '--no-color', '--no-ext-diff', '--find-renames', base, head, '--', ...paths) : '';
+  return crypto.createHash('sha1').update(diff).digest('hex');
+}
+
+// 审查结论算不算数：要有审查方，且审查方不是写代码的那一家（author 记的是送审时所在的工具；没记的是人在终端里送的）
+export const validVerdict = v => Boolean(v && v.reviewer && v.reviewer !== v.author);
 
 // 送审结论：verdicts.jsonl 每行一条 { key, verdict: 通过|不通过, reason, reviewer, at, ... }，同一项以最后一条为准
 export function readVerdicts(dir = guardDir()) {
@@ -239,17 +310,29 @@ export function analyze(root, { base, head = 'HEAD', main = 'main', skipDirs, ve
   const files = changedFiles(git, from, to);
   const behavior = behaviorChanges(git, from, to, files);
   const untested = untestedChanges(git, from, to, { files, skipDirs });
+  const digest = changeDigest(git, from, to, files);
+  const seen = new Map();
   const review = [
     ...behavior,
     ...untested.filter(u => u.waived).map(u => ({ kind: 'waived', file: u.file, line: 0, text: `删改 ${u.deleted} 行、没有测试保护，申明无法测试：${u.waived}` })),
   ].map(item => {
-    const key = itemKey(repo, branch, item);
-    return { ...item, key, verdict: verdicts.get(key) || null };
+    const same = [item.kind, item.file, item.text].join('\0');
+    const n = seen.get(same) || 0;
+    seen.set(same, n + 1);
+    const key = itemKey(repo, { ...item, n }, digest);
+    const v = verdicts.get(key);
+    return { ...item, n, key, verdict: validVerdict(v) ? v : null };
   });
   const blocked = untested.filter(u => !u.waived);
   const pending = review.filter(r => !r.verdict);
   const failed = review.filter(r => r.verdict && r.verdict.verdict !== '通过');
-  return { repo, branch, base: git('rev-parse', from).trim(), head: to, files, behavior, untested, review, blocked, pending, failed, ok: !blocked.length && !pending.length && !failed.length };
+  return { repo, branch, base: git('rev-parse', from).trim(), head: to, digest, files, behavior, untested, review, blocked, pending, failed, ok: !blocked.length && !pending.length && !failed.length };
+}
+
+// 结论的一句话（PR 正文和合并核对共用）
+export function conclusion(a) {
+  if (a.ok) return '可以合并';
+  return `不能合并（${[a.blocked.length && `${a.blocked.length} 处没测试保护`, a.pending.length && `${a.pending.length} 项未审`, a.failed.length && `${a.failed.length} 项审查不通过`].filter(Boolean).join('，')}）`;
 }
 
 // ---- PR 正文里的改动清单（脚本生成，AI 不手写） ----
@@ -259,7 +342,7 @@ const END = '<!-- change-guard:end -->';
 const FILE_ROWS = 150;
 const ITEM_ROWS = 60;
 const code = s => `\`${String(s).replace(/`/g, "'")}\``;
-const KIND = { 'deleted-test': '测试文件被删', assertion: '断言或用例被删改', skip: '新加跳过', snapshot: '快照被改', waived: '申明无法测试' };
+const KIND = { 'deleted-test': '测试文件被删', assertion: '断言或用例被删改', 'test-change': '原有测试内容被删改', skip: '新加跳过', snapshot: '快照被改', 'rule-off': '削弱检查', waived: '申明无法测试' };
 
 export function renderBlock(a) {
   const add = a.files.reduce((n, f) => n + (f.added || 0), 0);
@@ -272,8 +355,8 @@ export function renderBlock(a) {
     lines.push(`| ${name} | ${f.status} | ${f.added == null ? '二进制' : `+${f.added} −${f.deleted}`} |`);
   }
   if (a.files.length > FILE_ROWS) lines.push(`| 另有 ${a.files.length - FILE_ROWS} 个文件 | | |`);
-  lines.push('', '#### 改变了已有行为（机器识别，须另一家模型审过）', '');
-  if (!a.review.length) lines.push('- 无：没有删改原有测试、断言、快照，也没有申明无法测试的改动。');
+  lines.push('', '#### 动了原有测试或检查（机器识别，须另一家模型审过）', '');
+  if (!a.review.length) lines.push('- 无：没有删改原有测试、断言、测试数据、快照，没有关检查，也没有申明无法测试的改动。');
   for (const r of a.review.slice(0, ITEM_ROWS)) {
     const v = r.verdict ? `${r.verdict.verdict}（${r.verdict.reviewer}）：${r.verdict.reason}` : '**未审**';
     lines.push(`- ${code(`${r.file}${r.line ? `:${r.line}` : ''}`)} ${KIND[r.kind]}：${code(r.text.slice(0, 160))} — 审查：${v}`);
@@ -282,7 +365,7 @@ export function renderBlock(a) {
   lines.push('', '#### 没有测试保护的结构改动', '');
   if (!a.untested.length) lines.push('- 无。');
   for (const u of a.untested) lines.push(`- ${code(u.file)} 删改 ${u.deleted} 行，改之前没有测试提到它：${u.waived ? `申明无法测试（${u.waived}），已转入上一栏送审` : '**拦下**，先单独提交一组记录现有行为的测试再改'}`);
-  lines.push('', `结论：${a.ok ? '可以合并' : '不能合并'}${a.ok ? '' : `（${[a.blocked.length && `${a.blocked.length} 处没测试保护`, a.pending.length && `${a.pending.length} 项未审`, a.failed.length && `${a.failed.length} 项审查不通过`].filter(Boolean).join('，')}）`}`, END);
+  lines.push('', `结论：${conclusion(a)}`, END);
   return lines.join('\n');
 }
 
@@ -301,35 +384,43 @@ export function upsertBlock(body, block) {
   return old ? text.replace(old.text, () => block) : `${text.trimEnd()}${text.trim() ? '\n\n' : ''}${block}\n`;
 }
 
-// 合并前核对 PR（hooks/guard-git.mjs 和数字分身的合并执行器用）：files 是 PR 改到的文件名，changedFiles 是 GitHub
-// 报的改动文件总数。只动文档、没有代码和测试的 PR 不要求；gh 最多列 100 个文件，没列全时不能据此判「只动文档」。
+// 合并前核对 PR（hooks/guard-git.mjs 和数字分身的合并执行器用）。不信 PR 正文写的结论：在本地仓库 dir 里按 PR 的真实基线
+// （baseRefOid 和 PR 版本的共同提交）和当前版本 headRefOid 重算一遍，审查结论从本机记录里现读。正文里的清单只要求在、
+// 而且是当前版本生成的（给人看）。只动文档的不要求。pr：{ repo, number, body, headRefOid, baseRefOid, baseRefName }。
 // 返回 null（放行）或拒绝的原因
-export function mergeProblem({ body, headRefOid, files, changedFiles }) {
-  const listed = !(changedFiles > files.length);
-  if (listed && !files.some(f => isCode(f) || isTest(f) || isSnapshot(f))) return null;
-  const block = parseBlock(body);
+export function mergeCheck({ dir, pr, verdicts = readVerdicts() }) {
   const how = '在这个 PR 的分支上跑 node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs pr（有未审的项先跑同目录的 review）';
+  if (!/^[0-9a-f]{40}$/.test(String(pr?.headRefOid)) || !/^[0-9a-f]{40}$/.test(String(pr?.baseRefOid))) return '读不到 PR 的基线和当前版本，没法核对改动';
+  const git = gitIn(dir);
+  const local = repoId(git, dir);
+  if (pr.repo && local.toLowerCase() !== String(pr.repo).toLowerCase()) return `本地目录 ${dir} 是 ${local} 的，不是 PR 所在的 ${pr.repo}，没法核对改动`;
+  const has = oid => { try { git('cat-file', '-e', `${oid}^{commit}`); return true; } catch { return false; } };
+  const fetch = ref => { try { git('fetch', '-q', '--no-tags', 'origin', ref); } catch {} };
+  if (!has(pr.headRefOid) && pr.number) fetch(`refs/pull/${pr.number}/head`);
+  if (!has(pr.baseRefOid)) fetch(pr.baseRefName ? `refs/heads/${pr.baseRefName}` : pr.baseRefOid);
+  const missing = [pr.headRefOid, pr.baseRefOid].filter(o => !has(o));
+  if (missing.length) return `本地仓库取不到 PR 的版本 ${missing.map(o => o.slice(0, 7)).join('、')}，没法核对改动：先在 ${dir} 里 git fetch origin`;
+  const base = git('merge-base', pr.baseRefOid, pr.headRefOid).trim();
+  const a = analyze(dir, { base, head: pr.headRefOid, verdicts });
+  if (a.files.every(f => [f.path, f.old].every(p => !p || isDoc(p)))) return null;
+  if (!a.ok) return `按 PR 当前版本 ${pr.headRefOid.slice(0, 7)} 重新核对，结论是${conclusion(a)}：没有测试保护的结构改动要先补测试，动了原有测试或检查的项要另一家模型审过且通过。${how}`;
+  const block = parseBlock(pr.body);
   if (!block) return `PR 正文没有脚本生成的改动清单。${how}`;
-  if (block.head !== headRefOid) return `PR 正文的改动清单是旧版本（${block.head.slice(0, 7) || '没写版本'}）生成的，PR 现在是 ${String(headRefOid).slice(0, 7)}。${how}`;
-  if (block.status !== 'ok') {
-    const verdict = (block.text.match(/结论：(.*)/) || [])[1] || '不能合并';
-    return `改动清单的结论是「${verdict}」：没有测试保护的结构改动要先补测试，改变了已有行为的项要另一家模型审过且通过。${how}`;
-  }
+  if (block.head !== pr.headRefOid) return `PR 正文的改动清单是旧版本（${block.head.slice(0, 7) || '没写版本'}）生成的，PR 现在是 ${pr.headRefOid.slice(0, 7)}。${how}`;
   return null;
 }
 
 // 命令行（数字分身 hermes/scripts/merge_act.py 合并前调用，它不在 Claude / Codex 的钩子里）：
-//   node change-guard.mjs merge-check < PR.json
-// PR.json 是 gh pr view --json body,headRefOid,files,changedFiles 的输出。退出码：0 可以合并；1 不能合并，原因打在标准输出；
-// 2 用法或输入不对
+//   node change-guard.mjs merge-check --dir <本地仓库目录> < PR.json
+// PR.json：gh pr view --json number,body,headRefOid,baseRefOid,baseRefName 的输出，另加 repo（owner/name）。
+// 退出码：0 可以合并；1 不能合并，原因打在标准输出；2 用法或输入不对（调用方按不能合并处理）
 if (isEntry(import.meta.url)) {
   let code = 2;
   try {
-    if (process.argv[2] !== 'merge-check' || process.argv.length !== 3) throw new Error('用法：node change-guard.mjs merge-check < PR.json');
+    const [cmd, flag, dir, ...extra] = process.argv.slice(2);
+    if (cmd !== 'merge-check' || flag !== '--dir' || !dir || extra.length) throw new Error('用法：node change-guard.mjs merge-check --dir <本地仓库目录> < PR.json');
     const p = JSON.parse(fs.readFileSync(0, 'utf8'));
-    if (typeof p?.headRefOid !== 'string' || !Array.isArray(p.files)) throw new Error('输入要有 headRefOid 和 files（gh pr view --json body,headRefOid,files,changedFiles）');
-    const files = p.files.map(f => (typeof f === 'string' ? f : f?.path)).filter(Boolean);
-    const reason = mergeProblem({ body: p.body, headRefOid: p.headRefOid, files, changedFiles: p.changedFiles });
+    const reason = mergeCheck({ dir, pr: p });
     logEvent({ event: reason ? 'merge-denied' : 'merge-checked', via: 'merge-check', repo: p.repo, pr: p.number, head: p.headRefOid });
     if (reason) process.stdout.write(`${reason}\n`);
     code = reason ? 1 : 0;

@@ -9,17 +9,18 @@
 // 还没推到 origin/main 的提交，就拒绝（2026-10-27 digital-twin 从本地 main 拉 PR 分支，把别的会话没推的提交一起推上了 GitHub）。
 // 只看本机已有的引用、不 fetch；没有 origin/main、分离头指针、不在仓库里、git 出错都不拦。
 // 跳过钩子（复盘 P6，2026-11-20）：git push --no-verify、git commit --no-verify / -n 一律拒绝，钩子是各仓库的必经检查。
-// 合并前核对（agent-kit#210，全局规则「代码库归你」的机器兜底）：交合并执行器（merge_act.py auto）或 gh pr merge 之前，
-// PR 正文要有 tools/change-review.mjs 生成、对应 PR 当前版本的改动清单，且结论是可以合并（没有测试保护的大改已补测试，
-// 改变了已有行为的项已由另一家模型审过且通过）；只动文档的 PR 不要求。判定在 git-hooks/change-guard.mjs 的 mergeProblem。
-// 读不到 PR 时拦下（合并宁可拦错）；托管合并和飞书卡片合并不经过这里。
-// 出错时不拦（退出码 1，hook 默认放行），只往 stderr 写原因；`node tools/doctor.mjs` 会自检这个 hook。
+// 合并前核对（agent-kit#210，全局规则「代码库归你」的机器兜底）：交合并执行器（merge_act.py auto）、gh pr merge、
+// gh api 调合并接口之前，在本地仓库里按 PR 的真实基线和当前版本重算改动（不信 PR 正文写的结论）：没有测试保护的大改要已补测试，
+// 动了原有测试或检查的项要已由另一家模型审过且通过，PR 正文要有当前版本生成的改动清单；只动文档的 PR 不要求。
+// 判定在 git-hooks/change-guard.mjs 的 mergeCheck。读不到 PR、找不到本地仓库、核对本身出错，一律拦下（合并宁可拦错）；
+// 不经会话的合并（飞书卡片、合并官巡视补合）由合并执行器自己调同一个判定。
+// 合并前核对出错一律拦下；其余地方出错时不拦（退出码 1，hook 默认放行），只往 stderr 写原因；`node tools/doctor.mjs` 会自检这个 hook。
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isEntry, parseJson, readStdin, segments, splitHeredocs, stripWrappers, tokenize } from './lib/common.mjs';
-import { logEvent, mergeProblem } from '../git-hooks/change-guard.mjs';
+import { gitIn, logEvent, mergeCheck, repoId } from '../git-hooks/change-guard.mjs';
 
 const PROTECTED = new Set(['main', 'master']);
 const isProtected = ref => PROTECTED.has(String(ref).replace(/^refs\/heads\//, ''));
@@ -98,7 +99,8 @@ function prHead(tokens) {
 }
 const branchOf = ref => String(ref).replace(/^refs\/heads\//, '').replace(/^[^:]*:/, '');
 
-// 要合并的是哪个 PR：gh pr merge [<号|链接|分支>] [--repo R]，或合并执行器 merge_act.py auto <仓库>#<号>@<版本>。
+// 要合并的是哪个 PR：gh pr merge [<号|链接|分支>] [--repo R]；gh api 调合并接口（-X PUT repos/<仓库>/pulls/<号>/merge）；
+// 合并执行器 merge_act.py auto <仓库>#<号>@<版本>（前面可以是 python 加解释器参数、uv run）。
 // 不是合并命令返回 null；gh pr merge 没写号时 pr 为 null（合并当前分支的 PR）
 const GH_MERGE_VALUE = new Set(['--repo', '-R', '--subject', '-t', '--body', '-b', '--body-file', '-F', '--match-head-commit', '--author-email', '-A']);
 export function mergeTarget(tokens) {
@@ -113,9 +115,15 @@ export function mergeTarget(tokens) {
     }
     return { pr, repo };
   }
-  // 只认真去跑它的写法：merge_act.py auto …，或 python3 merge_act.py auto …（echo 里提到它不算）
+  if (tokens.length >= 3 && path.basename(tokens[0]) === 'gh' && tokens[1] === 'api') {
+    const hit = tokens.slice(2).map(t => t.replace(/^\/+/, '').match(/^repos\/([^/\s]+\/[^/\s]+)\/pulls\/(\d+)\/merge\/?$/)).find(Boolean);
+    const method = tokens.findIndex(t => t === '-X' || t === '--method');
+    const put = tokens.some(t => /^(?:-X|--method=)PUT$/i.test(t)) || (method > 0 && /^PUT$/i.test(tokens[method + 1] || ''));
+    if (hit && put) return { repo: hit[1], pr: hit[2] };
+  }
+  // 只认真去跑它的写法：前面只能是 python（带解释器参数，如 -B、-u）、uv run（带它的参数）；echo 里提到它不算
   const at = tokens.findIndex(t => path.basename(t) === 'merge_act.py');
-  const runs = at === 0 || (at === 1 && /^python/.test(path.basename(tokens[0])));
+  const runs = at >= 0 && tokens.slice(0, at).every((t, i) => /^python[\d.]*$/.test(path.basename(t)) || (t === 'uv' && i === 0) || (t === 'run' && tokens[i - 1] === 'uv') || t.startsWith('-'));
   if (runs && tokens[at + 1] === 'auto') {
     const m = String(tokens[at + 2] ?? '').match(/^([^#\s]+)#(\d+)(?:@(\w+))?$/);
     if (m) return { repo: m[1], pr: m[2], head: m[3] ?? null };
@@ -179,7 +187,8 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
     }
     const merging = mergeTarget(tokens);
     if (merging) {
-      const reason = checkMerge({ dir: dirNow, ...merging });
+      let reason;
+      try { reason = checkMerge({ dir: dirNow, ...merging }); } catch (err) { reason = `合并前核对出错（${err.message}），这次不放行`; }
       if (reason) return { decision: 'deny', reason: `已拦下合并：${reason}` };
       continue;
     }
@@ -271,19 +280,36 @@ export function defaultLeakedCommits(dir, src) {
   return null;
 }
 
-// 读 PR 的正文、当前版本和改了哪些文件，交给 mergeProblem 判断。仓库只写短名（合并执行器的写法）时按当前 gh 账号补全。
-// hook 的总超时是 10 秒，每次 gh 调用限 4 秒：超时、读不到都拦下，合并宁可拦错
+// 要合并的 PR 在本机哪个目录：当前目录就是那个仓库就用它，不然按数字分身的项目名册（projects.json 的 github、path）找
+const ROSTER = () => process.env.AGENT_KIT_ROSTER || path.join(os.homedir(), 'Documents/ChatGPT/个人/work/digital-twin/projects.json');
+export function repoDir(full, dir) {
+  try {
+    const top = gitIn(dir || '.')('rev-parse', '--show-toplevel').trim();
+    if (repoId(gitIn(top), top).toLowerCase() === full.toLowerCase()) return top;
+  } catch {}
+  try {
+    const hit = (JSON.parse(fs.readFileSync(ROSTER(), 'utf8')).projects || []).find(p => String(p.github || '').toLowerCase() === full.toLowerCase());
+    if (hit?.path) return hit.path.replace(/^~(?=\/)/, os.homedir());
+  } catch {}
+  return null;
+}
+
+// 读 PR 的版本和正文，到本地仓库里交给 mergeCheck 重算。仓库只写短名（合并执行器的写法）时按当前 gh 账号补全。
+// 每次 gh 调用限 8 秒，hook 总超时 30 秒（tools/install.mjs）：读不到、找不到本地仓库都拦下，合并宁可拦错
 export function defaultCheckMerge({ dir, repo, pr }) {
-  const gh = args => execFileSync('gh', args, { cwd: dir || '.', encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000 });
+  const gh = args => execFileSync('gh', args, { cwd: dir || '.', encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000 });
   let full = repo;
   let p;
   try {
     if (repo && !repo.includes('/')) full = JSON.parse(gh(['repo', 'view', repo, '--json', 'nameWithOwner'])).nameWithOwner;
-    p = JSON.parse(gh(['pr', 'view', ...(pr ? [pr] : []), '--json', 'number,body,headRefOid,files,changedFiles', ...(full ? ['--repo', full] : [])]));
+    p = JSON.parse(gh(['pr', 'view', ...(pr ? [pr] : []), '--json', 'number,body,headRefOid,baseRefOid,baseRefName,url', ...(full ? ['--repo', full] : [])]));
   } catch (err) {
-    return `读不到要合并的 PR（${String(err.stderr || err.message).trim().split('\n')[0]}），没法核对改动清单。确认 gh 能用、PR 号对，再交合并`;
+    return `读不到要合并的 PR（${String(err.stderr || err.message).trim().split('\n')[0]}），没法核对改动。确认 gh 能用、PR 号对，再交合并`;
   }
-  const reason = mergeProblem({ body: p.body, headRefOid: p.headRefOid, files: (p.files || []).map(f => f.path), changedFiles: p.changedFiles });
+  full = full || (String(p.url).match(/github\.com\/([^/]+\/[^/]+)\/pull\//) || [])[1];
+  const local = full && repoDir(full, dir);
+  const reason = !local ? `本机找不到 ${full || '这个 PR 的仓库'} 的目录（当前目录不是它，项目名册里也没有），没法核对改动。到那个仓库的目录里再合并`
+    : mergeCheck({ dir: local, pr: { ...p, repo: full } });
   logEvent({ event: reason ? 'merge-denied' : 'merge-checked', repo: full || path.basename(dir || '.'), pr: p.number, head: p.headRefOid });
   return reason;
 }

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // 改代码的机器兜底（全局规则「代码库归你」，agent-kit#210）的两个动作，在要合并的分支所在的仓库里跑：
 //   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs report   打印本分支的改动清单（不联网、不写东西）
-//   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs review   把改变了已有行为、还没审过的项送另一家模型审
-//       选项：--reviewer codex|claude（默认：Claude 写的交 Codex，Codex 写的交 Claude）；--timeout <分钟>，默认 20
+//   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs review   把动了原有测试或检查、还没审过的项送另一家模型审
+//       选项：--reviewer codex|claude（默认：Claude 写的交 Codex，Codex 写的交 Claude；指定成写代码的那一家会被拒）；--timeout <分钟>，默认 20
 //   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs pr       把改动清单写进当前分支 PR 的正文（原地刷新）
-// 判定都在 git-hooks/change-guard.mjs。合并前 hooks/guard-git.mjs 核对 PR 正文里的清单：版本对得上、结论是可以合并才放行。
+// 判定都在 git-hooks/change-guard.mjs。合并前 hooks/guard-git.mjs 和合并执行器按 PR 的真实版本重算，不信正文写的结论；
+// 审查结论绑在整个改动的摘要上，改动再变（实现或测试又改了）就要重审。
 // 送审在状态目录 change-guard/worktrees/ 下临时开一个工作树给审查方读，审完删掉；审查方改了文件、提交了，这次结论作废。
 // 结论记在 change-guard/verdicts.jsonl，审查原文留在 change-guard/reviews/。审查时间几分钟，放后台跑。
 // 退出码：0 可以合并 / 都审过通过；1 还有拦下、未审或不通过的项；2 参数或环境不对。
@@ -16,14 +17,20 @@ import { isEntry } from '../hooks/lib/common.mjs';
 import { analyze, gitIn, guardDir, logEvent, readVerdicts, renderBlock, upsertBlock } from '../git-hooks/change-guard.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const KIND = { 'deleted-test': '测试文件被删', assertion: '断言或用例被删改', skip: '新加跳过', snapshot: '快照被改', waived: '申明无法测试' };
+const KIND = { 'deleted-test': '测试文件被删', assertion: '断言或用例被删改', 'test-change': '原有测试内容被删改', skip: '新加跳过', snapshot: '快照被改', 'rule-off': '削弱检查', waived: '申明无法测试' };
 
-// 谁来审：和写代码的不是同一家。在 Claude Code 里跑（CLAUDECODE=1）交 Codex；在 Codex 里跑（有 CODEX_ 开头的环境变量，CODEX_HOME 除外）交 Claude
+// 写代码的是哪一家：在 Claude Code 里跑（CLAUDECODE=1）是 claude；在 Codex 里跑（有 CODEX_ 开头的环境变量，CODEX_HOME 除外）是 codex；
+// 都不是（人在终端里跑）返回 null
+export function authorOf(env = process.env) {
+  if (env.CLAUDECODE === '1') return 'claude';
+  if (Object.keys(env).some(k => k.startsWith('CODEX_') && k !== 'CODEX_HOME')) return 'codex';
+  return null;
+}
+
+// 谁来审：和写代码的不是同一家
 export function pickReviewer(env = process.env, flag = null) {
   if (flag) return flag;
-  if (env.CLAUDECODE === '1') return 'codex';
-  if (Object.keys(env).some(k => k.startsWith('CODEX_') && k !== 'CODEX_HOME')) return 'claude';
-  return 'codex';
+  return authorOf(env) === 'codex' ? 'claude' : 'codex';
 }
 
 export function reviewPrompt(a, items, log) {
@@ -31,7 +38,7 @@ export function reviewPrompt(a, items, log) {
     '你是独立审查方，只读不改：不要修改任何文件，不要提交。',
     `仓库 ${a.repo}，分支 ${a.branch}，本次改动从 ${a.base} 到 ${a.head}。可以用 git diff ${a.base} ${a.head}、git log ${a.base}..${a.head} 看完整改动。`,
     '',
-    '下面每一项是机器认出来的「改变了已有行为」：原有测试的断言或用例被删改、测试文件被删、新加跳过、快照被改，或者作者申明「无法测试」、没有测试保护的改动。逐项判断：',
+    '下面每一项是机器认出来的「动了原有测试或检查」：原有测试的断言或用例被删改、原有测试的其他内容或测试数据被删改、测试文件被删、新加跳过、快照被改、关掉了规则检查或换了推送前测试，或者作者申明「无法测试」、没有测试保护的改动。逐项判断：',
     '- 通过：是这次改动有意的行为变化，和提交说明写的目的一致、改法合理；或者只是测试写法调整，实际校验的行为没有变弱。',
     '- 不通过：疑似改坏了原有功能；为了让测试通过而放宽或删掉断言；「无法测试」的理由不成立，或者改动超出了最小改动。',
     '',
@@ -70,12 +77,14 @@ function runReviewer({ reviewer, dir, prompt, out, timeoutMin }) {
 const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
 
 // 送审。run 可以换成桩（测试用）
-export function review(root, { reviewer = pickReviewer(), timeoutMin = 20, dir = guardDir(), run = runReviewer, log = console } = {}) {
+export function review(root, { env = process.env, reviewer = pickReviewer(env), timeoutMin = 20, dir = guardDir(), run = runReviewer, log = console } = {}) {
+  const author = authorOf(env);
+  if (reviewer === author) return fail(log, `不能让写代码的 ${author} 自己审：去掉 --reviewer，或换成另一家`);
   const a = analyze(root, { verdicts: readVerdicts(dir) });
   if (a.error) return fail(log, a.error);
   const items = a.review.filter(r => r.verdict?.verdict !== '通过');
   if (!items.length) {
-    log.log(a.review.length ? `改变了已有行为的 ${a.review.length} 项都已审过通过` : '没有改变已有行为的项，不用送审');
+    log.log(a.review.length ? `动了原有测试或检查的 ${a.review.length} 项都已审过通过` : '没有动原有测试或检查的项，不用送审');
     return 0;
   }
   const git = gitIn(root);
@@ -106,7 +115,7 @@ export function review(root, { reviewer = pickReviewer(), timeoutMin = 20, dir =
   const text = fs.readFileSync(out, 'utf8');
   const verdicts = parseVerdicts(text, items.length);
   const at = new Date().toISOString();
-  fs.appendFileSync(path.join(dir, 'verdicts.jsonl'), items.map((r, i) => `${JSON.stringify({ key: r.key, ...verdicts[i], reviewer, at, repo: a.repo, branch: a.branch, head: a.head, item: { kind: r.kind, file: r.file, line: r.line, text: r.text }, record: out })}\n`).join(''));
+  fs.appendFileSync(path.join(dir, 'verdicts.jsonl'), items.map((r, i) => `${JSON.stringify({ key: r.key, ...verdicts[i], reviewer, author, at, repo: a.repo, branch: a.branch, head: a.head, item: { kind: r.kind, file: r.file, line: r.line, text: r.text }, record: out })}\n`).join(''));
   const bad = verdicts.filter(v => v.verdict !== '通过').length;
   logEvent({ event: 'reviewed', repo: a.repo, branch: a.branch, head: a.head, reviewer, items: items.length, failed: bad }, dir);
   items.forEach((r, i) => log.log(`${verdicts[i].verdict}  ${r.file}${r.line ? `:${r.line}` : ''} ${KIND[r.kind]}：${verdicts[i].reason}`));
@@ -130,18 +139,21 @@ export function report(root, { dir = guardDir(), log = console } = {}) {
 // 把清单写进当前分支 PR 的正文。gh 可以换成桩（测试用）
 export function pr(root, { dir = guardDir(), log = console, gh = defaultGh(root) } = {}) {
   let p;
-  try { p = JSON.parse(gh(['pr', 'view', '--json', 'number,body,headRefOid,baseRefName'])); } catch (err) { return fail(log, `找不到当前分支的 PR（${String(err.stderr || err.message).trim().split('\n')[0]}）：先开 PR 再跑`); }
+  try { p = JSON.parse(gh(['pr', 'view', '--json', 'number,body,headRefOid,baseRefOid,baseRefName'])); } catch (err) { return fail(log, `找不到当前分支的 PR（${String(err.stderr || err.message).trim().split('\n')[0]}）：先开 PR 再跑`); }
   const git = gitIn(root);
   const local = git('rev-parse', 'HEAD').trim();
   if (local !== p.headRefOid) return fail(log, `本地 HEAD ${local.slice(0, 7)} 和 PR 的 ${String(p.headRefOid).slice(0, 7)} 不一致：先推送（或拉齐）再跑`);
-  try { git('fetch', '-q', 'origin', p.baseRefName); } catch {}
-  const a = analyze(root, { main: p.baseRefName, verdicts: readVerdicts(dir) });
+  // 基线按 PR 自己的 baseRefOid 算（不按本地 origin/<分支名>：fork 的 origin 不是 PR 的目标仓库，本地引用也可能是旧的）
+  const has = oid => { try { git('cat-file', '-e', `${oid}^{commit}`); return true; } catch { return false; } };
+  if (!has(p.baseRefOid)) try { git('fetch', '-q', '--no-tags', 'origin', p.baseRefName ? `refs/heads/${p.baseRefName}` : p.baseRefOid); } catch {}
+  if (!/^[0-9a-f]{40}$/.test(String(p.baseRefOid)) || !has(p.baseRefOid)) return fail(log, `本地取不到 PR 的基线 ${String(p.baseRefOid).slice(0, 7)}：先 git fetch 到 PR 的目标仓库再跑`);
+  const a = analyze(root, { base: git('merge-base', p.baseRefOid, local).trim(), verdicts: readVerdicts(dir) });
   if (a.error) return fail(log, a.error);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `pr-body-${process.pid}.md`);
   fs.writeFileSync(file, upsertBlock(p.body, renderBlock(a)));
   try { gh(['pr', 'edit', String(p.number), '--body-file', file]); } finally { fs.rmSync(file, { force: true }); }
-  log.log(`已把改动清单写进 PR #${p.number} 的正文：${a.files.length} 个文件，改变了已有行为 ${a.review.length} 项，没有测试保护的大改 ${a.untested.length} 处，结论「${a.ok ? '可以合并' : '不能合并'}」`);
+  log.log(`已把改动清单写进 PR #${p.number} 的正文：${a.files.length} 个文件，动了原有测试或检查 ${a.review.length} 项，没有测试保护的大改 ${a.untested.length} 处，结论「${a.ok ? '可以合并' : '不能合并'}」`);
   if (!a.ok) log.error(`${a.blocked.length ? `${a.blocked.length} 处没有测试保护：先单独提交记录现有行为的测试。` : ''}${a.pending.length + a.failed.length ? `${a.pending.length + a.failed.length} 项未审或不通过：跑 review。` : ''}处理完再跑一次 pr`);
   return a.ok ? 0 : 1;
 }
