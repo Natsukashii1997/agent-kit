@@ -229,21 +229,39 @@ function log(dir, entry, env) {
   } catch {}
 }
 
+// 把本轮最后一条消息里的「代你定」行记进账本。同一会话同一件事只记一次：被拦下后原样重发、压缩后重放都不重复
+function recordLedger(dir, input, text, env) {
+  if (env.AGENT_KIT_NO_LOG === '1') return;
+  const entries = ledgerEntries(text);
+  if (!entries.length) return;
+  try {
+    const file = path.join(dir, LEDGER_FILE);
+    const seen = new Set();
+    if (fs.existsSync(file)) for (const l of fs.readFileSync(file, 'utf8').split('\n')) {
+      const r = parseJson(l);
+      if (r) seen.add(`${r.session}|${r.what}`);
+    }
+    const session = input.session_id || null;
+    const rows = entries.filter(e => !seen.has(`${session}|${e.what}`) && seen.add(`${session}|${e.what}`)).map(e => ({ ts: new Date().toISOString(), session, cwd: input.cwd || null, ...e }));
+    if (rows.length) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.appendFileSync(file, rows.map(r => `${JSON.stringify(r)}\n`).join(''));
+    }
+  } catch {}
+}
+
 export function run(input, env = process.env) {
-  if (!input || input.stop_hook_active) return null;
+  if (!input) return null;
   const dir = stateDir(env);
   if (fs.existsSync(path.join(dir, OFF_FILE))) return null;
   if (!input.transcript_path || !fs.existsSync(input.transcript_path)) return null;
   const lines = fs.readFileSync(input.transcript_path, 'utf8').split('\n');
   const turn = lastTurn(lines);
   const text = input.last_assistant_message || turn?.texts.at(-1) || '';
+  // 记账在「补过一次就放行」之前：被拦下后改成自己做的那一轮，代你定的行正是写在补发的这条消息里
+  recordLedger(dir, input, text, env);
+  if (input.stop_hook_active) return null;
   const { status, verdict } = judge(turn, { lastMessage: input.last_assistant_message, capable: hasWrapTool(lines) });
-  if (env.AGENT_KIT_NO_LOG !== '1') {
-    const rows = ledgerEntries(text).map(e => ({ ts: new Date().toISOString(), session: input.session_id || null, cwd: input.cwd || null, ...e }));
-    try {
-      if (rows.length) fs.appendFileSync(path.join(dir, LEDGER_FILE), rows.map(r => `${JSON.stringify(r)}\n`).join(''));
-    } catch {}
-  }
   if (!status) return null;
   // 要他回话的收尾（缺按钮框的和带了按钮框的）都要有合格的「问你的依据」；全局暂停时不查
   const asking = verdict === 'block' || verdict === 'pass:has-buttons';

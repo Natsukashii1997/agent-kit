@@ -299,5 +299,10 @@ test('代你定的账本（#211）：答复里的「代你定」行入账，缺�
   assert.equal(run({ session_id: 's-l', cwd: '/w/proj', transcript_path: transcript }, env), null);
   const rows = fs.readFileSync(path.join(dir, LEDGER_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
   assert.deepEqual(rows.map(r => [r.session, r.cwd, r.what]), [['s-l', '/w/proj', '缓存改用内存表'], ['s-l', '/w/proj', '日志按天切']]);
+  // 被拦下后补发的那一轮（stop_hook_active）也记账；同一会话同一件事不重复记，别的会话的同名事照记
+  assert.equal(run({ session_id: 's-l', cwd: '/w/proj', transcript_path: transcript, stop_hook_active: true }, env), null);
+  assert.equal(run({ session_id: 's-m', cwd: '/w/proj', transcript_path: transcript, stop_hook_active: true }, env), null);
+  const after = fs.readFileSync(path.join(dir, LEDGER_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l).session);
+  assert.deepEqual(after, ['s-l', 's-l', 's-m', 's-m']);
   fs.rmSync(dir, { recursive: true, force: true });
 });
