@@ -58,12 +58,17 @@ test('读审查结论：认几种常见写法，没给结论的项按不通过�
 });
 
 test('送审：未审的项交给审查方，结论记下来，清单变成可以合并；审过的不再送；审查方改了文件就作废', t => {
-  const { root, head } = priceRepo(t);
+  const { root, head, git } = priceRepo(t);
+  // 写代码的工作树有单独配置（Claude Code 开的工作树都有）：git 会抄给新工作树，审查用的临时工作树里不能带着
+  git('config', 'extensions.worktreeConfig', 'true');
+  git('config', '--worktree', 'core.untrackedCache', 'true');
   const dir = path.join(STATE, 'case-review');
   const calls = [];
   const stub = reply => ({ reviewer, dir: wt, prompt, out }) => {
     calls.push({ reviewer, wt, prompt });
     assert.ok(fs.existsSync(path.join(wt, 'src', 'price.js')), '审查方读得到临时工作树');
+    const admin = execFileSync('git', ['-C', wt, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).trim();
+    assert.ok(!fs.existsSync(path.join(admin, 'config.worktree')), '临时工作树不带写代码一方的单独配置');
     assert.equal(execFileSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), head);
     fs.writeFileSync(out, reply);
     return { ok: true };

@@ -95,6 +95,9 @@ export function review(root, { env = process.env, reviewer = pickReviewer(env), 
   fs.mkdirSync(path.dirname(wt), { recursive: true });
   fs.mkdirSync(path.dirname(out), { recursive: true });
   git('worktree', 'add', '-q', '-b', branch, wt, a.head);
+  // 仓库开着 worktreeConfig 时，git 会把当前工作树的 config.worktree 抄给新工作树（Claude Code 开的工作树里都有一份）。
+  // 审查用的临时工作树不该带写代码一方的单独配置，codex-worker 见到它也会拒绝派活，所以去掉。
+  fs.rmSync(path.join(gitIn(wt)('rev-parse', '--absolute-git-dir').trim(), 'config.worktree'), { force: true });
   let res;
   try {
     log.log(`把 ${items.length} 项交给 ${reviewer} 审（几分钟）……`);
