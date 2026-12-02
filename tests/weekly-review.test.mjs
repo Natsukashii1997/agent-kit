@@ -6,7 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build, summarizeHits } from '../tools/weekly-review.mjs';
 
-// 整份材料的第 7 节默认读本机会话记录（很大，CI 上也没有）：测试一律指到空目录，要测这一节的自己传 sessionsRoot
+// 整份材料的第 8 节默认读本机会话记录（很大，CI 上也没有）：测试一律指到空目录，要测这一节的自己传 sessionsRoot
 process.env.AGENT_KIT_SESSIONS_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-sessions-'));
 
 test('提醒统计：只算近 7 天，真正提醒和关键词匹配分开写，按提醒次数排，附项目名（和 doctor 同口径）', () => {
@@ -36,7 +36,7 @@ test('生成整份材料', () => {
     { type: 'user', uuid: 'u1', timestamp: '2026-11-03T02:30:00Z', origin: { kind: 'human' }, message: { content: '合并' } },
   ].map(r => JSON.stringify(r)).join('\n'));
   const { text } = build({ dir, now: Date.parse('2026-11-05T12:00:00Z'), sessionsRoot });
-  assert.match(text, /## 7\. 卡在常浩那里\n\n他回过话的等待 1 次（每天 0\.1 次），合计等了 0\.5 小时/);
+  assert.match(text, /## 8\. 卡在常浩那里\n\n他回过话的等待 1 次（每天 0\.1 次），合计等了 0\.5 小时/);
   assert.match(text, /^# 每周整理输入（2026-11-05）/);
   assert.match(text, /## 1\. agent-kit 自检/);
   assert.match(text, /## 2\. 近 7 天全局坑提醒/);

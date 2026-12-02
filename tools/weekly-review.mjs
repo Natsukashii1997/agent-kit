@@ -8,7 +8,9 @@
 //      worktree 目录（.git 是文件）不算单独的项目，免得同一份 LESSONS 算两遍（#76）。
 //   4. 等批的提升（#76）：各项目 LESSONS 里「升级」行写着「可提议提升 / 提议提升 / 未升级」、还没提升为全局 G-xx 的条目，
 //      按项目列出；没有「升级」行的单独计数。给「提案 7 天收口」（《工程流程》8.2）当清单用。
-//   7. 卡在常浩那里（#211）：近 7 个整天会话停下等他的次数、等了多久、为什么等、他回的是不是推荐（tools/owner-wait.mjs）。
+//   5. 建议删除或合并（#209）：超预算的规则文件、过大的 CURRENT 和 LESSONS、已关闭的全局坑、没人用的技能、很久没动的记忆、
+//      只靠文字的规则。数据和口径在 tools/bloat.mjs，这里只是把它列进每周汇总和 --json 的 cleanup，不删任何东西。
+//   8. 卡在常浩那里（#211）：近 7 个整天会话停下等他的次数、等了多久、为什么等、他回的是不是推荐（tools/owner-wait.mjs）。
 //      会话记录目录默认 ~/.claude/projects，可用 AGENT_KIT_SESSIONS_ROOT 覆盖。
 // 会话复盘本身用 my-skills 的 session-retro（my-skills#28），这里不重复做。
 // 它只汇总、不下结论，也不写任何规则；「哪条该升级、哪个是新坑」由每周整理的人来判断，照 LESSONS「只出提案」。
@@ -23,6 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isEntry, stateDir } from '../hooks/lib/common.mjs';
 import { parseLessons, LESSONS_FILE } from '../hooks/lessons-remind.mjs';
+import { cleanupItems, formatCleanup, measure } from './bloat.mjs';
 import { formatReport, runDoctor } from './doctor.mjs';
 import { collect as collectWaits, formatSummary as formatWaits, summarize as summarizeWaits, windowOf } from './owner-wait.mjs';
 
@@ -338,8 +341,10 @@ function globalLessons(text = fs.readFileSync(LESSONS_FILE, 'utf8')) {
 // --json：第 3、4 节的机器可读版（#80），字段改了要把 schema 加一，消费方（digital-twin proposal_digest.py）按 schema 认。
 //   recurrences：按坑汇总的再犯，升级首选（〔文字〕〔提醒〕层又再犯）在前，其余按再犯条目数；
 //   promotions：项目 LESSONS 里等批的条目，proposed 为 true 的是升级行明确写了「提议提升」的（Markdown 里的〔提议〕）。
+//   cleanup：建议删除或合并的（#209），每项 { kind, target, why, undo }。这是新加的字段，原有字段没动，所以 schema 没加一：
+//   消费方按 schema 等于 1 认，加一会让它整段不认；它要用 cleanup 时两边再一起改。
 // 只读：不跑自检、不写文件。
-export function buildJson({ now = Date.now(), workRoot = defaultWorkRoot(), lessonsText } = {}) {
+export function buildJson({ now = Date.now(), workRoot = defaultWorkRoot(), lessonsText, home = os.homedir(), dir = stateDir() } = {}) {
   const { titles, levels, statuses, merged } = globalLessons(lessonsText);
   const files = projectFiles(workRoot);
   const recurrences = recurrenceRows(files, merged)
@@ -353,12 +358,13 @@ export function buildJson({ now = Date.now(), workRoot = defaultWorkRoot(), less
     recurrences,
     promotions: byFile.flatMap(f => f.pending.map(e => ({ project: f.project, file: f.name, ...e }))),
     noUpgradeLine: byFile.reduce((n, f) => n + f.noLine.length, 0),
+    cleanup: cleanupItems(measure({ now, home, dir, workRoot })),
   };
 }
 
 const defaultSessionsRoot = () => process.env.AGENT_KIT_SESSIONS_ROOT || path.join(os.homedir(), '.claude', 'projects');
 
-export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWorkRoot(), sessionsRoot = defaultSessionsRoot() } = {}) {
+export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWorkRoot(), home = os.homedir(), sessionsRoot = defaultSessionsRoot() } = {}) {
   const day = new Date(now).toISOString().slice(0, 10);
   const lines = [`# 每周整理输入（${day}）`, '', '自动汇总，只是材料，不是结论。新坑、升级都按 LESSONS 只出提案。', ''];
 
@@ -380,9 +386,10 @@ export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWo
 
   lines.push('## 6. 同一处修到第三次', '', ...summarizeHotspots(workRoot, now), '');
 
+  lines.push('## 7. 建议删除或合并', '', ...formatCleanup(measure({ now, home, dir, workRoot })), '');
   const win = windowOf({ days: 7, now });
   const waits = formatWaits(summarizeWaits(collectWaits({ root: sessionsRoot, win }).events, win, now)).split('\n').slice(2);
-  lines.push('## 7. 卡在常浩那里', '', ...waits, '', '看法提示：「可以不问」里他只是放行的那部分，是规则已经放权、会话仍在问的；哪一类多，就查那一类的规则文字和收尾钩子。目标见 docs/授权分级.md。', '');
+  lines.push('## 8. 卡在常浩那里', '', ...waits, '', '看法提示：「可以不问」里他只是放行的那部分，是规则已经放权、会话仍在问的；哪一类多，就查那一类的规则文字和收尾钩子。目标见 docs/授权分级.md。', '');
   return { day, text: `${lines.join('\n')}\n` };
 }
 
