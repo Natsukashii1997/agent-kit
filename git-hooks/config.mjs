@@ -10,7 +10,7 @@
 //     "exts": [".js", ".ts"],                   源码扩展名（「只做电脑版」另外还查 .css .scss .less .vue .svelte .html）
 //     "skipDirs": ["node_modules"],             目录名等于这些的整个跳过
 //     "allowedDeps": ["@playwright/test"],      package.json 依赖白名单，要加依赖先改这里并在交接里说明理由
-//     "mobileOk": ["web/src/pages/m/**"],      常浩点名要手机版的文件（相对仓库根目录，* 不跨目录、** 跨目录），不查「只做电脑版」；在「说明」里写哪天点的名
+//     "mobileOk": ["web/src/pages/m/**"],      常浩点名要手机版的文件（相对仓库根目录，* 不跨目录、** 跨目录、? 一个字符），不查「只做电脑版」；在「说明」里写哪天点的名
 //     "off": ["listen", "origin"]               关掉的规则（名字见 check-rules.mjs 的 RULES），在「说明」里写为什么
 //   }
 // }

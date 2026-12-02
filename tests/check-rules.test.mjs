@@ -471,3 +471,15 @@ test('checkRules.mobileOk 写错了直接报错：要是字符串数组，每项
     assert.throws(() => readConfig(root, names), /checkRules\.mobileOk 每项要是相对仓库根目录的路径/, bad);
   }
 });
+
+test('mobileOk 的通配对少见字符也认（#187 审查 P3-03）：? 配一个表情字符，** 跨过名字里带换行的目录', t => {
+  const { root, write, git } = gitRepo(t);
+  write('README.md', 'x\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  write('web/m/a😀b.vue', '<BottomNav />\n');
+  write('web/nl/a\nb/c.vue', '<BottomNav />\n');
+  write('web/other.vue', '<BottomNav />\n');
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { scan: ['web'], mobileOk: ['web/m/a?b.vue', 'web/nl/**'] } }));
+  assert.deepEqual(only(root, 'desktop'), ['web/other.vue:1 <BottomNav />']);
+});
