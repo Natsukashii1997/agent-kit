@@ -23,6 +23,9 @@ LESSONS.md 里每条 G-xx 只留卡片；「来源」全文、「升级」的完
 - 来源：work-desk L-07（2026-10-23 首次；2026-10-24 提交 `359ac18` 再犯）。
 - 升级：〔文字〕已升级（2026-11-07，#15）：全局指令「跨项目沉淀」的「全局坑硬约束」一句（`~/.claude/CLAUDE.md` 与 `~/.codex/AGENTS.md` 同一句，仓库版在 `global/`）。2026-11-20 瘦身提案 S3（常浩批）：`git add` 类触发词只在主目录提醒（独立 worktree 里只碰得到自己的改动）；`git stash` 各 worktree 共用一个栈，照旧到处提醒；并入 G-23，并进来的部分原是〔提醒〕未升级，仍只有关键词提醒。
 
+- 并入的 G-23 的现象：几个 worktree 并行改同一个 Rust 工作区，为省磁盘共用一个构建目录。测试照样全绿，但通过总数没算上自己新加的测试；或者红测试报 `running 0 tests`；或者编译报找不到自己刚加的函数。
+- 并入的 G-23 的根因：同名 crate 在不同目录编出的产物文件名哈希相同，cargo 判断要不要重编只看 dep-info 里记的源文件路径和修改时间，记的是上一次编译它的那个 worktree 的路径。于是一个 worktree 的改动被当成「已编」，测试跑的是别人的代码。
+
 ## G-05 launchd 里用 /bin/bash 读不了「文稿」下的脚本（2026-10-24 提升）
 
 - 来源：work-desk L-08（`scripts/health-check.sh` 的 `--install`；证据 `~/Library/Application Support/NiumaHome/evidence/每日巡检-20261023/`）。
@@ -96,12 +99,17 @@ LESSONS.md 里每条 G-xx 只留卡片；「来源」全文、「升级」的完
 - 出现过的项目：personal-ai-workbench；work-desk（G-16 同类风险，预防修改）。
 - 升级：〔提醒〕不升级（2026-11-27 批阅单第 7 项，常浩批，#135）：触发改「无」，不再推送提醒，条目（含并入的 G-16）留作 grep 查阅；只一个项目踩过，本机已没有 Safari 网页应用（瘦身提案 S5 核对过），`Cache-Control`、`no-cache` 在普通服务代码里也常见。此前：〔提醒〕不升级（2026-11-07，#15，常浩确认）：平台或写法上的个例，只保留关键词提醒；同一条在第二个项目再踩到时重新评估。2026-11-20 瘦身提案 S5（常浩批）：并入 G-16（原来也是〔提醒〕不升级）；去掉 `codesign`、`.app/Contents`（正常打包签名 Mac 应用也会中）。提案里说的「补一个能认出 Safari 网页应用的词」没补：本机 `~/Applications` 下没有 Safari 网页应用，核对不了包里的写法。
 
+- 并入的 G-16 的现象：打开程序坞里的网页应用是一片空白（只有背景色），按 ⌘R 就正常；两次打开之间没有新发布时不黑。服务正常，普通浏览器冷启动也正常、没有报错。
+- 并入的 G-16 的根因：网页应用恢复窗口时直接用磁盘缓存里的旧首页，首页设 `Cache-Control: no-cache`（或干脆不写缓存头）都拦不住；旧首页引用的带哈希 JS/CSS 在发布后已不存在，脚本 404，整页空白。网页应用的缓存目录受 macOS 保护读不到，「直接用了旧首页」是按 WebKit 行为推断的，与发布频率、复现条件一致，未直接证实。
+
 ## G-17 WKWebView 窗口壳的「重新载入」菜单被 WKWebView 自己接走，外壳写的处理不执行（2026-10-31 新增）
 
 - 现象：原生窗口壳的「重新载入」（⌘R）菜单项，action 是 `reload:`，target 留空。外壳在 AppDelegate 里写的 `reload(_:)`（例如先做离开确认）从不执行，页面直接刷新了，看起来像功能正常。
 - 来源：personal-ai-workbench 2026-10-31（`desktop/app-shell/DigitalWorld.swift`，PR #45；交接 `docs/agents/handoffs/2026-10-31-claude-native-app-shell-676.md`。调试实测：未设 target 时，自己的处理执行次数为 0）。
 - 出现过的项目：personal-ai-workbench（踩到，已修）；work-desk（`desktop/macos/NiumaHome.swift` 同样写法，未修，未实测）。
 - 升级：〔提醒〕不升级（2026-11-07，#15，常浩确认）：平台或写法上的个例，只保留关键词提醒；同一条在第二个项目再踩到时重新评估。
+
+- 根因：target 为空时，菜单动作沿响应链找第一个能响应的对象。WKWebView 是第一响应者，它自己就实现了 `reload:`，比 AppDelegate 先接到。
 
 ## G-18 launchctl bootout 返回时任务还没卸完，马上 bootstrap 报「Bootstrap failed: 5」，任务没装回去（2026-11-03 新增）
 
@@ -341,6 +349,9 @@ LESSONS.md 里每条 G-xx 只留卡片；「来源」全文、「升级」的完
 
 - 并入的 G-47 的升级：〔机检〕部分升级（2026-11-20，my-skills#116）：「从 worktree 推送」已做成骨架钩子测试里的用例，随 pre-push 必跑。不覆盖：装回时检查各 worktree 检出的钩子版本、真实仓库里的推送验收，这两步只能靠文字和本条提醒。2026-11-20 瘦身提案 S6（常浩批）并入本条。
 
+- 并入的 G-47 的现象：钩子在主目录里跑、手动执行 `sh scripts/hooks/pre-push` 都通过，装好后从 worktree 一推就把仓库弄坏（G-46）。修好合并后，个别早先拉过旧 main 的 worktree 检出的还是旧钩子，装回后从那里推一样会出事。
+- 并入的 G-47 的根因：worktree 里运行钩子和主目录不同（会导出 `GIT_DIR` 等变量）；手动执行钩子脚本也不会带这些变量，等于没测到。`core.hooksPath` 写相对路径时，每个 worktree 用的是自己检出的那份钩子，主分支修好了，不等于每个 worktree 都修好了。
+
 ## G-48 改状态的脚本和定时任务，跑两次或中途被杀再跑就出错（2026-12-01 新增）
 
 - 现象：定时任务、装机脚本、迁移脚本第二次跑时重复发消息、重复建记录、报「已存在」；或者跑到一半被杀（机器睡眠、超时、手动停），再跑时卡在半成品状态上。
@@ -383,5 +394,5 @@ LESSONS.md 里每条 G-xx 只留卡片；「来源」全文、「升级」的完
 
 ## G-03、G-46 卡片按现状更新（2026-12-05 核对）
 
-- G-03：原记缺口「agent-autoloop（没有钩子也没有必需检查）」已不成立：agent-autoloop 的 `scripts/hooks.json` 有 `prePushTests`（format、typecheck、快测试、node 测试），main 分支保护要求 `check (ubuntu-latest)` 通过，CI 跑全量测试（2026-12-05 用 `gh api …/branches/main/protection` 和 `.github/workflows/check.yml` 核对）。其余 13 个仓库没有逐个重新核对。
+- G-03：原记缺口「agent-autoloop（没有钩子也没有必需检查）」的前半已不成立：agent-autoloop 的 `scripts/hooks.json` 有 `prePushTests`（format、typecheck、`npm run test:quick`、node 测试），main 分支保护要求 `check (ubuntu-latest)` 通过（2026-12-05 用 `gh api …/branches/main/protection` 核对）。但它跑的不是全量：`.github/workflows/check.yml` 按 `scripts/ci-scope.sh` 分范围，推送到 main 和普通 PR 都是 `normal`，只跑 `npm run test:quick`；完整 `npm test` 只在 `full` 范围（改了 `tests/simulation.test.ts`、`sim/enumerate.ts`，或手动触发、拿不到 diff）和每周 nightly 跑。所以「推送前只跑快测试」这条缺口对它仍成立，卡片里保留（第 3 轮审查 AK227-P1-02 指出，上一版这里误写成「CI 跑全量测试」，已更正）。其余 13 个仓库没有逐个重新核对。
 - G-46：原记「骨架 0.4.1 的 pre-push 自带清变量」，2026-12 各仓库钩子改为转发到 agent-kit 共用实现（#133），清变量在 `git-hooks/pre-push.mjs` 的 `cleanEnv`，对应测试 `tests/git-hooks.test.mjs`「pre-push 真跑：从 worktree 推送…（G-46）」。缺口不变。

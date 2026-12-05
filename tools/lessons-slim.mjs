@@ -60,7 +60,8 @@ export function clauses(text, ends = '。；') {
     } else if (ch === '`') code = true;
     else if (ch === '"' || (ch === "'" && !(/[A-Za-z]/.test(chars[i - 1] || '') && /[A-Za-z]/.test(chars[i + 1] || '')))) quote = ch;
     else if (OPEN[ch]) stack.push(OPEN[ch]);
-    else if (stack.length && CLOSE.has(ch)) {
+    else if (CLOSE.has(ch)) {
+      if (!stack.length) throw new Error(`括号没配对：多出一个 ${ch}`);
       if (ch !== stack.at(-1)) throw new Error(`括号没配对：期望 ${stack.at(-1)}，遇到 ${ch}`);
       stack.pop();
     } else if (!stack.length && !quote && ends.includes(ch)) {
@@ -100,10 +101,11 @@ export function upgradeCard(line) {
   return null;
 }
 
-// 现象、根因：多行或超长的，只留第一句（括号引号里的句号不算）
+// 现象、根因：多行、超长或不止一句的，只留第一句（括号引号里的句号不算）
 export function briefCard(field, lines) {
-  if (lines.length === 1 && (bytes(lines[0]) <= BRIEF_MAX || lines[0].endsWith(BRIEF_MARK))) return null;
   const text = lines.join(' ').replace(new RegExp(`^- ${field}：`), '').replace(/\s+-\s+/g, ' ').trim();
+  // 一行、不长、只有一个句子（分号隔开的算同一句）的不动；多行、超长、或有两个以上句子的只留第一句
+  if (lines.length === 1 && (lines[0].endsWith(BRIEF_MARK) || (bytes(lines[0]) <= BRIEF_MAX && clauses(text, '。').length <= 1))) return null;
   return `- ${field}：${clauses(text)[0].trim().replace(/；$/, '。')}${BRIEF_MARK}`;
 }
 
@@ -144,12 +146,15 @@ export function slim(text) {
           // 并入的条目挂在下面的「来源」「升级」（缩进的行）同样只留出处名、卡片；只认并入块，别的块里缩进的不动
           const tag = b.lines[0].match(/^- (并入的 G-\d+)/)?.[1] || '并入的条目';
           b.lines = b.lines.map(l => {
-            const m = l.match(/^(\s+)- (来源|升级)：/);
-            if (!m || l.endsWith(EVIDENCE_MARK)) return l;
+            const m = l.match(/^(\s+)- (来源|升级|现象|根因)：/);
+            if (!m || l.endsWith(EVIDENCE_MARK) || l.endsWith(BRIEF_MARK)) return l;
             const t = l.trim();
             let card;
             if (m[2] === '来源') card = sourceCard(t);
-            else if (!upgradeNeedsWork(t)) return l;
+            else if (m[2] === '现象' || m[2] === '根因') {
+              card = briefCard(m[2], [t]);
+              if (card === null) return l;
+            } else if (!upgradeNeedsWork(t)) return l;
             else card = upgradeCard(t);
             if (card === null) {
               manual.push(id);
@@ -196,15 +201,18 @@ export function run({ root = ROOT, apply = false } = {}) {
   if (apply && archive.length) {
     fs.mkdirSync(path.dirname(archiveFile), { recursive: true });
     const old = fs.existsSync(archiveFile) ? fs.readFileSync(archiveFile, 'utf8') : ARCHIVE_HEAD;
-    const [head, ...sections] = old.trimEnd().split(/\n(?=## G-\d+ )/).map(x => x.trimEnd());
+    // 归档里一个编号可以有多节（主节、「（并入部分）」补充节、状态变更节），「## G-03、G-46 …」这类联合记录不属于任何一个编号。
+    // 查重看该编号所有节的并集；新补的行写进该编号的第一节。
+    const [head, ...sections] = old.trimEnd().split(/\n(?=## G-\d)/).map(x => x.trimEnd());
+    const owner = sec => sec.match(/^## (G-\d+) /)?.[1];
     let fresh = 0;
     for (const x of archive) {
-      const i = sections.findIndex(sec => sec.startsWith(`## ${x.id} `)); // 只在同编号的节里判断原文在不在
-      const missing = x.lines.filter(l => i < 0 || !sections[i].includes(l));
+      const mine = sections.filter(sec => owner(sec) === x.id);
+      const missing = x.lines.filter(l => !mine.some(sec => sec.includes(l)));
       if (!missing.length) continue;
       fresh++;
-      if (i < 0) sections.push(x.text.trimEnd());
-      else sections[i] = `${sections[i].trimEnd()}\n\n${missing.join('\n')}`;
+      if (!mine.length) sections.push(x.text.trimEnd());
+      else sections[sections.indexOf(mine[0])] = `${mine[0].trimEnd()}\n\n${missing.join('\n')}`;
     }
     if (fresh) writeAtomic(archiveFile, `${[head, ...sections].join('\n\n').trimEnd()}\n`);
     writeAtomic(file, lessons);

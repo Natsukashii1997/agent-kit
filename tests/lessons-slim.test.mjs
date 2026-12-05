@@ -107,7 +107,13 @@ test('真实 G-03：归档留着批准出处、覆盖范围和缺口；每条「
   const g19 = lessons.split(/\n(?=## G-)/).find(s => s.startsWith('## G-19 '));
   for (const s of ['只核对 plist 里的变量名', '不读变量值和实际进程环境', '不验证代理通不通', '`proxy_labels`', '第二天巡检']) assert.ok(g19.includes(s), `G-19 缺口缺：${s}`);
   const g03card = lessons.split(/\n(?=## G-)/).find(s => s.startsWith('## G-03 '));
-  for (const s of ['`~/.hermes`', '推送前只跑快测试', '纯文档直推 main']) assert.ok(g03card.includes(s), s);
+  for (const s of ['`~/.hermes`', '推送前和普通 PR 的 CI 只跑快测试', '纯文档直推 main']) assert.ok(g03card.includes(s), s);
+  // agent-autoloop 有 prePushTests 和必需检查，但两处都只跑快测试：必须留在缺口里，不能因为「有钩子」就算完整覆盖（#227 第 3 轮 AK227-P1-02）
+  const gap = g03card.split('\n').find(l => l.startsWith('- 升级：')).split('缺口：')[1];
+  assert.match(gap, /agent-autoloop 就是/, 'agent-autoloop 要留在快测试缺口里');
+  const note = archive.split(/\n(?=## G-)/).find(x => x.startsWith('## G-03、G-46'));
+  assert.ok(note.includes('npm run test:quick') && note.includes('ci-scope.sh'), '归档要写清 CI 分范围、普通 PR 只跑快测试');
+  assert.ok(!note.includes('通过，CI 跑全量测试'), '上一版的错误说法不能留在核对记录的正文里');
 });
 
 // 真实结构：并入父块的字段名很长（「并入的 G-47「标题」（日期）：」），下面缩进挂着来源和升级
@@ -200,4 +206,58 @@ test('归档里已有同编号的节：只补缺的行，不新开一节（#227 
   const archive = fs.readFileSync(path.join(root, ARCHIVE), 'utf8');
   assert.equal((archive.match(/^## G-96 /gm) || []).length, 1);
   assert.ok(archive.includes('并入的 G-95 的升级：〔机检〕部分升级（2026-11-20，demo#1）'));
+});
+
+test('真实 LESSONS：现象、根因（含并入条目下缩进的）都是一句话或已挪进归档（#227 第 3 轮 P2-08）', () => {
+  const lessons = fs.readFileSync(path.join(KIT, 'LESSONS.md'), 'utf8');
+  for (const l of lessons.split('\n').filter(x => /^\s*- (现象|根因)：./.test(x))) {
+    const body = l.replace(/^\s*- (现象|根因)：/, '');
+    if (body.endsWith('（全文见归档）')) continue;
+    assert.ok(Buffer.byteLength(l.trim()) <= 200 && clauses(body, '。').length <= 1, `不止一句或超长：${l.slice(0, 60)}`);
+  }
+});
+
+test('并入条目下缩进的现象、根因也只留第一句，原文进归档；一行不长但有两句的同样处理（#227 第 3 轮 P2-08）', () => {
+  const text = MERGED.replace('  - 现象：并入的现象。', '  - 现象：并入的现象第一句。并入的现象第二句。').replace('- 现象：父条目现象。', '- 现象：父条目现象第一句。父条目现象第二句。');
+  const { lessons, archive, manual } = slim(text);
+  assert.deepEqual(manual, []);
+  assert.match(lessons, /\n- 现象：父条目现象第一句。（全文见归档）\n/);
+  assert.match(lessons, /\n {2}- 现象：并入的现象第一句。（全文见归档）\n/);
+  const a = archive.find(x => x.id === 'G-96').text;
+  assert.ok(a.includes('- 并入的 G-95 的现象：并入的现象第一句。并入的现象第二句。'));
+  assert.ok(a.includes('父条目现象第二句'));
+  assert.deepEqual(machineView(lessons), machineView(text));
+  // 一句话里用分号隔开的不动
+  assert.equal(slim(MERGED).lessons.includes('- 现象：父条目现象。\n'), true);
+});
+
+test('断句：多出来的右括号也抛错（#227 第 3 轮 P2-04）', () => {
+  assert.throws(() => clauses('文本多了一个）。后面。'), /多出一个/);
+  assert.throws(() => clauses('先闭合了」再说。'), /多出一个/);
+  const text = ENTRY.replace('第一件事坏了。', '第一件事坏了）。');
+  assert.deepEqual(slim(text).manual, ['G-98']);
+});
+
+test('归档里同一编号有多节：查重看并集，补的行写进第一节，联合记录不算任何编号的节（#227 第 3 轮 P2-09）', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-slim-'));
+  const lessons = MERGED.replace(/^  - 升级：.*\n/m, '  - 升级：〔机检〕部分升级（2026-11-20，demo#1）：已做成用例。不覆盖：装回时检查。\n');
+  fs.writeFileSync(path.join(root, 'LESSONS.md'), lessons);
+  fs.mkdirSync(path.join(root, path.dirname(ARCHIVE)), { recursive: true });
+  const nestedLine = '- 并入的 G-95 的升级：〔机检〕部分升级（2026-11-20，demo#1）：已做成用例。不覆盖：装回时检查。';
+  const seed = [
+    '# 归档头', '',
+    '## G-96 父条目（2026-11-20 新增，同日并入 G-95）', '', '- 主节里的一行。', '',
+    '## G-96、G-95 联合核对记录（2026-12-05）', '', '- 联合说明。', '',
+    '## G-96 父条目（2026-11-20 新增，同日并入 G-95）（并入部分）', '', nestedLine, ''].join('\n');
+  fs.writeFileSync(path.join(root, ARCHIVE), seed);
+  const r = run({ root, apply: true });
+  assert.equal(r.code, 0, r.message);
+  const archive = fs.readFileSync(path.join(root, ARCHIVE), 'utf8');
+  const secs = archive.split(/\n(?=## G-)/);
+  assert.equal(secs.length, 4, '节数不变：头、主节、联合记录、并入部分');
+  assert.equal(archive.split(nestedLine).length - 1, 1, '第二节里已有的行不重复追加');
+  const main = secs.find(x => x.startsWith('## G-96 ') && !x.includes('（并入部分）'));
+  assert.ok(main.includes('父来源（提交 abc）') && main.includes('并入的来源 L-09'), '缺的行补进第一节');
+  const joint = secs.find(x => x.startsWith('## G-96、G-95'));
+  assert.equal(joint.trim().split('\n').length, 3, '联合记录没被补行');
 });
