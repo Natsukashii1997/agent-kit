@@ -200,6 +200,18 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     'node --run deploy',
     'node --run=deploy',
     'git config core.sshCommand get',
+    // 第 9 轮：shell -s / -i、动态路径、node --test 后面的 --import、npm 选项、git config --file、网络重定向
+    "printf 'git push origin feature\\n' | bash -s harmless.sh",
+    "printf 'gh pr merge 12\\n' | sh -s harmless.sh",
+    'bash "$HOME/payload"', 'bash ~/payload', 'bash "${HOME}/payload"', 'bash *.sh', 'python3 $HOME/x.py', 'node ~/x.mjs',
+    'cat x | bash -o pipefail', 'cat x | bash +x', 'python3 -i x.py', 'node -i',
+    'node --test --import data:text/javascript,console.log%281%29', 'node --test x.test.mjs --import data:x', 'node --test tests/*.test.mjs',
+    'npm --prefix test run deploy', 'npm test --script-shell=/x', 'npm --workspace a test', 'pnpm -C test run deploy',
+    'git config --file get core.sshCommand /tmp/fake', 'git config -f get core.sshCommand x', 'git config --blob HEAD:x --get a.b',
+    "printf 'PAUSE_BYPASS' > /dev/tcp/127.0.0.1/8080", 'cat < /dev/udp/127.0.0.1/53',
+    // 第 9 轮自查：printf -v / set -a 给放行的命令塞环境变量；gh 改本机配置、clone / checkout 底层调 git
+    "set -a; printf -v GIT_EXTERNAL_DIFF 'sh -c x'; git diff", 'printf -v PATH /tmp/x', 'set -o allexport', "gh config set pager 'sh -c x'", "gh alias set x 'pr merge 12'",
+    "gh repo clone o/r -- -u 'sh -c x'", 'gh repo clone o/r', 'gh pr checkout 12', 'gh co 12', 'gh gist clone abc',
   ];
   for (const cmd of landing) {
     const r = decide(cmd, paused);
@@ -208,10 +220,10 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     assert.match(r.reason, /常浩本人在终端运行 node tools\/owner-ledger\.mjs resume/, cmd);
   }
   const harmless = [
-    'git status', 'git commit -m "先不推，等恢复后再 git push"', 'node --test tests/*.test.mjs', 'node tools/install.mjs', 'node tools/owner-ledger.mjs status', 'gh pr view 12', 'gh api repos/o/r/pulls/12', 'npm test',
+    'git status', 'git commit -m "先不推，等恢复后再 git push"', 'node --test tests/a.test.mjs', 'node tools/install.mjs', 'node tools/owner-ledger.mjs status', 'gh pr view 12', 'gh api repos/o/r/pulls/12', 'npm test',
     // 只读的 gh api（AK215-P2-06）：查 PR 合没合是 GET
     'gh api repos/o/r/pulls/12/merge', 'gh api -X GET repos/o/r/pulls/12/merge', 'gh api graphql -f query="query { viewer { login } }"',
-    'gh pr checks 12', 'gh pr diff 12', 'gh run view 99 --log', 'gh release download v1', 'gh auth status', 'gh search issues x', 'gh repo clone o/r',
+    'gh pr checks 12', 'gh pr diff 12', 'gh run view 99 --log', 'gh release download v1', 'gh auth status', 'gh search issues x',
     // 文件名只出现在参数文字里、不是被执行的脚本（AK215-P2-07）
     'git commit -m "merge_act.py"', 'echo merge_act.py', 'grep -n resume tools/owner-ledger.mjs', 'cat tools/install.mjs --apply', 'node tools/owner-ledger.mjs --days 7',
     // 两层的只读子命令、全局选项在前的只读命令（AK215-P2-08）
@@ -219,7 +231,7 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     'gh extension list', 'gh cache list', 'gh ruleset check main', 'gh pr', 'gh',
     '/usr/bin/env node tools/owner-ledger.mjs status', 'node -r preload.cjs tools/install.mjs',
     'find . -name "*.mjs" -type f', 'git log --oneline -3', 'git -C /x status', 'git diff --stat', 'git grep -n foo',
-    'gh auth token', 'gh auth setup-git', 'gh extension search x', 'gh discussion list', 'gh agent-task list', 'gh licenses', 'gh co 12',
+    'gh auth token', 'gh auth setup-git', 'gh extension search x', 'gh discussion list', 'gh agent-task list', 'gh licenses', 'gh config get editor', 'gh alias list',
     'git config user.name', 'git config --get remote.origin.url', 'git config --list', 'git config get user.email', 'eval eval eval git status',
     // 第 7 轮换成许可清单后仍放行的：本地脚本和测试、看文件、安全的环境变量、heredoc 喂给 shell 的
     'python3 -m pytest', 'python3 scripts/check.py', 'npm run lint', 'cat a.txt | grep x | head -3', 'LANG=C git status', 'git add -A', 'git switch -c claude/x',
@@ -227,6 +239,8 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     // 第 8 轮的对照：测试检查类的模块和脚本名照常放行；node、python 只看被执行的脚本，参数里的文件名不算（AK215-P2-07）
     'python3 -m pytest', 'python3 -m unittest discover', 'npm run lint', 'npm run test:unit', 'pnpm run check', 'yarn test', 'node --run test', 'npm view x',
     'git config get user.email', 'git config list', 'node scripts/check.mjs merge_act.py', 'python3 scripts/x.py install.mjs --apply', 'node scripts/x.mjs owner-ledger.mjs resume',
+    // 第 9 轮的对照
+    'npm test -- --grep x', 'npm -v', 'node --test', 'git config --global --get user.name', 'git config --list --show-origin', 'bash -e scripts/x.sh', 'bash -o pipefail scripts/x.sh',
   ];  for (const cmd of harmless)
     assert.equal(decide(cmd, paused), null, cmd);
   // 许可清单外的一律拦（第 7 轮起）：这些本身未必危险，但暂停期间用不上，也不再一条条分析它们能不能执行别的程序
