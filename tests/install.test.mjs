@@ -21,17 +21,19 @@ const quiet = fn => {
 
 test('合并 hook：保留别人的 hook，重复安装不会叠加', () => {
   const theirs = { matcher: 'Bash', hooks: [{ type: 'command', command: 'my-own-check.sh' }] };
-  const start = { model: 'x', hooks: { PreToolUse: [theirs], Stop: [{ hooks: [{ type: 'command', command: 'notify' }] }] } };
+  const oldNudge = { matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit|ExitPlanMode', hooks: [{ type: 'command', command: '"/n" "/kit/hooks/thinking-review-nudge.mjs"' }] };
+  const start = { model: 'x', hooks: { PreToolUse: [theirs, oldNudge], Stop: [{ hooks: [{ type: 'command', command: 'notify' }] }] } };
   const once = mergeHooks(start, ourHookGroups('claude', '/n'));
   const twice = mergeHooks(once, ourHookGroups('claude', '/n'));
   assert.deepEqual(twice, once);
   assert.equal(once.model, 'x');
   assert.deepEqual(once.hooks.Stop, start.hooks.Stop);
-  assert.deepEqual(once.hooks.PreToolUse[0], theirs);
-  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 4, 'guard-git、lessons-remind、thinking-review-nudge、bash-precheck');
+  assert.equal(once.hooks.PreToolUse.some(g => g.hooks.some(isOurHook) && g.hooks.some(h => h.command.includes('thinking-review-nudge.mjs'))), false, '重装清除旧的 thinking-review-nudge PreToolUse 组');
+  assert.deepEqual(once.hooks.PreToolUse[0], theirs, '保留用户自己的 hook');
+  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 3, 'guard-git、lessons-remind、bash-precheck');
   assert.equal(mergeHooks(start, ourHookGroups('codex', '/n')).hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 2, 'Codex 没有 thinking-review 和 bash-precheck');
   const removed = mergeHooks(once, [], { remove: true });
-  assert.deepEqual(removed, start);
+  assert.deepEqual(removed, { ...start, hooks: { ...start.hooks, PreToolUse: [theirs] } }, '卸载也清除旧 nudge，保留用户自己的 hook');
 });
 
 test('合并先问规则：去重，卸载只去掉自己加的', () => {
@@ -80,10 +82,9 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.equal(after.autoMemoryEnabled, false);
   assert.deepEqual(after.permissions.ask, ['Bash(git reset --hard *)'], '#27 起不加先问规则，原有的不动');
   assert.ok(after.permissions.deny.includes('Bash(git push --force * main)'));
-  assert.equal(after.hooks.PreToolUse.length, 4);
-  assert.equal(after.hooks.PreToolUse[2].matcher, 'Bash|Edit|Write|MultiEdit|NotebookEdit|ExitPlanMode');
-  assert.equal(after.hooks.PreToolUse[3].matcher, 'Bash');
-  assert.ok(after.hooks.PreToolUse[3].hooks[0].command.endsWith('bash-precheck.mjs"'));
+  assert.equal(after.hooks.PreToolUse.length, 3);
+  assert.equal(after.hooks.PreToolUse[2].matcher, 'Bash');
+  assert.ok(after.hooks.PreToolUse[2].hooks[0].command.endsWith('bash-precheck.mjs"'));
   assert.equal(after.hooks.UserPromptSubmit.length, 3, 'thinking-review-nudge、首轮整理和上下文提醒');
   assert.ok(after.hooks.UserPromptSubmit[0].hooks[0].command.endsWith('thinking-review-nudge.mjs"'));
   // 首轮整理（#65）：两处都指向 runtime 副本，配置和运行记录在状态目录
