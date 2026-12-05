@@ -1,0 +1,12 @@
+{
+  "说明": [
+    "本仓库没装推送前钩子，规则检查由 CI 跑（.github/workflows/ci.yml 的 check-rules 一步）；写法见 git-hooks/config.mjs。",
+    "budgets：LESSONS.md 上限 100,000 字节（2026-12-02 实际 125,474，已超，所以只许变小：新增一条坑之前，先把已关闭或已并入的旧条目挪进归档，#209）。",
+    "ruleFiles：全局规则（两份仓库版和共用段）、《工程流程》、子 agent 须知、协同契约也算规则文件，变大时提交说明里要写「强制：…」（#209）。LESSONS.md 不算：每条坑自己有「升级」行。",
+    "两份全局规则共用一个篇幅上限：tools/global-instructions.mjs 的 GLOBAL_RULES_LIMIT，tests/anti-bloat.test.mjs 查（2026-12-05）。"
+  ],
+  "checkRules": {
+    "budgets": { "LESSONS.md": 100000 },
+    "ruleFiles": ["global/claude/*.md", "global/codex/*.md", "global/shared/*.md", "工程流程.md", "docs/子agent须知.md", "协同/**/*.md"]
+  }
+}

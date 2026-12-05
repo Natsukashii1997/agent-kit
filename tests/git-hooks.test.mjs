@@ -72,11 +72,12 @@ const LOCAL = execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding:
 const baseEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !LOCAL.includes(name) && name !== 'NODE_TEST_CONTEXT')), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// 临时运行目录：照 tools/install.mjs 的 copyRuntime 把 git-hooks/ 放到 <状态目录>/runtime/git-hooks
+// 临时运行目录：照 tools/install.mjs 的 copyRuntime 把 git-hooks/、hooks/ 放到 <状态目录>/runtime/ 下（git-hooks 用到 hooks/lib）
 function tempRuntime(t) {
   const state = mkdtempSync(path.join(tmpdir(), 'git-hooks-state-'));
   t.after(() => rmSync(state, { recursive: true, force: true }));
   cpSync(path.join(KIT, 'git-hooks'), path.join(state, 'runtime', 'git-hooks'), { recursive: true });
+  cpSync(path.join(KIT, 'hooks'), path.join(state, 'runtime', 'hooks'), { recursive: true });
   return { state, hooks: path.join(state, 'runtime', 'git-hooks'), env: { ...baseEnv, AGENT_KIT_STATE_DIR: state } };
 }
 
@@ -137,6 +138,42 @@ test('pre-push 真跑：经转发，规则检查不过就推不上去，过了�
   git('add', '-A');
   git('commit', '-q', '-m', 'feat: 测试坏了');
   assert.notEqual(git('push', '-q', 'origin', 'main').status, 0);
+});
+
+test('pre-push 真跑：推别的分支也查那个提交的预算和准入；scripts/hooks.json 没提交的改动不生效、直接拦（#213 审查 AK209-P1-02、P1-04）', t => {
+  const { env } = tempRuntime(t);
+  const { dir, git } = tempRepo(t, env, { prePushTests: 'true' });
+  writeFileSync(path.join(dir, 'AGENTS.md'), 'x'.repeat(30_000));
+  git('add', '-A');
+  git('commit', '-q', '-m', 'base');
+  const first = git('push', '-q', 'origin', 'main');
+  assert.equal(first.status, 0, first.stderr);
+  git('switch', '-q', '-c', 'bloat');
+  writeFileSync(path.join(dir, 'AGENTS.md'), 'x'.repeat(30_100));
+  git('commit', '-q', '-am', '加规则不申报');
+  git('switch', '-q', 'main');
+  // 人在 main 上（干净、没问题），推的是 bloat
+  const blocked = git('push', '-q', 'origin', 'bloat');
+  assert.notEqual(blocked.status, 0);
+  assert.match(blocked.stderr, /（推送的提交 [0-9a-f]{7}）AGENTS\.md 现在 30100 字节，上限 20000[\s\S]*（推送的提交 [0-9a-f]{7}）规则文件（AGENTS\.md）比 origin\/main 上多了 100 字节/);
+  assert.match(git('ls-remote', 'origin', 'bloat').stdout, /^$/, '没推上去');
+  // 拿本地标签当来源推到远端分支：照查（钩子看远端那一列是不是标签）
+  git('tag', 'bloat-tag', 'bloat');
+  const viaTag = git('push', '-q', 'origin', 'refs/tags/bloat-tag:refs/heads/from-tag');
+  assert.notEqual(viaTag.status, 0);
+  assert.match(viaTag.stderr, /（推送的提交 [0-9a-f]{7}）规则文件（AGENTS\.md）比 origin\/main 上多了 100 字节/);
+  assert.match(git('ls-remote', 'origin', 'from-tag').stdout, /^$/, '没推上去');
+  // 推到远端标签的不是分支，不按分支准入查
+  const toTag = git('push', '-q', 'origin', 'refs/heads/bloat:refs/tags/snapshot');
+  assert.equal(toTag.status, 0, toTag.stderr);
+  // 临时在工作区把检查关掉再推：不认
+  writeFileSync(path.join(dir, 'scripts', 'hooks.json'), JSON.stringify({ prePushTests: 'true', checkRules: false }));
+  const drift = git('push', '-q', 'origin', 'bloat');
+  assert.notEqual(drift.status, 0);
+  assert.match(drift.stderr, /scripts\/hooks\.json 有没提交的改动/);
+  git('checkout', '-q', '--', 'scripts/hooks.json');
+  // 删除远端分支、推 main 自己不受影响
+  assert.equal(git('push', '-q', 'origin', 'main').status, 0);
 });
 
 test('pre-push 真跑：推送的进程带着 NODE_TEST_CONTEXT（在 node --test 里推送），测试坏了照样推不上去（#141 审查 P1-05）', t => {
@@ -239,4 +276,62 @@ test('pre-push 真跑：测试命令找到的 git 和终端里一样，不是 gi
   assert.equal(git('commit', '-q', '-m', 'feat: x').status, 0);
   const pushed = git('push', '-q', 'origin', 'main');
   assert.equal(pushed.status, 0, pushed.stderr);
+});
+
+// 全局规则「代码库归你」的机器兜底（agent-kit#210）：两个故意的改动经转发真推一次
+test('pre-push 真跑：没有测试保护的已有代码被大改，推不上去；先单独提交测试再改就推得上去', t => {
+  const { env, state } = tempRuntime(t);
+  const { dir, git } = tempRepo(t, env);
+  const src = f => `${Array.from({ length: 30 }, (_, i) => f(i)).join('\n')}\n`;
+  mkdirSync(path.join(dir, 'src'));
+  writeFileSync(path.join(dir, 'src', 'legacy.js'), src(i => `export const v${i} = ${i};`));
+  git('add', '-A');
+  git('commit', '-q', '-m', 'feat: 原有代码');
+  assert.equal(git('push', '-q', 'origin', 'main').status, 0);
+  git('fetch', '-q', 'origin');
+  git('switch', '-q', '-c', 'claude/1-refactor');
+  writeFileSync(path.join(dir, 'src', 'legacy.js'), src(i => `export const v${i} = ${i} * 1;`));
+  git('add', '-A');
+  git('commit', '-q', '-m', 'refactor: 重写 legacy');
+  const blocked = git('push', '-q', 'origin', 'claude/1-refactor');
+  assert.notEqual(blocked.status, 0);
+  assert.match(blocked.stderr, /src\/legacy\.js:1[\s\S]*没有测试保护的代码不许大改结构/);
+  assert.match(readFileSync(path.join(state, 'change-guard', 'events.jsonl'), 'utf8'), /untested-blocked/);
+  // 正确做法：回到起点，先单独提交记录现有行为的测试，再改
+  git('reset', '-q', '--hard', 'origin/main');
+  writeFileSync(path.join(dir, 'tests', 'legacy.test.mjs'), "import { test } from 'node:test'; import assert from 'node:assert'; import { v3 } from '../src/legacy.js'; test('v3', () => assert.equal(v3, 3));\n");
+  git('add', '-A');
+  git('commit', '-q', '-m', 'test: 记录 legacy 现有行为');
+  writeFileSync(path.join(dir, 'src', 'legacy.js'), src(i => `export const v${i} = ${i} * 1;`));
+  git('add', '-A');
+  git('commit', '-q', '-m', 'refactor: 重写 legacy');
+  const ok = git('push', '-q', 'origin', 'claude/1-refactor');
+  assert.equal(ok.status, 0, ok.stderr);
+});
+
+test('pre-push 真跑：改了原有测试的断言，推送照常，但提示动了原有测试或检查、合并前要送审', t => {
+  const { env } = tempRuntime(t);
+  const { dir, git } = tempRepo(t, env);
+  mkdirSync(path.join(dir, 'src'));
+  writeFileSync(path.join(dir, 'src', 'price.js'), 'export const price = n => n * 100;\n');
+  writeFileSync(path.join(dir, 'tests', 'price.test.mjs'), "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { price } from '../src/price.js';\ntest('price', () => {\n  assert.equal(price(2), 200);\n});\n");
+  git('add', '-A');
+  git('commit', '-q', '-m', 'feat: 价格');
+  assert.equal(git('push', '-q', 'origin', 'main').status, 0);
+  git('fetch', '-q', 'origin');
+  git('switch', '-q', '-c', 'claude/2-price');
+  writeFileSync(path.join(dir, 'src', 'price.js'), 'export const price = n => n * 90;\n');
+  writeFileSync(path.join(dir, 'tests', 'price.test.mjs'), "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { price } from '../src/price.js';\ntest('price', () => {\n  assert.equal(price(2), 180);\n});\n");
+  git('add', '-A');
+  git('commit', '-q', '-m', 'refactor: 整理价格计算');
+  const push = git('push', '-q', 'origin', 'claude/2-price');
+  assert.equal(push.status, 0, push.stderr);
+  assert.match(push.stderr, /动了原有测试或检查 1 项（tests\/price\.test\.mjs:5），1 项还没审过[\s\S]*change-review\.mjs review/);
+
+  // 同样的改动直接推 main：没有合并前核对可兜，推送前就拦下（审查 #214 P1-08）
+  git('switch', '-q', 'main');
+  git('merge', '-q', '--ff-only', 'claude/2-price');
+  const direct = git('push', '-q', 'origin', 'main');
+  assert.notEqual(direct.status, 0);
+  assert.match(direct.stderr, /直接推到 refs\/heads\/main 的 2 个文件，结论是不能合并（1 项未审），推送已拦下/);
 });

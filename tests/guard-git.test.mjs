@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +9,7 @@ import { decide, hookOutput } from '../hooks/guard-git.mjs';
 import { pushLeakFixture } from '../tools/doctor.mjs';
 
 // 只测命令解析的用例不碰真仓库：推送前检查（#76）换成「没带出提交」的桩，结果不随本机仓库状态变
-const onBranch = b => ({ currentBranch: () => b, leakedCommits: () => null });
+const onBranch = b => ({ currentBranch: () => b, leakedCommits: () => null, checkMerge: () => null, hooksDrift: () => null });
 const denied = (cmd, opts = onBranch('feature')) => decide(cmd, opts)?.decision === 'deny';
 
 test('强推或删除 main/master：拦下', () => {
@@ -290,4 +290,250 @@ test('真实执行的强推、--no-verify：照样拦（和文本混在一条命
     'git add -A && git commit -m "$(printf x)" -n',
   ])
     assert.ok(denied(cmd, onBranch('feature')), cmd);
+});
+
+// 合并前核对（agent-kit#210）：交合并执行器或 gh pr merge 前，PR 正文要有对应当前版本、结论可以合并的改动清单
+test('合并前核对：认得 gh pr merge 和合并执行器的写法，不是合并的命令不核对', async () => {
+  const { mergeTarget } = await import('../hooks/guard-git.mjs');
+  const { tokenize } = await import('../hooks/lib/common.mjs');
+  const t = cmd => mergeTarget(tokenize(cmd));
+  assert.deepEqual(t('gh pr merge 9 --squash'), { pr: '9', repo: null, head: null });
+  assert.deepEqual(t('gh pr merge --squash --match-head-commit abc 12 -R Owner/x'), { pr: '12', repo: 'Owner/x', head: 'abc' });
+  assert.deepEqual(t('gh pr merge --subject "合并 7" --repo=a/b --match-head-commit=def'), { pr: null, repo: 'a/b', head: 'def' });
+  assert.deepEqual(t('/usr/bin/python3 ~/.hermes/scripts/merge_act.py auto digiworld#139@0123abcd'), { repo: 'digiworld', pr: '139', head: '0123abcd' });
+  // 审查 #214 P1-08：解释器参数、uv run、gh api 调合并接口都认
+  assert.deepEqual(t('python3 -B -u /x/merge_act.py auto kit#7@ab12'), { repo: 'kit', pr: '7', head: 'ab12' });
+  assert.deepEqual(t('uv run --quiet python3 merge_act.py auto kit#8'), { repo: 'kit', pr: '8', head: null });
+  assert.deepEqual(t('gh api -X PUT repos/Owner/kit/pulls/9/merge -f merge_method=squash'), { repo: 'Owner/kit', pr: '9', head: null });
+  assert.deepEqual(t('gh api --method=PUT /repos/Owner/kit/pulls/10/merge -f sha=abc --raw-field=x=1'), { repo: 'Owner/kit', pr: '10', head: 'abc' });
+  // 第 2 轮 P1-08：GraphQL 合并接口认不出 PR，一律拦
+  assert.deepEqual(t(`gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:"x"}) { clientMutationId } }'`), { graphql: true });
+  assert.equal(t(`gh api graphql -f query='{ viewer { login } }'`), null);
+  for (const cmd of ['gh pr view 9', 'gh pr create --fill', 'python3 merge_act.py status', 'echo merge_act.py auto x#1@a', 'cat merge_act.py',
+    'gh api repos/Owner/kit/pulls/9/merge', 'grep -r x merge_act.py auto']) assert.equal(t(cmd), null, cmd);
+
+  const seen = [];
+  const checkMerge = target => (seen.push(target), target.pr === '13' ? '改动清单的结论是「不能合并（1 项未审）」' : null);
+  const opts = { ...onBranch('feature'), checkMerge, cwd: '/w/r' };
+  assert.equal(decide('gh pr merge 9 --squash', opts), null);
+  const r = decide('cd /tmp && /usr/bin/python3 ~/.hermes/scripts/merge_act.py auto agent-kit#13@ffee', opts);
+  assert.equal(r.decision, 'deny');
+  assert.match(r.reason, /^已拦下合并：.*1 项未审/);
+  assert.equal(decide('bash -c "gh pr merge 13 --squash"', opts)?.decision, 'deny', 'bash -c 里的也认');
+  assert.deepEqual(seen[0], { dir: '/w/r', pr: '9', repo: null, head: null });
+  assert.match(decide(`gh api graphql -f query='mutation { mergePullRequest(input:{}) { x } }'`, opts).reason, /GraphQL 合并接口.*改用 gh pr merge/);
+  assert.equal(seen[1].dir, '/tmp');
+  assert.equal(decide('gh pr view 13', opts), null);
+  // 核对本身出错：拦下，不放行（P2-04）
+  const boom = decide('gh pr merge 9', { ...opts, checkMerge: () => { throw new Error('炸了'); } });
+  assert.equal(boom.decision, 'deny');
+  assert.match(boom.reason, /合并前核对出错（炸了），这次不放行/);
+});
+
+test('合并要锁定核对的那个完整版本：没锁、锁短 SHA、锁的不是当前版本都拦（第 2 轮 P1-10）', async () => {
+  const { lockReason } = await import('../hooks/guard-git.mjs');
+  const cur = 'a'.repeat(40);
+  assert.match(lockReason(null, cur), /没有锁定版本.*--match-head-commit.*-f sha=.*@<完整 SHA>/);
+  assert.match(lockReason('aaaaaaa', cur), /不是完整的 40 位 SHA/);
+  assert.match(lockReason('b'.repeat(40), cur), /不是 PR 当前版本 aaaaaaa：PR 又有了新提交/);
+  assert.equal(lockReason(cur, cur), null);
+});
+
+test('git -c core.hooksPath=… 推送、提交等于跳过仓库钩子，拦下（第 2 轮 P1-08）', () => {
+  const opts = onBranch('feature');
+  for (const cmd of ['git -c core.hooksPath=/dev/null push origin feature', 'git -c core.hookspath=/tmp/x commit -m x',
+    'git --config-env=core.hooksPath=HP push', 'git -C /w -c CORE.HOOKSPATH=/dev/null push']) {
+    const r = decide(cmd, opts);
+    assert.equal(r?.decision, 'deny', cmd);
+    assert.match(r.reason, /-c core\.hooksPath.*会跳过仓库/);
+  }
+  for (const cmd of ['git -c user.name=x commit -m y', 'git -c core.hooksPath=/dev/null log', 'git -c core.quotePath=false status']) assert.equal(decide(cmd, opts), null, cmd);
+});
+
+test('自动合并要等以后才真正合，合的可能是之后推上来的没核对过的版本：--auto 一律拦（第 3 轮 P1-10）', async () => {
+  const { mergeTarget } = await import('../hooks/guard-git.mjs');
+  const { tokenize } = await import('../hooks/lib/common.mjs');
+  const full = 'a'.repeat(40);
+  assert.deepEqual(mergeTarget(tokenize(`gh pr merge 214 --auto --squash --match-head-commit ${full}`)), { auto: true });
+  const seen = [];
+  const r = decide(`gh pr merge 214 --auto --squash --match-head-commit ${full}`, { ...onBranch('feature'), checkMerge: t => (seen.push(t), null) });
+  assert.equal(r?.decision, 'deny');
+  assert.match(r.reason, /--auto 自动合并.*没经过合并前核对/);
+  assert.equal(seen.length, 0, '核对通过也不放行自动合并');
+  assert.equal(decide(`gh pr merge 214 --squash --match-head-commit ${full}`, onBranch('feature')), null, '直接合并照常交给核对');
+  assert.equal(decide('gh pr merge 214 --disable-auto', { ...onBranch('feature'), checkMerge: () => null }), null, '关掉自动合并不拦');
+});
+
+test('GraphQL 查询写在文件、变量、命令替换里也认：文件里是合并就拦，看不到内容的拦（第 3 轮 P1-08）', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-gql-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'merge.graphql'), 'mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }');
+  fs.writeFileSync(path.join(dir, 'read.graphql'), 'query { viewer { login } }');
+  fs.writeFileSync(path.join(dir, 'body.json'), JSON.stringify({ query: 'mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }' }));
+  const opts = { ...onBranch('feature'), cwd: dir };
+  for (const cmd of ['gh api graphql -F query=@merge.graphql', 'gh api graphql --input body.json', `gh api graphql -f query='mutation { enqueuePullRequest(input:{}) { x } }'`])
+    assert.match(decide(cmd, opts)?.reason || '', /GraphQL 合并接口/, cmd);
+  for (const cmd of ['gh api graphql -F query=@missing.graphql', 'gh api graphql -f query="$(cat merge.graphql)"', 'gh api graphql -f query=$Q', 'gh api graphql -f query=`cat merge.graphql`'])
+    assert.match(decide(cmd, opts)?.reason || '', /看不出是不是合并/, cmd);
+  for (const cmd of ['gh api graphql -F query=@read.graphql', `gh api graphql -f query='query($owner: String!) { repository(owner: $owner, name: "x") { id } }' -F owner=a`])
+    assert.equal(decide(cmd, opts), null, cmd);
+});
+
+test('先改仓库配置再推送也是跳过钩子：git config 改 core.hooksPath、GIT_CONFIG_* 环境变量都拦，装钩子的标准写法放行（第 3 轮 P1-08）', () => {
+  const opts = onBranch('feature');
+  for (const cmd of ['git config --local core.hooksPath /dev/null', 'git config core.hooksPath /tmp/empty', 'git -C /w config --unset core.hooksPath',
+    'git config set core.hooksPath /dev/null', 'git config --replace-all core.hooksPath x'])
+    assert.match(decide(cmd, opts)?.reason || '', /core\.hooksPath.*不跑仓库的转发钩子/, cmd);
+  for (const cmd of ['git config core.hooksPath scripts/hooks', 'git config --local core.hooksPath /Users/x/proj/scripts/hooks', 'git config --get core.hooksPath', 'git config core.hooksPath', 'git config --list --show-origin'])
+    assert.equal(decide(cmd, opts), null, cmd);
+  for (const cmd of ['GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git push origin feature',
+    `export GIT_CONFIG_PARAMETERS="'core.hookspath'='/dev/null'"; git commit -m x`, 'env GIT_CONFIG_GLOBAL=/tmp/g git push'])
+    assert.match(decide(cmd, opts)?.reason || '', /GIT_CONFIG_\* 环境变量/, cmd);
+  assert.equal(decide('GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=color.ui GIT_CONFIG_VALUE_0=never git log', opts), null, '不是推送、提交的不管');
+});
+
+test('推送、提交前核对实际生效的钩子目录：带 scripts/hooks 转发的仓库，生效的不是它就拦（第 3 轮 P1-08）', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-hooks-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...a) => execFileSync('git', a, { cwd: root, stdio: 'ignore', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  git('init', '-q');
+  const { hooksDrift, ...rest } = onBranch('feature');
+  const opts = { ...rest, cwd: root };
+  assert.equal(decide('git push origin feature', opts), null, '没有转发钩子的仓库不管');
+  fs.mkdirSync(path.join(root, 'scripts', 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'scripts', 'hooks', 'pre-push'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(root, 'scripts', 'hooks', 'commit-msg'), '#!/bin/sh\n', { mode: 0o755 });
+  git('config', 'core.hooksPath', '/dev/null');
+  assert.match(decide('git push origin feature', opts)?.reason || '', /生效的钩子目录是 \/dev\/null.*没有可执行的 pre-push/);
+  assert.match(decide('git commit -m x', opts)?.reason || '', /没有可执行的 commit-msg/);
+  git('config', '--unset', 'core.hooksPath');
+  assert.match(decide('git push origin feature', opts)?.reason || '', /默认的 \.git\/hooks/);
+  git('config', 'core.hooksPath', 'scripts/hooks');
+  assert.equal(decide('git push origin feature', opts), null);
+  git('config', 'core.hooksPath', path.join(root, 'scripts', 'hooks'));
+  assert.equal(decide(`git -C ${root} push origin feature`, { ...opts, cwd: os.tmpdir() }), null, '写绝对路径也认；git -C 按目标仓库判断');
+  // 指向别处（工作树指向主目录）的钩子目录，里面有同名可执行的钩子：放行；空目录、钩子没有执行权限：拦
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-hooks-main-'));
+  t.after(() => fs.rmSync(other, { recursive: true, force: true }));
+  git('config', 'core.hooksPath', other);
+  assert.match(decide('git push origin feature', opts)?.reason || '', /没有可执行的 pre-push/, '空目录');
+  fs.writeFileSync(path.join(other, 'pre-push'), '#!/bin/sh\n');
+  assert.match(decide('git push origin feature', opts)?.reason || '', /没有可执行的 pre-push/, '没有执行权限');
+  fs.chmodSync(path.join(other, 'pre-push'), 0o755);
+  assert.equal(decide('git push origin feature', opts), null, '主目录那份钩子');
+});
+
+test('--auto=true 也是自动合并，拦；--auto=false 不是（第 4 轮 P1-10）', async () => {
+  const { mergeTarget } = await import('../hooks/guard-git.mjs');
+  const { tokenize } = await import('../hooks/lib/common.mjs');
+  const full = 'a'.repeat(40);
+  for (const flag of ['--auto=true', '--auto=TRUE', '--auto=1']) assert.deepEqual(mergeTarget(tokenize(`gh pr merge 214 ${flag} --match-head-commit ${full}`)), { auto: true }, flag);
+  assert.deepEqual(mergeTarget(tokenize(`gh pr merge 214 --auto=false --match-head-commit ${full}`)), { pr: '214', repo: null, head: full });
+  assert.match(decide(`gh pr merge 214 --auto=true --squash --match-head-commit ${full}`, onBranch('feature'))?.reason || '', /--auto 自动合并/);
+});
+
+test('先删掉转发钩子文件再推送：当前提交里登记着转发钩子的仓库照样拦（第 4 轮 P1-08）', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-hooks-rm-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: root, stdio: 'ignore', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  git('init', '-q');
+  fs.mkdirSync(path.join(root, 'scripts', 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'scripts', 'hooks', 'pre-push'), '#!/bin/sh\n', { mode: 0o755 });
+  git('add', '-A');
+  git('-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'forward hooks');
+  git('config', 'core.hooksPath', 'scripts/hooks');
+  const { hooksDrift, ...rest } = onBranch('feature');
+  const opts = { ...rest, cwd: root };
+  assert.equal(decide('git push origin feature', opts), null);
+  fs.rmSync(path.join(root, 'scripts', 'hooks', 'pre-push'));
+  assert.match(decide('git push origin feature', opts)?.reason || '', /没有可执行的 pre-push/);
+});
+
+test('合并前核对在子进程里限时跑：到点没算完就杀掉、拦下（第 4 轮 P2-04）', async t => {
+  const { runMergeCheck } = await import('../hooks/guard-git.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-slow-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  execFileSync('git', ['init', '-q', path.join(root, 'repo')], { env });
+  // 假的 git：fetch 卡住 30 秒，别的照常交给真的 git
+  const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  fs.mkdirSync(path.join(root, 'bin'));
+  fs.writeFileSync(path.join(root, 'bin', 'git'), `#!/bin/sh\nfor a in "$@"; do [ "$a" = fetch ] && exec sleep 30; done\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${path.join(root, 'bin')}:${oldPath}`;
+  t.after(() => { process.env.PATH = oldPath; });
+  const pr = { number: 7, body: '', headRefOid: 'a'.repeat(40), baseRefOid: 'b'.repeat(40), baseRefName: 'main' };
+  const t0 = Date.now();
+  const reason = runMergeCheck(path.join(root, 'repo'), pr, Date.now() + 60000, Date.now() + 2500);
+  assert.match(reason || '', /秒内没算完，这次不放行/);
+  assert.ok(Date.now() - t0 < 6000, `应在时间上限附近被杀掉，实际 ${Date.now() - t0} 毫秒`);
+});
+
+test('合并前核对真跑 gh：在本地仓库按 PR 真实版本重算，正文手写的结论不算；旧清单、读不到 PR、本机没有仓库都拦下，只动文档的放行（用假的 gh）', async t => {
+  const { defaultCheckMerge } = await import('../hooks/guard-git.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-merge-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const state = path.join(dir, 'state');
+  const repo = path.join(dir, 'kit');
+  fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo, encoding: 'utf8', env }).trim();
+  const w = (f, x) => fs.writeFileSync(path.join(repo, f), x);
+  const commit = m => { git('add', '-A'); git('commit', '-q', '-m', m); return git('rev-parse', 'HEAD'); };
+  git('init', '-q', '-b', 'main');
+  git('remote', 'add', 'origin', 'git@github.com:Owner/kit.git');
+  w('a.js', 'export const a = 1;\n');
+  w('tests/a.test.mjs', "import { a } from '../a.js';\ntest('a', () => {\n  assert.equal(a, 1);\n});\n");
+  const base = commit('base');
+  w('a.js', 'export const a = 1; // 注释\n');
+  const plain = commit('只改实现一行');
+  git('switch', '-q', '-c', 'b2', base);
+  w('a.js', 'export const a = 2;\n');
+  w('tests/a.test.mjs', "import { a } from '../a.js';\ntest('a', () => {\n  assert.equal(a, 2);\n});\n");
+  const asserted = commit('改断言');
+  git('switch', '-q', '-c', 'b4', base);
+  w('README.md', '说明\n');
+  const docs = commit('docs');
+  const block = (h, st = 'ok') => `<!-- change-guard:begin head=${h} status=${st} -->\n结论：可以合并\n<!-- change-guard:end -->`;
+  const { analyze, renderBlock } = await import('../git-hooks/change-guard.mjs');
+  const real = renderBlock(analyze(repo, { base, head: plain, verdicts: [] }));
+  const prs = {
+    1: { number: 1, body: `说明\n\n${real}\n`, headRefOid: plain, baseRefOid: base, baseRefName: 'main' },
+    6: { number: 6, body: block(plain), headRefOid: plain, baseRefOid: base, baseRefName: 'main' }, // 版本对、结论对，但清单是手写的
+    2: { number: 2, body: block(asserted), headRefOid: asserted, baseRefOid: base, baseRefName: 'main' }, // 手写「可以合并」，实际 1 项未审
+    3: { number: 3, body: block(base), headRefOid: plain, baseRefOid: base, baseRefName: 'main' },
+    4: { number: 4, body: '只改文档', headRefOid: docs, baseRefOid: base, baseRefName: 'main' },
+  };
+  fs.writeFileSync(path.join(dir, 'prs.json'), JSON.stringify(prs));
+  // 假 gh：repo view 补全账号；pr view <号> 按号回 JSON，5 号读不到；zzz 仓库的 PR 读得到，但本机没有这个仓库
+  fs.writeFileSync(path.join(dir, 'gh'), `#!/usr/bin/env node
+const a = process.argv.slice(2);
+if (a[0] === 'repo') { console.log(JSON.stringify({ nameWithOwner: 'Owner/' + a[2] })); process.exit(0); }
+const prs = JSON.parse(require('fs').readFileSync(${JSON.stringify(path.join(dir, 'prs.json'))}, 'utf8'));
+const r = a[a.indexOf('--repo') + 1];
+const p = r === 'Owner/zzz' ? prs[1] : prs[a[2]];
+if (!p || !a.includes('--repo') || !['Owner/kit', 'Owner/zzz'].includes(r)) { console.error('GraphQL: Could not resolve to a PullRequest'); process.exit(1); }
+console.log(JSON.stringify({ ...p, url: 'https://github.com/' + r + '/pull/' + p.number }));
+`, { mode: 0o755 });
+  const saved = { PATH: process.env.PATH, AGENT_KIT_STATE_DIR: process.env.AGENT_KIT_STATE_DIR, AGENT_KIT_ROSTER: process.env.AGENT_KIT_ROSTER };
+  process.env.PATH = `${dir}:${saved.PATH}`;
+  process.env.AGENT_KIT_STATE_DIR = state;
+  process.env.AGENT_KIT_ROSTER = path.join(dir, 'no-roster.json');
+  t.after(() => { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v; });
+  const check = (pr, repoName = 'kit', at = repo, head = (repoName === 'zzz' ? prs[1] : prs[pr])?.headRefOid) => defaultCheckMerge({ dir: at, repo: repoName, pr: String(pr), head });
+  assert.equal(check(1), null);
+  assert.match(check(1, 'kit', repo, null), /没有锁定版本/, '合并命令没锁版本：拦');
+  assert.match(check(1, 'kit', repo, asserted), /不是 PR 当前版本/, '锁的是别的版本：拦');
+  assert.match(check(2), /重新核对，结论是不能合并（1 项未审）/, '正文写着可以合并也不算');
+  assert.match(check(3), /旧版本（[0-9a-f]{7}）生成的/);
+  assert.match(check(6), /和按当前版本重新生成的不一致/, '手写的清单不算（第 2 轮 P2-07）');
+  assert.equal(check(4), null);
+  assert.match(check(5), /读不到要合并的 PR（GraphQL: Could not resolve/);
+  assert.match(check(1, 'zzz'), /本机找不到 Owner\/zzz 的目录/);
+  // 当前目录不是那个仓库：按项目名册找
+  fs.writeFileSync(path.join(dir, 'roster.json'), JSON.stringify({ projects: [{ id: 'kit', github: 'Owner/kit', path: repo }] }));
+  process.env.AGENT_KIT_ROSTER = path.join(dir, 'roster.json');
+  assert.equal(check(1, 'kit', dir), null);
+  const events = fs.readFileSync(path.join(state, 'change-guard', 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepEqual(events.map(e => `${e.event} ${e.repo}#${e.pr}`), ['merge-checked Owner/kit#1', 'merge-denied Owner/kit#1', 'merge-denied Owner/kit#1', 'merge-denied Owner/kit#2', 'merge-denied Owner/kit#3', 'merge-denied Owner/kit#6', 'merge-checked Owner/kit#4', 'merge-denied Owner/zzz#1', 'merge-checked Owner/kit#1']);
 });
