@@ -339,6 +339,8 @@ LESSONS.md 里每条 G-xx 只留卡片；「来源」全文、「升级」的完
 - 出现过的项目：my-skills 起步骨架，以及装了它的 8 个仓库（实测只在临时仓库复现，8 个真实仓库在停用前都没中招）；postpane（G-47，装回时有 worktree 仍是旧钩子）。
 - 升级：〔机检〕部分升级（2026-11-20，my-skills#116）：骨架 0.4.1 的 pre-push 自带清变量，`tests/hooks.test.mjs` 的「从 worktree 推送」用例随 pre-push 必跑，删掉那一行就推不上去；范围是用骨架 0.4.1 钩子的仓库。不覆盖：别的钩子框架（husky、lefthook 等）和其他项目自写的、会在钩子里起 git 子进程的脚本。
 
+- 并入的 G-47 的升级：〔机检〕部分升级（2026-11-20，my-skills#116）：「从 worktree 推送」已做成骨架钩子测试里的用例，随 pre-push 必跑。不覆盖：装回时检查各 worktree 检出的钩子版本、真实仓库里的推送验收，这两步只能靠文字和本条提醒。2026-11-20 瘦身提案 S6（常浩批）并入本条。
+
 ## G-48 改状态的脚本和定时任务，跑两次或中途被杀再跑就出错（2026-12-01 新增）
 
 - 现象：定时任务、装机脚本、迁移脚本第二次跑时重复发消息、重复建记录、报「已存在」；或者跑到一半被杀（机器睡眠、超时、手动停），再跑时卡在半成品状态上。
@@ -383,4 +385,3 @@ LESSONS.md 里每条 G-xx 只留卡片；「来源」全文、「升级」的完
 
 - G-03：原记缺口「agent-autoloop（没有钩子也没有必需检查）」已不成立：agent-autoloop 的 `scripts/hooks.json` 有 `prePushTests`（format、typecheck、快测试、node 测试），main 分支保护要求 `check (ubuntu-latest)` 通过，CI 跑全量测试（2026-12-05 用 `gh api …/branches/main/protection` 和 `.github/workflows/check.yml` 核对）。其余 13 个仓库没有逐个重新核对。
 - G-46：原记「骨架 0.4.1 的 pre-push 自带清变量」，2026-12 各仓库钩子改为转发到 agent-kit 共用实现（#133），清变量在 `git-hooks/pre-push.mjs` 的 `cleanEnv`，对应测试 `tests/git-hooks.test.mjs`「pre-push 真跑：从 worktree 推送…（G-46）」。缺口不变。
-

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { slim, run, machineView, upgradeCard, clauses, EVIDENCE_MARK, UPGRADE_MAX, ARCHIVE } from '../tools/lessons-slim.mjs';
+import { slim, run, machineView, upgradeCard, clauses, EVIDENCE_MARK, UPGRADE_MAX, ARCHIVE, GAP } from '../tools/lessons-slim.mjs';
 import { parseLessons } from '../hooks/lessons-remind.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -66,8 +66,8 @@ test('升级行上限硬执行：单句就超长、找不到断点的不硬截�
   assert.match(r.message, /请手写卡片.*G-98/);
   assert.equal(fs.readFileSync(path.join(root, 'LESSONS.md'), 'utf8'), text, '没写');
   assert.ok(!fs.existsSync(path.join(root, ARCHIVE)), '归档也没写');
-  // 真实 LESSONS 里每条升级行都在上限内
-  for (const l of fs.readFileSync(path.join(KIT, 'LESSONS.md'), 'utf8').split('\n').filter(x => x.startsWith('- 升级：'))) assert.ok(Buffer.byteLength(l) <= UPGRADE_MAX, l);
+  // 真实 LESSONS 里每条升级行（含并入条目下缩进的）都在上限内（#227 审查 P2-03 第 2 轮）
+  for (const l of fs.readFileSync(path.join(KIT, 'LESSONS.md'), 'utf8').split('\n').filter(x => /^\s*- 升级：/.test(x))) assert.ok(Buffer.byteLength(l.trim()) <= UPGRADE_MAX, l);
 });
 
 test('断句：括号、引号、反引号里的句号分号不算（#227 审查 P2-04，G-44 的根因）', () => {
@@ -85,7 +85,7 @@ test('写到一半失败后重跑：归档按原文去重，不重复追加（#2
   fs.writeFileSync(file, ENTRY); // 模拟上一次写完归档、LESSONS 没写成
   const r = run({ root, apply: true });
   assert.equal(r.code, 0);
-  assert.match(r.message, /归档新增 0 节/);
+  assert.match(r.message, /归档新增或补充 0 节/);
   assert.equal(fs.readFileSync(path.join(root, ARCHIVE), 'utf8'), archived);
   assert.equal((archived.match(/^## G-98 /gm) || []).length, 1);
   assert.match(run({ root }).message, /^0 条要挪/, '再跑一次没东西可挪');
@@ -102,6 +102,102 @@ test('真实 G-03：归档留着批准出处、覆盖范围和缺口；每条「
     const up = lessons.split(/\n(?=## G-)/).find(s => s.startsWith(`## ${e.id} `)).split('\n').find(l => l.startsWith('- 升级：'));
     assert.match(up, /缺口/, `${e.id} 的部分升级卡片没写缺口`);
   }
+  // 并入条目下缩进的「部分升级」也要写明缺口（G-46 里的 G-47）
+  for (const l of lessons.split('\n').filter(x => /^\s+- 升级：.*部分升级/.test(x))) assert.match(l, GAP, l);
+  const g19 = lessons.split(/\n(?=## G-)/).find(s => s.startsWith('## G-19 '));
+  for (const s of ['只核对 plist 里的变量名', '不读变量值和实际进程环境', '不验证代理通不通', '`proxy_labels`', '第二天巡检']) assert.ok(g19.includes(s), `G-19 缺口缺：${s}`);
   const g03card = lessons.split(/\n(?=## G-)/).find(s => s.startsWith('## G-03 '));
   for (const s of ['`~/.hermes`', '推送前只跑快测试', '纯文档直推 main']) assert.ok(g03card.includes(s), s);
+});
+
+// 真实结构：并入父块的字段名很长（「并入的 G-47「标题」（日期）：」），下面缩进挂着来源和升级
+const MERGED = `# 头
+
+## G-96 父条目（2026-11-20 新增，同日并入 G-95）
+
+- 现象：父条目现象。
+- 正确做法：先做 A。
+- 来源：父来源（提交 abc）。
+- 并入的 G-95「一个明显超过十个字的并入条目标题，带「引号」和（括号）」（2026-11-20 新增）：
+  - 现象：并入的现象。
+  - 正确做法：并入的做法。
+  - 来源：并入的来源 L-09（提交 \`def5678\`）。
+  - 升级：〔机检〕部分升级（2026-11-20，demo#1）：已做成测试里的用例。不覆盖：装回时检查各处版本，这一步只能靠文字。${'补充说明很长。'.repeat(30)}
+- 升级：〔文字〕已升级（2026-11-20，批）：某句话。
+- 触发：\`demo-merged\`
+`;
+
+test('并入父块的识别：超过 10 字的字段名也认；嵌套的来源和升级都进归档，缺口留着（#227 审查 P2-02）', () => {
+  const { lessons, archive, manual } = slim(MERGED);
+  assert.deepEqual(manual, [], '嵌套升级截断后缺口还在，不用手写');
+  assert.deepEqual(machineView(lessons), machineView(MERGED));
+  assert.match(lessons, /\n {2}- 来源：并入的来源 L-09（证据见归档）\n/);
+  const nested = lessons.split('\n').find(l => /^\s+- 升级：/.test(l));
+  assert.ok(Buffer.byteLength(nested.trim()) <= UPGRADE_MAX, nested);
+  assert.match(nested, /不覆盖：装回时检查各处版本/);
+  assert.doesNotMatch(nested, /demo#1/);
+  const a = archive.find(x => x.id === 'G-96').text;
+  assert.ok(a.includes('- 并入的 G-95 的升级：〔机检〕部分升级（2026-11-20，demo#1）'));
+  assert.ok(a.includes('- 并入的 G-95 的来源：并入的来源 L-09（提交 `def5678`）'));
+  assert.match(lessons, /\n- 升级：〔文字〕已升级：某句话。\n/);
+});
+
+test('「部分升级」的缺口放不进上限时不自动截，交人手写（#227 审查 P1-01 第 2 轮）', () => {
+  const covered = `已覆盖：${'一段已经做到的说明。'.repeat(30)}`;
+  const line = `- 升级：〔体检〕部分升级：${covered}缺口：只有这一句缺口。`;
+  assert.equal(upgradeCard(line), null, '截断后缺口没了，必须返回 null');
+  const ok = `- 升级：〔体检〕部分升级：已覆盖：甲。缺口：${'乙乙乙乙，'.repeat(10)}丙。${'很长。'.repeat(80)}`;
+  const c = upgradeCard(ok);
+  assert.ok(c && GAP.test(c) && Buffer.byteLength(c) <= UPGRADE_MAX, c);
+  // 非「部分升级」仍可截断
+  const full = `- 升级：〔文字〕已升级：${'一句说明。'.repeat(80)}`;
+  assert.ok(Buffer.byteLength(upgradeCard(full)) <= UPGRADE_MAX);
+});
+
+test('断句：ASCII 引号、转义、没闭合或配错的括号引号（#227 审查 P2-04 第 2 轮）', () => {
+  assert.equal(clauses('原因是 "先停。再试" 后继续。')[0], '原因是 "先停。再试" 后继续。');
+  assert.equal(clauses("说 'a。b' 然后做完。")[0], "说 'a。b' 然后做完。");
+  assert.equal(clauses('转义 "他说\\"好。\\"然后" 结束。')[0], '转义 "他说\\"好。\\"然后" 结束。');
+  assert.equal(clauses("it's fine。下一句。")[0], "it's fine。", '英文撇号不算引号');
+  assert.throws(() => clauses('括号没闭合（后面全是括号内。还有。'), /没闭合/);
+  assert.throws(() => clauses('引号没闭合 "后面。'), /没闭合/);
+  assert.throws(() => clauses('括号配错（甲」乙。'), /没配对/);
+  // 断不准的整条交人手写，不默默生成超长摘要
+  const text = ENTRY.replace('第一件事坏了。', '第一件事坏了（括号没闭合。');
+  assert.deepEqual(slim(text).manual, ['G-98']);
+});
+
+test('归档去重按编号：不同编号共享相同原文，各自都要归档（#227 审查 P2-05 第 2 轮）', () => {
+  const twin = id => `## ${id} 条目（2026-11-01 新增）
+
+- 现象：现象。
+- 正确做法：做法。
+- 来源：同一个来源全文（提交 abc）。
+- 升级：〔文字〕未升级。
+- 触发：\`w-${id}\`
+`;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-slim-'));
+  fs.writeFileSync(path.join(root, 'LESSONS.md'), `# 头\n\n${twin('G-91')}`);
+  assert.equal(run({ root, apply: true }).code, 0);
+  // 第二次：G-92 的来源原文和已归档的 G-91 完全相同，仍要进 G-92 自己的节
+  fs.writeFileSync(path.join(root, 'LESSONS.md'), `# 头\n\n${twin('G-92')}`);
+  const r = run({ root, apply: true });
+  assert.equal(r.code, 0, r.message);
+  const archive = fs.readFileSync(path.join(root, ARCHIVE), 'utf8');
+  for (const id of ['G-91', 'G-92']) {
+    const sec = archive.split(/\n(?=## G-)/).find(x => x.startsWith(`## ${id} `));
+    assert.ok(sec && sec.includes('同一个来源全文（提交 abc）'), `${id} 的来源没进归档`);
+  }
+});
+
+test('归档里已有同编号的节：只补缺的行，不新开一节（#227 审查 P2-05 第 2 轮）', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-slim-'));
+  fs.writeFileSync(path.join(root, 'LESSONS.md'), MERGED.replace(/^  - 升级：.*\n/m, '').replace('- 升级：〔文字〕已升级（2026-11-20，批）：某句话。', '- 升级：〔文字〕已升级。'));
+  assert.equal(run({ root, apply: true }).code, 0);
+  fs.writeFileSync(path.join(root, 'LESSONS.md'), fs.readFileSync(path.join(root, 'LESSONS.md'), 'utf8').replace('  - 来源：并入的来源 L-09（证据见归档）', '  - 来源：并入的来源 L-09（证据见归档）\n  - 升级：〔机检〕部分升级（2026-11-20，demo#1）：已做成用例。不覆盖：装回时检查。'));
+  const r = run({ root, apply: true });
+  assert.equal(r.code, 0, r.message);
+  const archive = fs.readFileSync(path.join(root, ARCHIVE), 'utf8');
+  assert.equal((archive.match(/^## G-96 /gm) || []).length, 1);
+  assert.ok(archive.includes('并入的 G-95 的升级：〔机检〕部分升级（2026-11-20，demo#1）'));
 });

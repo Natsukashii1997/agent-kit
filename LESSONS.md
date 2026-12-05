@@ -265,7 +265,7 @@
   - Hermes 网关的代理同时写进对应 profile 的 `.env`（`~/.hermes/.env`、`~/.hermes/profiles/<名>/.env`），以 `.env` 为准：网关启动时会把它读进进程环境并覆盖已有值，plist 被重写也不丢。只想重启进程、不想动 plist 时，用 `launchctl kickstart -k gui/<uid>/<label>`，不用 `hermes gateway restart`。
 - 来源：Hermes 亚古兽网关 2026-11-05（证据见归档）
 - 出现过的项目：Hermes 本机网关。
-- 升级：〔体检〕部分升级：已覆盖：数字分身每日巡检和 automation-checkup 查 Hermes 网关 plist 里两套代理变量齐不齐；缺口：别的 launchd 服务要加进 `proxy_labels` 才查，不验证代理通不通，重写 plist 要等第二天巡检才发现。（完整记录见归档）
+- 升级：〔体检〕部分升级：已覆盖：数字分身每日巡检和 automation-checkup 查 Hermes 网关 plist 里两套代理变量齐不齐；缺口：只核对 plist 里的变量名，不读变量值和实际进程环境，不验证代理通不通；别的 launchd 服务要加进 `proxy_labels` 才查；重写 plist 要等第二天巡检才发现。（完整记录见归档）
 - 触发：`HTTPS_PROXY`、`https_proxy`、`EnvironmentVariables`、`gateway install`
 
 ## G-20 Mac 睡眠时定时任务照样“在跑”，但慢到被自己的超时或租约强制中断（2026-11-07 新增）
@@ -631,7 +631,7 @@
     - 装回修好的钩子之前，列出每个 worktree 检出的钩子版本；还是旧版的，等它合进新 main 再装，或给它单独 `git config --worktree core.hooksPath <主目录>/scripts/hooks`（需 `extensions.worktreeConfig=true`）。
   - 来源：同 G-46（证据见归档）
   - 出现过的项目：my-skills 起步骨架、postpane。
-  - 升级：〔机检〕部分升级（2026-11-20，my-skills#116）：「从 worktree 推送」已做成骨架钩子测试里的用例，随 pre-push 必跑。不覆盖：装回时检查各 worktree 检出的钩子版本、真实仓库里的推送验收，这两步只能靠文字和本条提醒。2026-11-20 瘦身提案 S6（常浩批）并入本条。
+  - 升级：〔机检〕部分升级：「从 worktree 推送」已做成骨架钩子测试里的用例，随 pre-push 必跑。不覆盖：装回时检查各 worktree 检出的钩子版本、真实仓库里的推送验收，这两步只能靠文字和本条提醒。2026-11-20 瘦身提案 S6（常浩批）并入本条。
 - 出现过的项目：my-skills 起步骨架，以及装了它的 8 个仓库；postpane。
 - 升级：〔机检〕部分升级：已覆盖：推送前钩子转发到 agent-kit 共用实现的仓库，`git-hooks/pre-push.mjs` 先清 GIT_DIR 等变量，`tests/git-hooks.test.mjs` 有从 worktree 推送的真跑测试；缺口：husky、lefthook 等别的钩子框架，和自写的、会在钩子里起 git 子进程的脚本。（完整记录见归档）
 - 触发：`/scripts\/hooks\/pre-(push|commit)/`、`/GIT_DIR=/`、`core.hooksPath`
