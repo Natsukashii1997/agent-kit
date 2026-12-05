@@ -559,13 +559,23 @@ function checkRepoHooks({ config, env, home, run, dir }) {
     const oldCopies = [];
     const list = worktrees(repo, run);
     if (!list) warn.push(`${path.basename(repo)}：git worktree list 跑不起来，只查了主检出，别的 worktree 没查（查不全）`);
+    // 别的会话随时在建、删自己的 worktree：列出来时还在、查到一半没了的，跳过这处（它已经不存在，没有钩子要查），
+    // 不能让一处的 ENOENT 把整个体检和每周汇总带崩，也不能把「读不出」「目录不在」误报成钩子问题
+    const gone = (wt, i) => i > 0 && !fs.existsSync(wt.path);
     (list || [{ path: repo, branch: '' }]).forEach((wt, i) => {
+      try {
+        checkOne(wt, i);
+      } catch (err) {
+        if (!gone(wt, i)) throw err;
+      }
+    });
+    function checkOne(wt, i) {
       const rel = path.relative(fs.realpathSync(repo), fs.realpathSync(wt.path));
       const label = i === 0 ? path.basename(repo) : `${path.basename(repo)} 的 worktree ${rel.startsWith('..') ? wt.path : rel}（${wt.branch}）`;
       // --path：和 git 自己一样展开 ~/（#141 审查）
       // 退出码 1 是没设；别的非零是读不出来，不能当成没设（#141 审查 P2-02）
       const cfg = run('git', ['-C', wt.path, 'config', '--path', 'core.hooksPath']);
-      if (cfg.code !== 0 && cfg.code !== 1) return warn.push(`${label}：读不出 core.hooksPath（退出码 ${cfg.code}），这处没查（查不全）`);
+      if (cfg.code !== 0 && cfg.code !== 1) return gone(wt, i) || warn.push(`${label}：读不出 core.hooksPath（退出码 ${cfg.code}），这处没查（查不全）`);
       const hp = cfg.code === 0 ? cfg.stdout.trim() : '';
       if (!hp) {
         // 带钩子却没设：只看主检出，worktree 跟着主仓库的配置走
@@ -576,7 +586,7 @@ function checkRepoHooks({ config, env, home, run, dir }) {
       checked += 1;
       const hooksDir = path.resolve(wt.path, hp);
       if (hp === '/dev/null') return warn.push(`${label}：core.hooksPath 指向 /dev/null，钩子停用了（有意停用时可忽略）`);
-      if (!fs.existsSync(hooksDir) || !fs.statSync(hooksDir).isDirectory()) return noDir.push(i === 0 ? '主检出' : label.slice(path.basename(repo).length + ' 的 worktree '.length));
+      if (!fs.existsSync(hooksDir) || !fs.statSync(hooksDir).isDirectory()) return gone(wt, i) || noDir.push(i === 0 ? '主检出' : label.slice(path.basename(repo).length + ' 的 worktree '.length));
       const h = inspectGitHooks(hooksDir, wanted);
       if (!h.hooks.length) return fail.push(`${label}：core.hooksPath=${hp}，目录里没有 pre-push 和 commit-msg，钩子不跑`);
       if (h.missing.length) fail.push(`${label}：core.hooksPath=${hp}，目录里缺 ${h.missing.join('、')}，${h.missing.includes('pre-push') ? '推送前不查规则、不跑测试' : '修复提交不查「同类：」'}`);
@@ -586,7 +596,7 @@ function checkRepoHooks({ config, env, home, run, dir }) {
       if (i > 0 && !isFrozen && h.copies.length) oldCopies.push(label.slice(path.basename(repo).length + ' 的 worktree '.length));
       if (i === 0 && !isFrozen && (h.copies.length || fs.existsSync(path.join(wt.path, 'scripts', 'check-rules.mjs'))))
         warn.push(`${label}：${[...h.copies, ...(fs.existsSync(path.join(wt.path, 'scripts', 'check-rules.mjs')) ? ['scripts/check-rules.mjs'] : [])].join('、')} 还是仓库自己的副本，没换成转发到 agent-kit 共用实现（#133）`);
-    });
+    }
     if (oldCopies.length)
       warn.push(`${path.basename(repo)}：${oldCopies.length} 处 worktree 的钩子还是仓库自己的旧副本，从那里推送、提交跑的是旧版：${oldCopies.slice(0, 3).join('、')}${oldCopies.length > 3 ? ` 等 ${oldCopies.length} 处` : ''}（用完的可以清掉，还要用的先变基到 main）`);
     // 同一仓库里设了 core.hooksPath、检出里却没有那个目录的，合成一行：多是钩子进 main 之前开的旧 worktree，从那里推送、提交都不查

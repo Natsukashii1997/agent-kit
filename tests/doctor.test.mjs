@@ -647,3 +647,39 @@ test('originSlug：https、ssh、scp 写法都认成「所有者/仓库名」小
     'https://github.com:443.evil.example/Natsukashii1997/digital-twin.git',
   ]) assert.equal(originSlug(u), null, u);
 });
+
+test('仓库钩子：查到一半别的会话删掉了自己的 worktree，跳过这处，体检不崩也不报「查不全」', () => {
+  const home = fakeHome();
+  const dir = stateOf(home);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-work-'));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const r = path.join(work, 'kit');
+  spawnSync('git', ['init', '-q', '-b', 'main', r], { env });
+  fs.mkdirSync(path.join(r, 'scripts', 'hooks'), { recursive: true });
+  for (const h of ['pre-push', 'commit-msg']) fs.writeFileSync(path.join(r, 'scripts', 'hooks', h), fs.readFileSync(path.join(KIT, 'git-hooks', 'forward', h), 'utf8'), { mode: 0o755 });
+  spawnSync('git', ['-C', r, 'config', 'core.hooksPath', 'scripts/hooks'], { env });
+  spawnSync('git', ['-C', r, 'add', '.'], { env });
+  spawnSync('git', ['-C', r, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init'], { env });
+  const doctor = run => byName(runDoctor({ home, env: {}, dir, run, config: { workRoot: work, projectsFile: path.join(work, '没有.json') } }), '仓库钩子生效');
+  // when：在查哪一处的时候把 worktree 删掉（'main' 是查主检出时，删在算 worktree 路径之前；'self' 是查它自己的 core.hooksPath 时）
+  for (const when of ['main', 'self']) {
+    const wt = path.join(work, `wt-${when}`);
+    spawnSync('git', ['-C', r, 'worktree', 'add', '-q', '-b', `b-${when}`, wt], { env });
+    let gone = false;
+    // git 列出的是真实路径（macOS 的临时目录是 /private/var/…），按真实路径比
+    const at = when === 'main' ? fs.realpathSync(r) : fs.realpathSync(wt);
+    const racing = (cmd, args, opts) => {
+      if (!gone && args.includes('core.hooksPath') && args[1] === at) {
+        fs.rmSync(wt, { recursive: true, force: true });
+        gone = true;
+      }
+      return realRun(cmd, args, opts);
+    };
+    let res;
+    assert.doesNotThrow(() => { res = doctor(racing); }, `${when}：删掉的 worktree 不能让体检抛错`);
+    assert.ok(gone, `${when}：确实在体检途中删掉了`);
+    assert.equal(res.status, 'ok', `${when}：${res.detail.join('；')}`);
+    spawnSync('git', ['-C', r, 'worktree', 'prune'], { env });
+  }
+});
