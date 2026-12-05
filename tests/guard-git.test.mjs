@@ -182,6 +182,24 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     'rm -f /tmp/agent-*/autonomy.paused',
     'node --import data:text/javascript,1 x.js',
     'NODE_OPTIONS=--require=x node a.js',
+    // 第 8 轮：标准输入当脚本、模块和脚本名放得太宽、config 把 get 写进配置
+    "bash <<< 'git push origin feature'",
+    "bash -s <<< 'gh pr merge 12'",
+    "python3 /dev/stdin <<'EOF'\nimport os\nos.unlink('autonomy.paused')\nEOF",
+    'bash /dev/stdin',
+    'node /dev/fd/0',
+    'python3 /proc/self/fd/0',
+    'python3 -m pip install some-package',
+    'python3 -m pip uninstall some-package',
+    'python3 -m venv /tmp/test-env',
+    'python3 -Im pip install x',
+    'npm run deploy',
+    'pnpm run deploy',
+    'yarn run deploy',
+    'yarn deploy',
+    'node --run deploy',
+    'node --run=deploy',
+    'git config core.sshCommand get',
   ];
   for (const cmd of landing) {
     const r = decide(cmd, paused);
@@ -203,12 +221,15 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     'find . -name "*.mjs" -type f', 'git log --oneline -3', 'git -C /x status', 'git diff --stat', 'git grep -n foo',
     'gh auth token', 'gh auth setup-git', 'gh extension search x', 'gh discussion list', 'gh agent-task list', 'gh licenses', 'gh co 12',
     'git config user.name', 'git config --get remote.origin.url', 'git config --list', 'git config get user.email', 'eval eval eval git status',
-    // 第 7 轮换成只读清单后仍放行的：本地脚本和测试、看文件、安全的环境变量、heredoc 喂给 shell 的
+    // 第 7 轮换成许可清单后仍放行的：本地脚本和测试、看文件、安全的环境变量、heredoc 喂给 shell 的
     'python3 -m pytest', 'python3 scripts/check.py', 'npm run lint', 'cat a.txt | grep x | head -3', 'LANG=C git status', 'git add -A', 'git switch -c claude/x',
     'git remote -v', 'git worktree list', 'jq .name package.json', 'bash scripts/x.sh', 'bash <<EOF\ngit status\nEOF',
+    // 第 8 轮的对照：测试检查类的模块和脚本名照常放行；node、python 只看被执行的脚本，参数里的文件名不算（AK215-P2-07）
+    'python3 -m pytest', 'python3 -m unittest discover', 'npm run lint', 'npm run test:unit', 'pnpm run check', 'yarn test', 'node --run test', 'npm view x',
+    'git config get user.email', 'git config list', 'node scripts/check.mjs merge_act.py', 'python3 scripts/x.py install.mjs --apply', 'node scripts/x.mjs owner-ledger.mjs resume',
   ];  for (const cmd of harmless)
     assert.equal(decide(cmd, paused), null, cmd);
-  // 只读清单外的一律拦（第 7 轮起）：这些本身未必危险，但暂停期间用不上，也不再一条条分析它们能不能执行别的程序
+  // 许可清单外的一律拦（第 7 轮起）：这些本身未必危险，但暂停期间用不上，也不再一条条分析它们能不能执行别的程序
   const outside = [
     'corepack pnpm test', "awk '{ print $1 }' a.txt", "sed -n '1,5p' a.txt", 'rm -rf dist', 'mv a.txt b.txt', 'ls | xargs wc -l', 'xargs git log --oneline',
     'caffeinate bash -c "npm test"', 'git rebase main', 'git fetch origin', 'git clone https://github.com/o/r.git', 'git pull --ff-only', 'curl https://example.com',
@@ -216,7 +237,7 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     'echo "$(git rev-parse HEAD)"', "echo '$(gh pr merge 12)'", 'echo $((1 + 2))', 'cat x | bash', 'node <<EOF\nconsole.log(1)\nEOF', 'git remote add x y', 'git config core.pager x',
   ];
   for (const cmd of outside) assert.equal(decide(cmd, paused)?.decision, 'deny', cmd);
-  assert.match(decide('rm -rf dist', paused).reason, /「rm（不在暂停期间放行的只读清单里）」/);
+  assert.match(decide('rm -rf dist', paused).reason, /「rm（不在暂停期间许可的命令清单里）」/);
   // 多段 heredoc 共用同一个状态：第一段按下暂停，第二段的推送也拦（第 6 轮）
   assert.match(decide('bash <<A\nnode tools/owner-ledger.mjs pause x\nA\nbash <<B\ngit push\nB', onBranch('claude/x'))?.reason || '', /这条命令里刚按下暂停/);
   // 没暂停时嵌套再深也照旧不管

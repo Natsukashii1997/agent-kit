@@ -42,6 +42,8 @@ test('档位只认备注栏开头：定了什么里讨论档位、备注中间�
     '| 2026-12-06 | 日志级别 | 无截图 | 档位：待定 |',
   ].join('\n'));
   assert.deepEqual(rows.map(r => r.tier), ['锁定', '锁定', '锁定', '锁定', '默认值', '锁定', '默认值', '锁定']);
+  // 没写档位的才列为建议降级；写了但认不出（默认值值得商量、档位：待定）的是明确锁定，不建议降
+  assert.deepEqual(rows.map(r => r.suggest), [true, true, false, false, false, false, false, false]);
   assert.deepEqual(parseDecided('| 日期 | 定了什么 |\n|---|---|\n| 2026-12-06 | 档位：默认值 |').map(r => r.tier), ['锁定']);
 });
 

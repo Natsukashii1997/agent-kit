@@ -18,14 +18,16 @@
 // 看不到内容的 GraphQL 请求（查询写在文件里、变量里）一律拦：自动合并在命令之后才真正合，合的可能是之后推上来的没核对过的版本。
 // 判定在 git-hooks/change-guard.mjs 的 mergeCheck。读不到 PR、找不到本地仓库、核对本身出错，一律拦下（合并宁可拦错）；
 // 不经会话的合并（飞书卡片、合并官巡视补合）由合并执行器自己调同一个判定。
-// 全局暂停（#211）：状态目录里有 autonomy.paused 时，经 Bash 的命令只放行一张只读清单，其余一律拒绝（第 7 轮起；之前按危险写法挑着拦，补不完）：
-//   放行：只读查看（echo、cat、grep、ls、head、tail、diff、jq 等；find 不带 -exec / -delete，rg 不带 --pre）；
+// 全局暂停（#211）：状态目录里有 autonomy.paused 时，经 Bash 的命令只放行一张许可清单，其余一律拒绝（第 7 轮起；之前按危险写法挑着拦，补不完）：
+//   放行：查看文件（echo、cat、grep、ls、head、tail、diff、jq 等；find 不带 -exec / -delete，rg 不带 --pre）；
 //     git 的查看和本地提交（status、log、diff、show、add、commit、branch、checkout 等；不带 -c 这类全局选项、不带 ext:: 地址，config 只读，
-//     remote 只看，worktree 只 list）；gh 认得的只读动词和 gh api 的 GET（graphql 只放行命令行里写着完整 query 的）；
-//     node / python 跑脚本文件（不放行 -e、-c 这类内联代码、从标准输入读代码、--import data:）；npm / pnpm / yarn 的 test、run、ls 这类；
-//     bash -c（里面那条照样判断）、bash 跑脚本文件、heredoc 喂给 shell 的（正文照样判断）。
-//   拒绝：清单外的一切，包括 xargs、sed、awk、rm、mv、curl、npx、git fetch / clone / push、带命令替换 $( … ) 的、命令前面设了
-//     LANG、TZ、AGENT_KIT_* 这类之外的环境变量的、嵌套超过三层的。合并执行器、装机、发布、owner-ledger.mjs resume 拦下时说得出动作名。
+//     remote 只看，worktree 只 list）；gh 认得的不写远端的动词和 gh api 的 GET（graphql 只放行命令行里写着完整 query 的）；
+//     node / python 跑普通的脚本文件（不放行内联代码、-、/dev/stdin 这类标准输入、--import data:）、node --test、python -m pytest / unittest；
+//     npm / pnpm / yarn 的 test、查看和 test、lint、check 这类名字的脚本；bash -c（里面那条照样判断）、bash 跑普通脚本文件、
+//     heredoc 喂给 shell 的（正文照样判断）。
+//   拒绝：清单外的一切，包括 xargs、sed、awk、rm、mv、curl、npx、git fetch / clone / push、python -m pip、npm run deploy、带命令替换 $( … ) 的、
+//     here-string（<<<）、命令前面设了 LANG、TZ、AGENT_KIT_* 这类之外的环境变量的、嵌套超过三层的。合并执行器、装机、发布、
+//     owner-ledger.mjs resume 拦下时说得出动作名；node、python 只看被执行的那个脚本，参数里出现这些文件名不算。
 // 开关那个位置有东西但读不出（成了目录、开关或状态目录成了指向空处的符号链接等）时按暂停处理。同一条命令里先 pause 的，后面几段按暂停算。
 // 它防的是什么：没收到暂停消息、照常干活的会话。它不是沙箱，下面这些拦不住，硬保证要靠落地点自己读开关（合并执行器 digital-twin#479）：
 //   只在每次 Bash 调用开始前查一次，已经在跑的长命令不会被打断；只管 Bash，Edit / Write 和各种连接器工具不经过这里；
@@ -199,12 +201,13 @@ function ghAction(tokens) {
   if (group === 'pr' && verb === 'create') return '开 PR';
   return group === 'release' ? '发布' : 'GitHub 远端写操作';
 }
-// ---- 全局暂停：只放行一张只读清单（#216 第 7 轮换的前提）----
+// ---- 全局暂停：只放行一张许可清单（#216 第 7 轮换的前提）----
 // 前几轮是「照常放行，挑出认得的危险写法拦」：xargs sh -c、git -ccore.sshCommand=…、sed '1!e'、python -c 里的 os.replace、
 // 通配符撞上符号链接……每个工具都藏着执行别的程序的口子，补一轮漏一轮。现在反过来：暂停期间只放行看文件、查 git 和 gh 状态、
 // 本地提交、跑本地脚本和测试这几类，清单外一律拦。暂停本来就是让会话停手、等常浩回话，用不上别的命令。
-// 只读查看命令：参数只是文字，不会去执行别的程序（find、rg 下面另查几个会执行的参数）
-const READ_ONLY = new Set([
+// 暂停许可的查看命令：参数只是文字，不会去执行别的程序（find、rg 下面另查几个会执行的参数）。不是严格只读：重定向能写文件，
+// 但写不掉开关（空的开关也算暂停），写了脚本再执行属于已接受的边界
+const PAUSE_ALLOWED = new Set([
   'echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'head', 'tail', 'wc', 'diff', 'file', 'stat', 'which', 'pwd', 'cd', 'test', '[', 'true', 'false',
   'date', 'uniq', 'cut', 'tr', 'jq', 'basename', 'dirname', 'realpath', 'du', 'df', 'ps', 'whoami', 'uname', 'id', 'find', 'sleep', 'set', 'unset', 'export',
 ]);
@@ -218,7 +221,9 @@ const PAUSE_GIT = new Set([
   'check-ignore', 'version',
 ]);
 const GIT_SAFE_GLOBAL = new Set(['--no-pager', '-P', '--paginate', '--no-optional-locks', '--literal-pathspecs', '--no-replace-objects']);
-const GIT_CONFIG_READ = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--get-color', '--get-colorbool', '--list', '-l', 'get', 'list']);
+// git config 的读：带 --get / --list 这类读选项，或新写法第一个位置参数是 get / list，或旧写法只写一个键名。
+// get、list 只认第一个位置参数：git config core.sshCommand get 是把 get 写进配置
+const GIT_CONFIG_READ = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--get-color', '--get-colorbool', '--list', '-l']);
 const GIT_CONFIG_WRITE = /^(?:--(?:add|replace-all|unset|unset-all|rename-section|remove-section|edit)|-e|set|unset|rename-section|remove-section|edit)$/;
 function pausedGit(tokens) {
   let i = 1;
@@ -235,7 +240,7 @@ function pausedGit(tokens) {
   if (sub === 'grep' && args.some(a => /^(?:-O|--open-files-in-pager)/.test(a))) return 'git grep -O（会执行别的程序）';
   if (sub === 'config') {
     const positional = args.filter(a => !a.startsWith('-'));
-    const read = !args.some(a => GIT_CONFIG_WRITE.test(a)) && (args.some(a => GIT_CONFIG_READ.has(a)) || positional.length <= 1);
+    const read = !args.some(a => GIT_CONFIG_WRITE.test(a)) && (args.some(a => GIT_CONFIG_READ.has(a)) || ['get', 'list'].includes(positional[0]) || positional.length <= 1);
     return read ? null : 'git 改配置（可能改它执行别的程序的方式）';
   }
   const verb = args.find(a => !a.startsWith('-'));
@@ -243,22 +248,51 @@ function pausedGit(tokens) {
   if (sub === 'worktree' && verb !== 'list') return 'git worktree 改工作目录';
   return null;
 }
-// 本地脚本（node、python 跑仓库里的文件）放行：脚本文件里写什么按边界不分析。内联代码、从标准输入或地址读代码的不放行
+// 本地脚本（node、python 跑仓库里的文件）放行：脚本文件里写什么按边界不分析。
+// 内联代码、从标准输入读代码（-、/dev/stdin、/dev/fd/0 这类，或不是普通文件的路径）、从地址加载代码的不放行
 const RUNNERS = new Set(['node', 'python', 'python3']);
 const isRedirect = t => /^\d*[<>]|^&>/.test(t);
-function pausedRunner(cmd, tokens) {
+const REDIRECT_ALONE = /^\d*(?:<|>|>>|<<<?|&>|>&|<&)$/;
+// 位置参数指向的不是普通文件：标准输入的别名、设备、管道、目录。路径还不存在的照普通文件算（跑不起来，也没有害处）
+function notPlainFile(arg, cwd) {
+  if (arg === '-' || /^\/(?:dev|proc)\//.test(arg)) return true;
+  try {
+    return !fs.statSync(path.resolve(cwd || '.', arg)).isFile();
+  } catch {
+    return false;
+  }
+}
+// 暂停期间能跑的 package.json 脚本和 python 模块：只认测试、检查这几类名字（脚本内容按已有配置的边界不分析）
+const SCRIPT_OK = /^(?:test|tests|lint|check|typecheck|verify)(?::[\w:.-]+)?$/;
+const PY_MODULE_OK = new Set(['pytest', 'unittest']);
+function pausedRunner(cmd, tokens, cwd) {
   const py = cmd !== 'node';
   for (let i = 1; i < tokens.length; i++) {
     const t = tokens[i];
     if (isRedirect(t)) {
-      if (/^\d*(?:<|>|>>|<<<?|&>)$/.test(t)) i++;
+      if (REDIRECT_ALONE.test(t)) i++;
       continue;
     }
-    if (t === '-') return '解释器从标准输入读代码';
-    if (!t.startsWith('-')) return null; // 第一个位置参数是脚本文件
+    if (t === '-' || !t.startsWith('-')) {
+      // 第一个位置参数是脚本文件。合并执行器、装机、解除暂停只认它是被执行的那个脚本，不看后面的参数文字
+      if (notPlainFile(t, cwd)) return '解释器从标准输入或不是普通文件的路径读代码';
+      const name = path.basename(t);
+      const rest = tokens.slice(i + 1);
+      if (name === 'merge_act.py') return '交合并执行器';
+      if ((name === 'install.mjs' || name === 'global-instructions.mjs') && rest.includes('--apply')) return '装机';
+      if (name === 'owner-ledger.mjs' && rest.includes('resume')) return '解除暂停';
+      return null;
+    }
     if (py ? /^-[A-Za-z]*c/.test(t) : /^--(?:eval|print)(?:=|$)|^-[A-Za-z]*[ep]/.test(t)) return '解释器内联代码';
-    if (py && t === '-m') return null;
-    if (!py && (t === '--test' || t === '--run' || t.startsWith('--run='))) return null;
+    if (py && /^-[A-Za-z]*m/.test(t)) {
+      const mod = t.endsWith('m') ? tokens[i + 1] : t.slice(t.indexOf('m') + 1);
+      return PY_MODULE_OK.has(mod) ? null : `python -m ${mod ?? ''}（暂停期间只放行 pytest、unittest）`;
+    }
+    if (!py && t === '--test') return null;
+    if (!py && /^--run(?:=|$)/.test(t)) {
+      const name = t.includes('=') ? t.slice(6) : tokens[i + 1];
+      return SCRIPT_OK.test(name ?? '') ? null : `node --run ${name ?? ''}（暂停期间只放行测试、检查类脚本）`;
+    }
     if (!py && /^--(?:import|loader|experimental-loader)(?:=|$)/.test(t)) {
       const v = t.includes('=') ? t.slice(t.indexOf('=') + 1) : tokens[++i];
       if (!v || /^(?:data|https?):/.test(v)) return '解释器从地址加载代码';
@@ -268,36 +302,43 @@ function pausedRunner(cmd, tokens) {
   }
   return '解释器没有脚本文件（会从标准输入读代码）';
 }
+// 包管理器：test 放行；run / run-script 只放行测试、检查类脚本名；ls、view 这类查看放行
 const PKG = new Set(['npm', 'pnpm', 'yarn']);
-const PKG_OK = new Set(['test', 't', 'run', 'run-script', 'ls', 'list', 'view', 'info', 'outdated', 'why', '-v', '--version']);
+const PKG_LOOK = new Set(['test', 't', 'ls', 'list', 'view', 'info', 'outdated', 'why', '-v', '--version']);
+function pausedPkg(cmd, tokens) {
+  const [verb, name] = tokens.slice(1).filter(t => !t.startsWith('-') || t === '-v' || t === '--version');
+  if (PKG_LOOK.has(verb)) return null;
+  if ((verb === 'run' || verb === 'run-script') && SCRIPT_OK.test(name ?? '')) return null;
+  return `${cmd} ${[verb, name].filter(Boolean).join(' ')}（暂停期间包管理器只放行 test、查看和测试检查类脚本）`;
+}
 // 参数只是文字的命令不看参数里的字眼（echo merge_act.py 不算），其余命令参数里出现落地入口就算，不猜哪个参数才是被执行的脚本
 function scanned(tokens) {
-  if (READ_ONLY.has(path.basename(tokens[0]))) return null;
+  if (PAUSE_ALLOWED.has(path.basename(tokens[0]))) return null;
   const names = new Set(tokens.map(t => path.basename(t)));
   const has = (...xs) => xs.some(x => names.has(x));
   return { names, has, arg: (...xs) => xs.some(x => tokens.includes(x)) };
 }
-// 暂停期间这一段拦不拦：拦就返回动作名，放行返回 null。先认几个有名字的落地入口，拦下时说得出是什么动作；其余看在不在只读清单里
-export function landingAction(tokens) {
+// 暂停期间这一段拦不拦：拦就返回动作名，放行返回 null。先认几个有名字的落地入口，拦下时说得出是什么动作；其余看在不在许可清单里
+export function landingAction(tokens, cwd) {
   if (!tokens.length) return null;
   const cmd = path.basename(tokens[0]);
   if (cmd === 'git') return pausedGit(tokens);
   if (cmd === 'gh') return ghAction(tokens);
+  if (RUNNERS.has(cmd)) return pausedRunner(cmd, tokens, cwd);
   const s = scanned(tokens);
   if (s?.has('merge_act.py')) return '交合并执行器';
   if (s?.has('install.mjs', 'global-instructions.mjs') && s.arg('--apply')) return '装机';
   if (s?.has('owner-ledger.mjs') && s.arg('resume')) return '解除暂停';
   if (s?.has('npm', 'pnpm', 'yarn', 'bun') && s.arg('publish')) return '发布';
   if (s?.has('launchctl') && s.arg('load', 'bootstrap', 'kickstart', 'enable')) return '装载后台任务';
-  if (READ_ONLY.has(cmd)) {
+  if (PAUSE_ALLOWED.has(cmd)) {
     if (cmd === 'find' && tokens.some(t => FIND_ACTS.has(t))) return 'find 带执行或删除参数';
     if (cmd === 'rg' && tokens.some(t => /^--pre(?:=|$)/.test(t))) return 'rg --pre（会执行别的程序）';
     if (cmd === 'export' && tokens.slice(1).some(t => !t.startsWith('-') && !SAFE_ENV.test(t))) return 'export 了可能改变命令执行方式的环境变量';
     return null;
   }
-  if (RUNNERS.has(cmd)) return pausedRunner(cmd, tokens);
-  if (PKG.has(cmd)) return PKG_OK.has(tokens[1]) ? null : `${cmd} ${tokens[1] ?? ''}（暂停期间包管理器只放行 test、run、ls 这类）`.replace(' （', '（');
-  return `${cmd}（不在暂停期间放行的只读清单里）`;
+  if (PKG.has(cmd)) return pausedPkg(cmd, tokens);
+  return `${cmd}（不在暂停期间许可的命令清单里）`;
 }
 // 这一段是不是在按下暂停（owner-ledger.mjs pause …）：同一条命令里它后面的几段按暂停算
 const startsPause = tokens => {
@@ -433,6 +474,8 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
     const deny = act => ({ decision: 'deny', reason: pausedReason(act, state.paused) });
     // 暂停期间带命令替换的一律不放行：引号、转义的组合太多，解析错一处就漏掉里面的命令（第 7 轮）
     if (state.paused !== null && /\$\(|`|[<>]\(/.test(segment)) return deny('带命令替换的命令（$( … )、` … `、<( … )）');
+    // here-string（<<< '…'）把一段文字直接喂给命令的标准输入，喂给 shell 和解释器就是代码，暂停期间一律不放行（第 8 轮）
+    if (state.paused !== null && segment.includes('<<<')) return deny('here-string（<<<）喂进去的内容');
     // 命令替换 $( … )、` … ` 里的命令先于这一段执行，先判断它们（没暂停时的强推、合并检查也靠这一步）
     for (const body of substitutions(segment)) {
       const inner = nested(body, dirNow);
@@ -454,22 +497,29 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
       continue;
     }
     // bash -c "…"、sh -c "…"：拆出里面那条命令再判断。写在别的命令后面的（caffeinate bash -c …）也拆
-    const si = !tokens.length || READ_ONLY.has(path.basename(tokens[0])) ? -1 : tokens.findIndex(t => SHELLS.has(path.basename(t)));
+    const si = !tokens.length || PAUSE_ALLOWED.has(path.basename(tokens[0])) ? -1 : tokens.findIndex(t => SHELLS.has(path.basename(t)));
     if (si >= 0) {
       const i = tokens.findIndex((t, k) => k > si && /^-[a-z]*c[a-z]*$/.test(t));
       const inner = i > 0 && tokens[i + 1] !== undefined ? nested(tokens[i + 1], dirNow) : null;
       if (inner) return inner;
       if (si === 0) {
         // 暂停期间 shell 只放行 -c（里面那条已判断）、跑脚本文件、heredoc 喂进去的（正文已判断）；从管道读命令的看不到内容
-        const script = tokens.slice(1).some(t => !t.startsWith('-') && !isRedirect(t));
-        if (state.paused !== null && i < 0 && !script && !segment.includes('<<')) return deny('shell 从标准输入读命令');
+        let script;
+        for (let k = 1; k < tokens.length && script === undefined; k++) {
+          if (isRedirect(tokens[k])) k += REDIRECT_ALONE.test(tokens[k]) ? 1 : 0;
+          else if (tokens[k] === '-' || !tokens[k].startsWith('-')) script = tokens[k];
+        }
+        if (state.paused !== null && i < 0) {
+          if (script !== undefined && notPlainFile(script, dirNow)) return deny('shell 从标准输入或不是普通文件的路径读命令');
+          if (script === undefined && !/<<(?!<)/.test(segment)) return deny('shell 从标准输入读命令');
+        }
         continue;
       }
     }
     if (tokens.length && startsPause(tokens)) state.paused ??= '这条命令里刚按下暂停';
     if (state.paused !== null) {
       if (envs.some(t => !SAFE_ENV.test(t))) return deny('命令前面设了可能改变执行方式的环境变量');
-      const act = landingAction(tokens);
+      const act = landingAction(tokens, dirNow);
       if (act) return deny(act);
     }
     const merging = mergeTarget(tokens);

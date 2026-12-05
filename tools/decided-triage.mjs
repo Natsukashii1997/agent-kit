@@ -19,13 +19,14 @@ const NO_SHOT = /^(?:无|没有|—|-|n\/a)?$|^无截图|^无（|^无\(/i;
 const CANDIDATE = /目标用户|定位|收费|定价|对外|业务流程|核心流程|产品方向/;
 
 // 正式登记的档位：只认备注栏开头的「档位：锁定」或「档位：默认值」；别处出现的（定了什么里讨论档位格式、备注中间提到）不算。
-// 备注里每一处「档位：」都要认得、而且说法一样才生效：有第二处说法不同、或值认不出（档位：待定）的，按锁定
+// 备注里每一处「档位：」都要认得、而且说法一样才生效：有第二处说法不同、或值认不出（档位：待定）的，按锁定，而且不列为建议降级
 const DECL = /档位\s*[：:]\s*([^\s，,。．.；;、（(）)]*)/g;
 function explicitTier(note) {
   if (!/^档位\s*[：:]/.test(note)) return undefined;
   const values = [...note.matchAll(DECL)].map(m => m[1]);
   const first = values[0];
-  if (first !== '锁定' && first !== '默认值') return undefined;
+  // 写了档位、但值认不出（档位：待定）：算明确写了锁定，不当成没写，也就不进建议降级名单
+  if (first !== '锁定' && first !== '默认值') return '锁定';
   return values.every(v => v === first) ? first : '锁定';
 }
 
