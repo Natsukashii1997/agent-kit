@@ -29,16 +29,30 @@ export function stateDir(env = process.env, platform = process.platform, home = 
 export const PAUSE_FILE = 'autonomy.paused';
 export function pauseNote(dir = stateDir()) {
   const file = path.join(dir, PAUSE_FILE);
+  const broken = err => `暂停开关读不出（${err}），没法确认有没有暂停，按暂停处理`;
   try {
     return fs.readFileSync(file, 'utf8').trim();
   } catch (err) {
-    let there = err.code !== 'ENOENT';
-    if (!there)
+    if (err.code !== 'ENOENT') return broken(err.code || err.message);
+  }
+  // 读到 ENOENT：往上找最近一个确实存在的路径。它是正常目录，才说明开关确实不在；
+  // 是指向空处的符号链接（开关本身或状态目录被换成了空链接）、或不是目录，说明路径坏了，按暂停算
+  for (let p = path.resolve(file); ; p = path.dirname(p)) {
+    let st;
+    try {
+      st = fs.lstatSync(p);
+    } catch {
+      if (p === path.dirname(p)) return null;
+      continue;
+    }
+    if (p === path.resolve(file)) return broken('开关是指向空处的符号链接');
+    if (st.isSymbolicLink()) {
       try {
-        fs.lstatSync(file);
-        there = true;
+        if (fs.statSync(p).isDirectory()) return null;
       } catch {}
-    return there ? `暂停开关读不出（${err.code || err.message}），没法确认有没有暂停，按暂停处理` : null;
+      return broken(`${p} 是指向空处的符号链接`);
+    }
+    return st.isDirectory() ? null : broken(`${p} 不是目录`);
   }
 }
 
@@ -134,21 +148,41 @@ export function segments(command) {
 }
 
 // 从 open（指向 ( { 或 `）找到配对的收尾位置；找不到就到末尾。
+// 引号里的括号不算（$(printf ')'; x) 的第一个 ) 是文字），反斜杠转义的不算，里面再套的 $( … ) 和 ` … ` 整段跳过。
 export function closeOf(s, open) {
   const o = s[open];
   if (o === '`') {
-    const j = s.indexOf('`', open + 1);
-    return j === -1 ? s.length - 1 : j;
+    for (let j = open + 1; j < s.length; j++) {
+      if (s[j] === '\\') j++;
+      else if (s[j] === '`') return j;
+    }
+    return s.length - 1;
   }
   const c = o === '(' ? ')' : '}';
   let depth = 0;
+  let quote = null;
   for (let j = open; j < s.length; j++) {
-    if (s[j] === '\\') {
+    const ch = s[j];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '\\') {
       j++;
       continue;
     }
-    if (s[j] === o) depth++;
-    else if (s[j] === c && --depth === 0) return j;
+    if (ch === '`') {
+      j = closeOf(s, j);
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === '$' && (s[j + 1] === '(' || s[j + 1] === '{')) j = closeOf(s, j + 1);
+      continue;
+    }
+    if (ch === "'" || ch === '"') quote = ch;
+    else if (ch === o) depth++;
+    else if (ch === c && --depth === 0) return j;
   }
   return s.length - 1;
 }

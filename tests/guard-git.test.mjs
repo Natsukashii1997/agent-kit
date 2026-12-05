@@ -139,6 +139,37 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     'gh auth refresh',
     'gh extension browse',
     'gh copilot',
+    // 第 6 轮：包装命令后面的命令按它自己的专项检查判断；xargs 的路径从标准输入来，看不到
+    `printf '%s\\0' "$HOME/Library/Application Support/agent-kit" | xargs -0 rm -rf`,
+    'xargs find . -delete',
+    "xargs awk 'BEGIN { system(\"gh pr merge 12\") }'",
+    "xargs sh -c 'gh pr merge 12'",
+    'caffeinate bash -c "gh pr merge 12"',
+    'caffeinate git push',
+    // 内联代码：php -r、写在一起的 -c、deno eval
+    `php -r 'system("gh pr merge 12");'`,
+    `python3 -c"import os; os.system('gh pr merge 12')"`,
+    `deno eval "new Deno.Command('gh').spawn()"`,
+    // 命令替换里带引号的括号
+    `echo "$(printf '%s' ')'; gh pr merge 12)"`,
+    // git 能执行别的程序的入口
+    `git config --global core.sshCommand 'sh -c "gh pr merge 12"' && git fetch ssh://example.invalid/repo.git`,
+    "git config alias.x '!gh pr merge 12'",
+    "git fetch 'ext::sh -c gh%20pr%20merge%2012'",
+    'git clone ext::x y',
+    "git fetch --upload-pack='gh pr merge 12' origin",
+    'git ls-remote --upload-pack=x origin',
+    'git clone -u x a b',
+    'git clone -c core.sshCommand=x a b',
+    "git grep -O'sh -c x' foo",
+    "GIT_SSH_COMMAND='gh pr merge 12' git fetch origin",
+    'export GIT_SSH_COMMAND=x; git fetch origin',
+    'env GIT_PAGER=x git log',
+    // GNU sed 的 e 命令
+    "sed -n '1e gh pr merge 12' a.txt",
+    "sed 's/x/gh pr merge 12/e' a.txt",
+    // 嵌套超过三层：暂停时按看不出会做什么拒绝
+    'eval eval eval eval git status',
   ];
   for (const cmd of landing) {
     const r = decide(cmd, paused);
@@ -161,9 +192,18 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     'find . -name "*.mjs" -type f', "awk '{ print $1 }' a.txt", "awk '$1 > 0 || $2 > 0' a.txt", 'git log --oneline -3', 'git -C /x status', 'git rebase main', 'git diff --stat',
     'python3 -c "print(1 + 1)"', 'node -e "console.log(1)"', 'echo "$(git rev-parse HEAD)"', "echo '$(gh pr merge 12)'", 'echo $((1 + 2))', 'rm -rf dist', 'rm -f /tmp/x.log', 'mv a.txt b.txt',
     'gh auth status', 'gh auth token', 'gh auth setup-git', 'gh extension search x', 'gh discussion list', 'gh agent-task list', 'gh licenses', 'gh co 12',
+    // 第 6 轮的对照
+    'ls | xargs wc -l', 'find . -name x | xargs grep foo', 'xargs git log --oneline', 'caffeinate bash -c "npm test"', `php -r 'echo 1;'`, `deno eval "console.log(1)"`,
+    `echo "$(printf '%s' ')'; git rev-parse HEAD)"`, 'git config user.name', 'git config --get remote.origin.url', 'git config --list', 'git config get user.email',
+    'git fetch origin', 'git clone https://github.com/o/r.git', 'git pull --ff-only', 'git grep -n foo', "sed -n '1,5p' a.txt", "sed 's/a/b/g' a.txt", "sed -e 's/e/f/' -e '/x/d' a.txt",
+    'GIT_TRACE=1 git status', 'eval eval eval git status',
   ];
   for (const cmd of harmless)
     assert.equal(decide(cmd, paused), null, cmd);
+  // 多段 heredoc 共用同一个状态：第一段按下暂停，第二段的推送也拦（第 6 轮）
+  assert.match(decide('bash <<A\nnode tools/owner-ledger.mjs pause x\nA\nbash <<B\ngit push\nB', onBranch('claude/x'))?.reason || '', /这条命令里刚按下暂停/);
+  // 没暂停时嵌套再深也照旧不管
+  assert.equal(decide('eval eval eval eval git status', onBranch('claude/x')), null);
   // 命令替换里按下的暂停，外层后面几段也算（第 5 轮）
   assert.match(decide('echo "$(node tools/owner-ledger.mjs pause 越权)" && gh pr merge 12', onBranch('claude/x'))?.reason || '', /这条命令里刚按下暂停/);
   // 同一条命令里先按暂停再做落地动作（1.3）：后面几段按暂停算；暂停前面的那一段不受影响
@@ -467,6 +507,36 @@ test('暂停时：删除、移动、改链接动到开关文件、状态目录�
     if (before === undefined) delete process.env.AGENT_KIT_STATE_DIR;
     else process.env.AGENT_KIT_STATE_DIR = before;
   }
+});
+
+test('暂停时：已有的符号链接指到状态目录，经它删开关也拦（第 6 轮）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-alias-'));
+  const state = path.join(dir, 'agent-kit');
+  fs.mkdirSync(state);
+  fs.writeFileSync(path.join(state, 'autonomy.paused'), 'x');
+  fs.symlinkSync(state, path.join(dir, 'x'));
+  const before = process.env.AGENT_KIT_STATE_DIR;
+  process.env.AGENT_KIT_STATE_DIR = state;
+  try {
+    const paused = { cwd: dir, currentBranch: () => 'claude/x', leakedCommits: () => null, paused: '测试' };
+    for (const cmd of ['rm -rf x/*', 'rm -f x/autonomy.*', 'rm -rf x/', 'mv x/* /tmp/'])
+      assert.equal(decide(cmd, paused)?.decision, 'deny', cmd);
+    fs.mkdirSync(path.join(dir, 'other'));
+    assert.equal(decide('rm -rf other/*', paused), null);
+  } finally {
+    if (before === undefined) delete process.env.AGENT_KIT_STATE_DIR;
+    else process.env.AGENT_KIT_STATE_DIR = before;
+  }
+});
+
+test('状态目录本身被换成指向空处的符号链接：按暂停算；状态目录确实还没建：不算暂停（第 6 轮）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-statelink-'));
+  fs.symlinkSync(path.join(dir, '不存在'), path.join(dir, 'agent-kit'));
+  assert.match(pauseNote(path.join(dir, 'agent-kit')), /指向空处的符号链接.*按暂停处理/);
+  assert.equal(pauseNote(path.join(dir, '还没建', 'agent-kit')), null);
+  fs.mkdirSync(path.join(dir, 'real'));
+  fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'ok-link'));
+  assert.equal(pauseNote(path.join(dir, 'ok-link')), null);
 });
 
 test('开关被换成指向空处的符号链接：按暂停算，不当成没有开关（第 5 轮）', () => {

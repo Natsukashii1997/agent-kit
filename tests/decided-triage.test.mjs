@@ -29,6 +29,19 @@ test('没有截图列的登记表：整表仍是锁定，只列为建议降级�
   assert.deepEqual(rows.map(r => [r.what, r.tier, r.suggest]), [['用 A 做法', '锁定', true]]);
 });
 
+test('档位只认备注栏开头：定了什么里讨论档位、备注中间提到、没有备注栏、两处说法冲突，都保持锁定（第 6 轮）', () => {
+  const head = '| 日期 | 定了什么 | 基线截图 | 备注 |\n|---|---|---|---|\n';
+  const rows = parseDecided(head + [
+    '| 2026-12-06 | 讨论「档位：默认值」字段的格式，尚未批准 | 无截图 | 等待常浩确认 |',
+    '| 2026-12-06 | 日志格式 | 无截图 | 等批准后改成档位：默认值 |',
+    '| 2026-12-06 | 日志保留 | 无截图 | 档位：默认值。后来改回档位：锁定 |',
+    '| 2026-12-06 | 日志轮转 | 无截图 | 档位：默认值值得商量 |',
+    '| 2026-12-06 | 日志位置 | 无截图 | 档位:默认值 |',
+  ].join('\n'));
+  assert.deepEqual(rows.map(r => r.tier), ['锁定', '锁定', '锁定', '锁定', '默认值']);
+  assert.deepEqual(parseDecided('| 日期 | 定了什么 |\n|---|---|\n| 2026-12-06 | 档位：默认值 |').map(r => r.tier), ['锁定']);
+});
+
 test('扫项目目录：只认 .git 是文件夹的仓库，worktree 不重复算；汇总带每个项目的两档行数', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-decided-'));
   for (const [name, git] of [['a', 'dir'], ['a-wt', 'file']]) {
