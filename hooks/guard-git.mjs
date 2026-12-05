@@ -18,30 +18,24 @@
 // 看不到内容的 GraphQL 请求（查询写在文件里、变量里）一律拦：自动合并在命令之后才真正合，合的可能是之后推上来的没核对过的版本。
 // 判定在 git-hooks/change-guard.mjs 的 mergeCheck。读不到 PR、找不到本地仓库、核对本身出错，一律拦下（合并宁可拦错）；
 // 不经会话的合并（飞书卡片、合并官巡视补合）由合并执行器自己调同一个判定。
-// 全局暂停（#211）：状态目录里有 autonomy.paused 时，经 Bash 的落地动作一律拒绝。判断办法是「认得出不会落地的才放行」：
-//   git：push 拒绝；能让 git 去执行别的程序的写法都拒绝：-c / --config-env / --exec-path 临时配置、不是 git 自带子命令的（别名、外部子命令）、
-//     写配置（git config 只放行读）、ext:: 这类外部传输地址、--upload-pack / clone -u / --template 等指定程序的选项、
-//     命令前面设的或这条命令里 export 过的 GIT_SSH_COMMAND、GIT_PAGER、EDITOR 等环境变量、rebase --exec、submodule foreach。
-//   gh：只放行认得的命令组里的只读动词（view、list、status、diff、checks、download、watch、checkout、clone 等，含 repo autolink list 这类
-//     两层的）；别的动词、gh extension（list / search 除外）、gh auth login / logout / refresh、认不出的命令组（扩展、别名、copilot）一律拒绝。
-//     gh api 的 GET 放行，非 GET 拒绝；graphql 只有命令行里写着完整的 query、又没有 --input 和 @文件 的才放行。
-//   find 带 -exec / -ok / -delete 这类参数、awk 程序里有 system( 或管道、GNU sed 的 e、解释器内联代码（node -e、python3 -c、php -r、deno eval）
-//     里有起进程或删改文件的写法：拒绝。xargs、caffeinate 这类包装命令后面的命令按它自己的检查判断；xargs rm 的路径从标准输入来，直接拒绝。
-//   rm / mv / unlink / trash / rmdir / ln 指到开关文件、状态目录或它的上级目录的（经已有的符号链接别名也算），或路径带变量看不出指向哪的：拒绝。
-//   其余命令：除了一小批只读文本命令（echo、cat、grep、ls 等，参数只是文字），只要参数里出现落地入口就拒绝，不猜哪个参数是脚本：
-//     merge_act.py（交合并执行器）、install.mjs / global-instructions.mjs 加 --apply（装机）、npm / pnpm / yarn / bun 加 publish、
-//     launchctl 装载、owner-ledger.mjs 加 resume。所以 /usr/bin/env node …、node -r x …、corepack pnpm publish、npx、xargs 这些启动方式都拦得住。
-//   命令替换 $( … )、` … `，eval，bash -c，喂给 shell 的 heredoc：里面的命令照样判断，里面按下的暂停外层后面几段也算；嵌套超过三层的暂停时直接拒绝。
-// 开关那个位置有东西但读不出（成了目录、开关或状态目录成了指向空处的符号链接等）时按暂停处理。
+// 全局暂停（#211）：状态目录里有 autonomy.paused 时，经 Bash 的命令只放行一张只读清单，其余一律拒绝（第 7 轮起；之前按危险写法挑着拦，补不完）：
+//   放行：只读查看（echo、cat、grep、ls、head、tail、diff、jq 等；find 不带 -exec / -delete，rg 不带 --pre）；
+//     git 的查看和本地提交（status、log、diff、show、add、commit、branch、checkout 等；不带 -c 这类全局选项、不带 ext:: 地址，config 只读，
+//     remote 只看，worktree 只 list）；gh 认得的只读动词和 gh api 的 GET（graphql 只放行命令行里写着完整 query 的）；
+//     node / python 跑脚本文件（不放行 -e、-c 这类内联代码、从标准输入读代码、--import data:）；npm / pnpm / yarn 的 test、run、ls 这类；
+//     bash -c（里面那条照样判断）、bash 跑脚本文件、heredoc 喂给 shell 的（正文照样判断）。
+//   拒绝：清单外的一切，包括 xargs、sed、awk、rm、mv、curl、npx、git fetch / clone / push、带命令替换 $( … ) 的、命令前面设了
+//     LANG、TZ、AGENT_KIT_* 这类之外的环境变量的、嵌套超过三层的。合并执行器、装机、发布、owner-ledger.mjs resume 拦下时说得出动作名。
+// 开关那个位置有东西但读不出（成了目录、开关或状态目录成了指向空处的符号链接等）时按暂停处理。同一条命令里先 pause 的，后面几段按暂停算。
 // 它防的是什么：没收到暂停消息、照常干活的会话。它不是沙箱，下面这些拦不住，硬保证要靠落地点自己读开关（合并执行器 digital-twin#479）：
 //   只在每次 Bash 调用开始前查一次，已经在跑的长命令不会被打断；只管 Bash，Edit / Write 和各种连接器工具不经过这里；
-//   不分析脚本文件和已有配置的内容：先把命令写进脚本再运行、仓库钩子、git 配置里已有的别名和 pager、curl 直接打接口。恢复由常浩本人在终端做。
+//   不分析脚本文件和已有配置的内容：放行的脚本文件、测试、仓库钩子、git 配置里已有的别名和 pager 里写什么都管不到。恢复由常浩本人在终端做。
 // 合并前核对出错一律拦下；其余地方出错时不拦（退出码 1，hook 默认放行），只往 stderr 写原因；`node tools/doctor.mjs` 会自检这个 hook。
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isEntry, parseJson, pauseNote, PAUSE_FILE, readStdin, segments, splitHeredocs, stateDir, stripWrappers, substitutions, tokenize } from './lib/common.mjs';
+import { isEntry, parseJson, pauseNote, readStdin, segments, splitHeredocs, stripWrappers, substitutions, tokenize } from './lib/common.mjs';
 import { fileURLToPath } from 'node:url';
 import { gitIn, logEvent, repoId } from '../git-hooks/change-guard.mjs';
 
@@ -205,139 +199,105 @@ function ghAction(tokens) {
   if (group === 'pr' && verb === 'create') return '开 PR';
   return group === 'release' ? '发布' : 'GitHub 远端写操作';
 }
-// git 自带、不会替你执行别的命令的子命令。不在表里的是别名或外部子命令（git -c alias.x='!…' x、git config 里配的别名），看不出会做什么
-const GIT_BUILTIN = new Set([
-  'add', 'am', 'apply', 'blame', 'branch', 'cat-file', 'check-ignore', 'checkout', 'cherry', 'cherry-pick', 'clean', 'clone', 'commit', 'config', 'describe',
-  'diff', 'diff-tree', 'fetch', 'for-each-ref', 'format-patch', 'gc', 'grep', 'help', 'init', 'log', 'ls-files', 'ls-remote', 'ls-tree', 'merge', 'merge-base', 'mv',
-  'name-rev', 'notes', 'pull', 'range-diff', 'rebase', 'reflog', 'remote', 'reset', 'restore', 'rev-list', 'rev-parse', 'revert', 'rm', 'shortlog', 'show', 'show-ref',
-  'sparse-checkout', 'stash', 'status', 'submodule', 'switch', 'symbolic-ref', 'tag', 'update-index', 'update-ref', 'version', 'worktree',
+// ---- 全局暂停：只放行一张只读清单（#216 第 7 轮换的前提）----
+// 前几轮是「照常放行，挑出认得的危险写法拦」：xargs sh -c、git -ccore.sshCommand=…、sed '1!e'、python -c 里的 os.replace、
+// 通配符撞上符号链接……每个工具都藏着执行别的程序的口子，补一轮漏一轮。现在反过来：暂停期间只放行看文件、查 git 和 gh 状态、
+// 本地提交、跑本地脚本和测试这几类，清单外一律拦。暂停本来就是让会话停手、等常浩回话，用不上别的命令。
+// 只读查看命令：参数只是文字，不会去执行别的程序（find、rg 下面另查几个会执行的参数）
+const READ_ONLY = new Set([
+  'echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'head', 'tail', 'wc', 'diff', 'file', 'stat', 'which', 'pwd', 'cd', 'test', '[', 'true', 'false',
+  'date', 'uniq', 'cut', 'tr', 'jq', 'basename', 'dirname', 'realpath', 'du', 'df', 'ps', 'whoami', 'uname', 'id', 'find', 'sleep', 'set', 'unset', 'export',
 ]);
-// 远程地址写成 <传输程序>::<地址>（ext::sh -c …）时 git 会启动那个外部程序
-const GIT_HELPER_URL = /^[A-Za-z][A-Za-z0-9+.-]*::/;
-// 让 git 去执行指定程序的选项：fetch / pull / ls-remote 的 --upload-pack，clone 的 -u 和 -c（写进新仓库的配置），--template（新仓库带钩子），grep 的 -O
-const GIT_EXEC_OPTS = /^(?:--upload-pack|--receive-pack|--template|--config|--exec|--open-files-in-pager)(?:=|$)|^-O/;
+const FIND_ACTS = new Set(['-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprint0', '-fprintf', '-fls']);
+// 暂停期间写在命令前面、或 export 的环境变量只放行这些：别的可能改变 git、node 执行什么（GIT_EXTERNAL_DIFF、NODE_OPTIONS=--import data:…）
+const SAFE_ENV = /^(?:LANG|LC_[A-Z]+|TZ|NO_COLOR|FORCE_COLOR|CI|TERM|COLUMNS|LINES|AGENT_KIT_[A-Z_]+)(?:=|$)/;
+// git 只放行查看和本地提交。提交、切分支会跑仓库已有的钩子，那是仓库里已有的内容，按边界不分析
+const PAUSE_GIT = new Set([
+  'status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'blame', 'branch', 'tag', 'add', 'commit', 'restore', 'switch', 'checkout', 'stash', 'merge-base',
+  'show-ref', 'for-each-ref', 'describe', 'shortlog', 'reflog', 'grep', 'config', 'remote', 'worktree', 'cat-file', 'name-rev', 'rev-list', 'diff-tree', 'range-diff',
+  'check-ignore', 'version',
+]);
+const GIT_SAFE_GLOBAL = new Set(['--no-pager', '-P', '--paginate', '--no-optional-locks', '--literal-pathspecs', '--no-replace-objects']);
 const GIT_CONFIG_READ = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--get-color', '--get-colorbool', '--list', '-l', 'get', 'list']);
 const GIT_CONFIG_WRITE = /^(?:--(?:add|replace-all|unset|unset-all|rename-section|remove-section|edit)|-e|set|unset|rename-section|remove-section|edit)$/;
-function gitAction(tokens) {
-  // 临时配置能让任何子命令去执行别的东西（别名、pager、sshCommand），一律不放行
-  for (let i = 1; i < tokens.length && tokens[i].startsWith('-'); i++) {
-    if (tokens[i] === '-c' || /^--(?:config-env|exec-path)(?:=|$)/.test(tokens[i])) return 'git 带临时配置（-c、--config-env、--exec-path 能让它执行别的命令）';
-    if (GIT_OPTS_WITH_VALUE.has(tokens[i])) i++;
+function pausedGit(tokens) {
+  let i = 1;
+  for (; i < tokens.length && tokens[i].startsWith('-'); i++) {
+    if (tokens[i] === '-C') i++;
+    else if (!GIT_SAFE_GLOBAL.has(tokens[i])) return 'git 带全局选项（-c、--config-env、--exec-path 这类能让它执行别的程序）';
   }
-  const { sub, args } = gitArgs(tokens);
+  const sub = tokens[i];
+  const args = tokens.slice(i + 1);
   if (sub === undefined) return null;
   if (sub === 'push') return '推送';
-  if (!GIT_BUILTIN.has(sub)) return 'git 别名或外部子命令（看不出它会做什么）';
-  if (sub === 'rebase' && args.some(a => a === '-x' || /^--exec(?:=|$)/.test(a))) return 'git rebase 带 --exec（会执行别的命令）';
-  if (sub === 'submodule' && args.includes('foreach')) return 'git submodule foreach（会执行别的命令）';
+  if (!PAUSE_GIT.has(sub)) return `git ${sub}（暂停期间 git 只放行查看和本地提交）`;
+  if (args.some(a => a.includes('::'))) return 'git 参数里有外部传输地址（ext:: 这类会执行别的程序）';
+  if (sub === 'grep' && args.some(a => /^(?:-O|--open-files-in-pager)/.test(a))) return 'git grep -O（会执行别的程序）';
   if (sub === 'config') {
-    // 只放行明确的读：--get、--list 这类，或只写了一个键名；写配置能改它以后执行别的命令的方式（core.sshCommand、alias）
     const positional = args.filter(a => !a.startsWith('-'));
-    const read = args.some(a => GIT_CONFIG_READ.has(a)) || (positional.length <= 1 && !args.some(a => GIT_CONFIG_WRITE.test(a)));
-    return read && !args.some(a => GIT_CONFIG_WRITE.test(a)) ? null : 'git 改配置（可能改它执行别的命令的方式）';
+    const read = !args.some(a => GIT_CONFIG_WRITE.test(a)) && (args.some(a => GIT_CONFIG_READ.has(a)) || positional.length <= 1);
+    return read ? null : 'git 改配置（可能改它执行别的程序的方式）';
   }
-  if (args.some(a => GIT_HELPER_URL.test(a))) return 'git 远程地址走外部传输程序（ext:: 这类会执行别的命令）';
-  if (args.some(a => GIT_EXEC_OPTS.test(a)) || (sub === 'clone' && args.some(a => a === '-u' || a === '-c'))) return 'git 带让它执行指定程序的选项';
+  const verb = args.find(a => !a.startsWith('-'));
+  if (sub === 'remote' && verb !== undefined && !['show', 'get-url'].includes(verb)) return 'git remote 改远程地址';
+  if (sub === 'worktree' && verb !== 'list') return 'git worktree 改工作目录';
   return null;
 }
-// 删除、移动、改链接会不会动到暂停开关：参数指到开关文件、状态目录或它的上级目录就算；路径里带变量、命令替换的看不出指向哪，也算
-const GIT_EXEC_ENV = /^(?:GIT_(?:SSH|SSH_COMMAND|PAGER|EDITOR|SEQUENCE_EDITOR|EXTERNAL_DIFF|ASKPASS|EXEC_PATH|CONFIG_[A-Z0-9_]*|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|TEMPLATE_DIR|PROXY_COMMAND)|PAGER|EDITOR|VISUAL|SSH_ASKPASS)=/;
-const PATH_OPS = new Set(['rm', 'mv', 'unlink', 'trash', 'rmdir', 'ln']);
-function pauseChain() {
-  const chain = new Set();
-  const add = file => {
-    for (let p = file; ; p = path.dirname(p)) {
-      chain.add(p);
-      if (p === path.dirname(p)) break;
+// 本地脚本（node、python 跑仓库里的文件）放行：脚本文件里写什么按边界不分析。内联代码、从标准输入或地址读代码的不放行
+const RUNNERS = new Set(['node', 'python', 'python3']);
+const isRedirect = t => /^\d*[<>]|^&>/.test(t);
+function pausedRunner(cmd, tokens) {
+  const py = cmd !== 'node';
+  for (let i = 1; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (isRedirect(t)) {
+      if (/^\d*(?:<|>|>>|<<<?|&>)$/.test(t)) i++;
+      continue;
     }
-  };
-  const file = path.join(stateDir(), PAUSE_FILE);
-  add(path.resolve(file));
-  try {
-    add(path.join(fs.realpathSync(stateDir()), PAUSE_FILE));
-  } catch {}
-  return chain;
-}
-// 路径里已经存在的部分换成真实路径（x 是指向状态目录的符号链接时，x/* 就是状态目录里的东西）；通配符那一段之后的照原样接上
-function realish(full) {
-  const parts = full.split(path.sep);
-  for (let k = parts.length; k > 1; k--) {
-    const head = parts.slice(0, k).join(path.sep);
-    if (/[*?[]/.test(head)) continue;
-    try {
-      return path.join(fs.realpathSync(head), ...parts.slice(k));
-    } catch {}
+    if (t === '-') return '解释器从标准输入读代码';
+    if (!t.startsWith('-')) return null; // 第一个位置参数是脚本文件
+    if (py ? /^-[A-Za-z]*c/.test(t) : /^--(?:eval|print)(?:=|$)|^-[A-Za-z]*[ep]/.test(t)) return '解释器内联代码';
+    if (py && t === '-m') return null;
+    if (!py && (t === '--test' || t === '--run' || t.startsWith('--run='))) return null;
+    if (!py && /^--(?:import|loader|experimental-loader)(?:=|$)/.test(t)) {
+      const v = t.includes('=') ? t.slice(t.indexOf('=') + 1) : tokens[++i];
+      if (!v || /^(?:data|https?):/.test(v)) return '解释器从地址加载代码';
+      continue;
+    }
+    if ((py ? ['-W', '-X'] : ['-r', '--require', '-C', '--conditions', '--env-file', '--input-type']).includes(t)) i++;
   }
-  return full;
+  return '解释器没有脚本文件（会从标准输入读代码）';
 }
-function touchesPause(tokens, cwd, fromStdin) {
-  // xargs rm：要删的路径从标准输入来，看不到
-  if (fromStdin) return '删除或移动的路径来自标准输入（看不出会不会动到暂停开关）';
-  const chain = pauseChain();
-  const hit = full => {
-    if (!/[*?[]/.test(full)) return chain.has(full);
-    const re = new RegExp('^' + full.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replace(/\[[^\]]*\]/g, '[^/]') + '$');
-    return [...chain].some(p => re.test(p));
-  };
-  for (const raw of tokens.slice(1)) {
-    if (raw.startsWith('-')) continue;
-    if (raw.includes(PAUSE_FILE)) return '解除暂停';
-    const t = raw.replace(/^~(?=\/|$)/, os.homedir()).replace(/\$\{HOME\}|\$HOME\b/g, os.homedir());
-    if (/[$`]/.test(t)) return '删除或移动的路径带变量（看不出会不会动到暂停开关）';
-    const full = path.resolve(cwd || process.cwd(), t);
-    if (hit(full) || hit(realish(full))) return '解除暂停';
-  }
-  return null;
-}
-// 参数只是文字的只读命令：里面出现 merge_act.py、publish 这些字眼不算执行。find、awk、git 能执行别的命令，不在这里；sed 在这里，但 landingAction 先查它的 e 命令
-const TEXT_COMMANDS = new Set(['echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'head', 'tail', 'sed', 'wc', 'less', 'more', 'diff', 'file', 'stat', 'which', 'cd', 'test', '[', 'true']);
-const FIND_ACTS = new Set(['-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprint0', '-fprintf', '-fls']);
-// 解释器的内联代码：里面有起进程、删改文件的字眼就看不出会做什么
-const INLINE_RUNNERS = new Set(['node', 'deno', 'bun', 'python', 'python3', 'ruby', 'perl', 'php', 'osascript']);
-const INLINE_RISK = /subprocess|os\.system|popen|child_process|\bexec|spawn|system\s*\(|shell_exec|passthru|proc_open|`|unlink|\brm\s*\(|rmSync|rmdir|rmtree|\bremove|rename|Deno\.(?:run|Command|remove)|shell script|autonomy\.paused/i;
-const INLINE_FLAG = cmd => (cmd === 'php' ? /^-[rBRE]$/ : /^-(?:[cepE]|-eval|-print)$/);
-const INLINE_ATTACHED = cmd => (cmd === 'php' ? /^-[rBRE]./ : /^(?:-[ce].|--(?:eval|print)=)/);
-function inlineCode(tokens, cmd) {
-  if (cmd === 'deno' && tokens[1] === 'eval') return tokens.slice(2);
-  return tokens.filter((t, i) => i > 0 && ((INLINE_FLAG(cmd).test(tokens[i - 1]) && !t.startsWith('-')) || INLINE_ATTACHED(cmd).test(t)));
-}
-// GNU sed 的 e 命令和 s///e 会执行 shell 命令（macOS 自带的 sed 没有，但 Linux 上有）
-const SED_EXEC = /(?:^|[;{}\n\d/$])\s*e(?:\s|;|$)|\bs([^\w\s\\])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[gpiImMw0-9]*e/;
-// 会把后面的参数当成一条命令去执行的：参数里出现这些命令时，交给对应的专项检查。xargs、parallel 的参数还会从标准输入补上
-const DISPATCH = new Set(['git', 'gh', ...PATH_OPS, 'find', 'awk', 'gawk', 'sed', ...INLINE_RUNNERS]);
-const STDIN_FEEDERS = new Set(['xargs', 'parallel']);
-// 除上面单独判断的命令之外，参数里出现落地入口就算，不猜哪个参数才是被执行的脚本：
-// 解释器带值的选项（node -r x、python3 -W ignore）、env、corepack、npx 这些启动方式数不完，认不出就按最坏情况算
+const PKG = new Set(['npm', 'pnpm', 'yarn']);
+const PKG_OK = new Set(['test', 't', 'run', 'run-script', 'ls', 'list', 'view', 'info', 'outdated', 'why', '-v', '--version']);
+// 参数只是文字的命令不看参数里的字眼（echo merge_act.py 不算），其余命令参数里出现落地入口就算，不猜哪个参数才是被执行的脚本
 function scanned(tokens) {
-  if (TEXT_COMMANDS.has(path.basename(tokens[0]))) return null;
+  if (READ_ONLY.has(path.basename(tokens[0]))) return null;
   const names = new Set(tokens.map(t => path.basename(t)));
   const has = (...xs) => xs.some(x => names.has(x));
   return { names, has, arg: (...xs) => xs.some(x => tokens.includes(x)) };
 }
-export function landingAction(tokens, cwd, { fromStdin = false } = {}) {
+// 暂停期间这一段拦不拦：拦就返回动作名，放行返回 null。先认几个有名字的落地入口，拦下时说得出是什么动作；其余看在不在只读清单里
+export function landingAction(tokens) {
   if (!tokens.length) return null;
   const cmd = path.basename(tokens[0]);
-  if (cmd === 'git') return gitAction(tokens);
+  if (cmd === 'git') return pausedGit(tokens);
   if (cmd === 'gh') return ghAction(tokens);
-  if (PATH_OPS.has(cmd)) return touchesPause(tokens, cwd, fromStdin);
-  if (cmd === 'find') return tokens.some(t => FIND_ACTS.has(t)) ? 'find 带执行或删除参数（看不出会做什么）' : null;
-  if (cmd === 'awk' || cmd === 'gawk') return tokens.some(t => /system\s*\(|(?<!\|)\|(?!\|)/.test(t)) ? 'awk 程序里有起进程的写法（看不出会做什么）' : null;
-  if (cmd === 'sed') return tokens.slice(1).some(t => !/^-[a-zA-Z]+$/.test(t) && SED_EXEC.test(t)) ? 'sed 脚本里有执行命令的 e（看不出会做什么）' : null;
-  if (INLINE_RUNNERS.has(cmd) && inlineCode(tokens, cmd).some(t => INLINE_RISK.test(t))) return '内联代码里有起进程或删改文件的写法（看不出会做什么）';
   const s = scanned(tokens);
-  if (!s) return null;
-  if (s.has('merge_act.py')) return '交合并执行器';
-  if (s.has('install.mjs', 'global-instructions.mjs') && s.arg('--apply')) return '装机';
-  if (s.has('owner-ledger.mjs') && s.arg('resume')) return '解除暂停';
-  if (s.has('npm', 'pnpm', 'yarn', 'bun') && s.arg('publish')) return '发布';
-  if (s.has('launchctl') && s.arg('load', 'bootstrap', 'kickstart', 'enable')) return '装载后台任务';
-  // xargs rm、caffeinate git …、parallel find …：后面那条命令照它自己的专项检查判断
-  for (let i = 1; i < tokens.length; i++) {
-    if (!DISPATCH.has(path.basename(tokens[i]))) continue;
-    const act = landingAction(tokens.slice(i), cwd, { fromStdin: fromStdin || STDIN_FEEDERS.has(cmd) });
-    if (act) return act;
+  if (s?.has('merge_act.py')) return '交合并执行器';
+  if (s?.has('install.mjs', 'global-instructions.mjs') && s.arg('--apply')) return '装机';
+  if (s?.has('owner-ledger.mjs') && s.arg('resume')) return '解除暂停';
+  if (s?.has('npm', 'pnpm', 'yarn', 'bun') && s.arg('publish')) return '发布';
+  if (s?.has('launchctl') && s.arg('load', 'bootstrap', 'kickstart', 'enable')) return '装载后台任务';
+  if (READ_ONLY.has(cmd)) {
+    if (cmd === 'find' && tokens.some(t => FIND_ACTS.has(t))) return 'find 带执行或删除参数';
+    if (cmd === 'rg' && tokens.some(t => /^--pre(?:=|$)/.test(t))) return 'rg --pre（会执行别的程序）';
+    if (cmd === 'export' && tokens.slice(1).some(t => !t.startsWith('-') && !SAFE_ENV.test(t))) return 'export 了可能改变命令执行方式的环境变量';
+    return null;
   }
-  return null;
+  if (RUNNERS.has(cmd)) return pausedRunner(cmd, tokens);
+  if (PKG.has(cmd)) return PKG_OK.has(tokens[1]) ? null : `${cmd} ${tokens[1] ?? ''}（暂停期间包管理器只放行 test、run、ls 这类）`.replace(' （', '（');
+  return `${cmd}（不在暂停期间放行的只读清单里）`;
 }
 // 这一段是不是在按下暂停（owner-ledger.mjs pause …）：同一条命令里它后面的几段按暂停算
 const startsPause = tokens => {
@@ -470,16 +430,18 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
   let dirNow = cwd;
   const envConfig = GIT_CONFIG_ENV.test(text);
   for (const segment of segments(text)) {
-    // 命令替换 $( … )、` … ` 里的命令先于这一段执行，先判断它们
+    const deny = act => ({ decision: 'deny', reason: pausedReason(act, state.paused) });
+    // 暂停期间带命令替换的一律不放行：引号、转义的组合太多，解析错一处就漏掉里面的命令（第 7 轮）
+    if (state.paused !== null && /\$\(|`|[<>]\(/.test(segment)) return deny('带命令替换的命令（$( … )、` … `、<( … )）');
+    // 命令替换 $( … )、` … ` 里的命令先于这一段执行，先判断它们（没暂停时的强推、合并检查也靠这一步）
     for (const body of substitutions(segment)) {
       const inner = nested(body, dirNow);
       if (inner) return inner;
     }
     const raw = tokenize(segment);
     const tokens = stripWrappers(raw);
-    // 能让 git 去执行别的程序的环境变量（GIT_SSH_COMMAND、GIT_PAGER、EDITOR 等）：写在命令前面的，或这条命令里 export 过的
-    const gitEnv = raw.filter(t => GIT_EXEC_ENV.test(t));
-    if (tokens[0] === 'export' && tokens.some(t => GIT_EXEC_ENV.test(t))) state.gitEnv = true;
+    // 写在命令前面的环境变量（GIT_EXTERNAL_DIFF=… git diff、NODE_OPTIONS=… node），以及只有赋值的一段
+    const envs = raw.slice(0, raw.length - tokens.length).filter(t => /^[A-Za-z_][A-Za-z0-9_]*=/.test(t));
     // eval "…"：参数拼起来就是要执行的命令
     if (tokens.length > 1 && tokens[0] === 'eval') {
       const inner = nested(tokens.slice(1).join(' '), dirNow);
@@ -491,20 +453,24 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
       dirNow = cdTo;
       continue;
     }
-    // bash -c "…"、sh -c "…"：拆出里面那条命令再判断。写在别的命令后面的（xargs sh -c …、caffeinate bash -c …）也拆
-    const si = !tokens.length || TEXT_COMMANDS.has(path.basename(tokens[0])) ? -1 : tokens.findIndex(t => SHELLS.has(path.basename(t)));
+    // bash -c "…"、sh -c "…"：拆出里面那条命令再判断。写在别的命令后面的（caffeinate bash -c …）也拆
+    const si = !tokens.length || READ_ONLY.has(path.basename(tokens[0])) ? -1 : tokens.findIndex(t => SHELLS.has(path.basename(t)));
     if (si >= 0) {
       const i = tokens.findIndex((t, k) => k > si && /^-[a-z]*c[a-z]*$/.test(t));
       const inner = i > 0 && tokens[i + 1] !== undefined ? nested(tokens[i + 1], dirNow) : null;
       if (inner) return inner;
-      if (si === 0) continue;
+      if (si === 0) {
+        // 暂停期间 shell 只放行 -c（里面那条已判断）、跑脚本文件、heredoc 喂进去的（正文已判断）；从管道读命令的看不到内容
+        const script = tokens.slice(1).some(t => !t.startsWith('-') && !isRedirect(t));
+        if (state.paused !== null && i < 0 && !script && !segment.includes('<<')) return deny('shell 从标准输入读命令');
+        continue;
+      }
     }
     if (tokens.length && startsPause(tokens)) state.paused ??= '这条命令里刚按下暂停';
     if (state.paused !== null) {
-      if ((gitEnv.length || state.gitEnv) && tokens.some(t => path.basename(t) === 'git'))
-        return { decision: 'deny', reason: pausedReason('git 前面设了能让它执行别的程序的环境变量', state.paused) };
-      const act = landingAction(tokens, dirNow);
-      if (act) return { decision: 'deny', reason: pausedReason(act, state.paused) };
+      if (envs.some(t => !SAFE_ENV.test(t))) return deny('命令前面设了可能改变执行方式的环境变量');
+      const act = landingAction(tokens);
+      if (act) return deny(act);
     }
     const merging = mergeTarget(tokens);
     const GRAPHQL_DENY = '已拦下合并：GraphQL 合并接口认不出 PR、锁不了版本，没法做合并前核对。改用 gh pr merge <号> --match-head-commit <完整 SHA>，或交合并执行器';

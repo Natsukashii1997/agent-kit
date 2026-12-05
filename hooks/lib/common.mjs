@@ -232,12 +232,13 @@ export function substitutions(segment) {
   let quote = null;
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
-    if (ch === '\\') {
-      i++;
-      continue;
-    }
+    // 单引号里反斜杠也只是文字（'foo\' 到第二个单引号就结束了），先看单引号再看转义
     if (quote === "'") {
       if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '\\') {
+      i++;
       continue;
     }
     if (ch === '"') quote = quote ? null : '"';

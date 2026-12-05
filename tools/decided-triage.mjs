@@ -3,7 +3,7 @@
 // 只读，不改任何登记表；名单只是建议，常浩批了、登记表里那一行写上「档位：默认值」才生效。
 //
 // 规则（docs/授权分级.md 第 4 节）：
-//   当前有效档位 = 备注栏开头写了「档位：锁定」或「档位：默认值」的照它（别处出现的不算，两处说法冲突的按锁定）；没写的（历史登记都没写）一律锁定。
+//   当前有效档位 = 备注栏开头写了「档位：锁定」或「档位：默认值」的照它（别处出现的不算；备注里还有说法不同或认不出的档位声明的按锁定）；没写的（历史登记都没写）一律锁定。
 //   建议降级     = 没写档位、没有基线截图、也没有「🔒」的行：多半是行为、流程、技术做法，建议降为默认值。有截图的是界面定稿，不建议降。
 //   要看一眼     = 建议降级的行里提到目标用户、定位、收费、对外、业务流程这类字眼的，降之前请常浩单独看。
 //
@@ -18,14 +18,15 @@ import { isEntry } from '../hooks/lib/common.mjs';
 const NO_SHOT = /^(?:无|没有|—|-|n\/a)?$|^无截图|^无（|^无\(/i;
 const CANDIDATE = /目标用户|定位|收费|定价|对外|业务流程|核心流程|产品方向/;
 
-// 正式登记的档位：只认备注栏开头的「档位：锁定」或「档位：默认值」。别处出现的（定了什么里讨论档位格式、备注中间提到）不算；
-// 备注里有两处档位声明、而且说法不一样的，按锁定
-const EXPLICIT = /^档位[：:]\s*(锁定|默认值)(?![\p{L}\p{N}])/u;
+// 正式登记的档位：只认备注栏开头的「档位：锁定」或「档位：默认值」；别处出现的（定了什么里讨论档位格式、备注中间提到）不算。
+// 备注里每一处「档位：」都要认得、而且说法一样才生效：有第二处说法不同、或值认不出（档位：待定）的，按锁定
+const DECL = /档位\s*[：:]\s*([^\s，,。．.；;、（(）)]*)/g;
 function explicitTier(note) {
-  const tier = note.match(EXPLICIT)?.[1];
-  if (!tier) return undefined;
-  const all = [...note.matchAll(/档位[：:]\s*(锁定|默认值)/g)].map(m => m[1]);
-  return all.every(t => t === tier) ? tier : '锁定';
+  if (!/^档位\s*[：:]/.test(note)) return undefined;
+  const values = [...note.matchAll(DECL)].map(m => m[1]);
+  const first = values[0];
+  if (first !== '锁定' && first !== '默认值') return undefined;
+  return values.every(v => v === first) ? first : '锁定';
 }
 
 // 一份登记表 → 行：{ date, what, shot, note, tier, suggest, candidate }。tier 是当前有效档位，suggest 是不是建议降为默认值（只是建议）。

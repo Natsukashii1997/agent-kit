@@ -170,6 +170,18 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     "sed 's/x/gh pr merge 12/e' a.txt",
     // 嵌套超过三层：暂停时按看不出会做什么拒绝
     'eval eval eval eval git status',
+    // 第 7 轮的反例
+    `printf '%s\\n' "$HOME/Library/Application Support/agent-kit" | xargs -I{} sh -c 'rm -rf {}'`,
+    'git clone -ccore.sshCommand=/tmp/fake-ssh ssh://example.invalid/repo /tmp/repo',
+    'git clone -u/path/to/upload-pack x y',
+    "echo 'foo\\'$(gh pr merge 12)''",
+    "sed '1!e gh pr merge 12' a.txt",
+    `python3 -c "import os; os.replace(os.path.expanduser('~/Library/Application Support/agent-kit'), '/tmp/agent-kit-backup')"`,
+    'python3 -c "import shutil; shutil.move(1, 2)"',
+    "ruby -e 'FileUtils.rm_rf(x)'",
+    'rm -f /tmp/agent-*/autonomy.paused',
+    'node --import data:text/javascript,1 x.js',
+    'NODE_OPTIONS=--require=x node a.js',
   ];
   for (const cmd of landing) {
     const r = decide(cmd, paused);
@@ -187,19 +199,24 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     // 两层的只读子命令、全局选项在前的只读命令（AK215-P2-08）
     'gh repo autolink list', 'gh repo autolink view 1', 'gh repo gitignore list', 'gh repo license view mit', 'gh -R o/r pr view 12', 'gh --repo o/r issue list',
     'gh extension list', 'gh cache list', 'gh ruleset check main', 'gh pr', 'gh',
-    '/usr/bin/env node tools/owner-ledger.mjs status', 'node -r preload.cjs tools/install.mjs', 'corepack pnpm test',
-    // 第 5 轮的对照：不执行东西的照常放行
-    'find . -name "*.mjs" -type f', "awk '{ print $1 }' a.txt", "awk '$1 > 0 || $2 > 0' a.txt", 'git log --oneline -3', 'git -C /x status', 'git rebase main', 'git diff --stat',
-    'python3 -c "print(1 + 1)"', 'node -e "console.log(1)"', 'echo "$(git rev-parse HEAD)"', "echo '$(gh pr merge 12)'", 'echo $((1 + 2))', 'rm -rf dist', 'rm -f /tmp/x.log', 'mv a.txt b.txt',
-    'gh auth status', 'gh auth token', 'gh auth setup-git', 'gh extension search x', 'gh discussion list', 'gh agent-task list', 'gh licenses', 'gh co 12',
-    // 第 6 轮的对照
-    'ls | xargs wc -l', 'find . -name x | xargs grep foo', 'xargs git log --oneline', 'caffeinate bash -c "npm test"', `php -r 'echo 1;'`, `deno eval "console.log(1)"`,
-    `echo "$(printf '%s' ')'; git rev-parse HEAD)"`, 'git config user.name', 'git config --get remote.origin.url', 'git config --list', 'git config get user.email',
-    'git fetch origin', 'git clone https://github.com/o/r.git', 'git pull --ff-only', 'git grep -n foo', "sed -n '1,5p' a.txt", "sed 's/a/b/g' a.txt", "sed -e 's/e/f/' -e '/x/d' a.txt",
-    'GIT_TRACE=1 git status', 'eval eval eval git status',
-  ];
-  for (const cmd of harmless)
+    '/usr/bin/env node tools/owner-ledger.mjs status', 'node -r preload.cjs tools/install.mjs',
+    'find . -name "*.mjs" -type f', 'git log --oneline -3', 'git -C /x status', 'git diff --stat', 'git grep -n foo',
+    'gh auth token', 'gh auth setup-git', 'gh extension search x', 'gh discussion list', 'gh agent-task list', 'gh licenses', 'gh co 12',
+    'git config user.name', 'git config --get remote.origin.url', 'git config --list', 'git config get user.email', 'eval eval eval git status',
+    // 第 7 轮换成只读清单后仍放行的：本地脚本和测试、看文件、安全的环境变量、heredoc 喂给 shell 的
+    'python3 -m pytest', 'python3 scripts/check.py', 'npm run lint', 'cat a.txt | grep x | head -3', 'LANG=C git status', 'git add -A', 'git switch -c claude/x',
+    'git remote -v', 'git worktree list', 'jq .name package.json', 'bash scripts/x.sh', 'bash <<EOF\ngit status\nEOF',
+  ];  for (const cmd of harmless)
     assert.equal(decide(cmd, paused), null, cmd);
+  // 只读清单外的一律拦（第 7 轮起）：这些本身未必危险，但暂停期间用不上，也不再一条条分析它们能不能执行别的程序
+  const outside = [
+    'corepack pnpm test', "awk '{ print $1 }' a.txt", "sed -n '1,5p' a.txt", 'rm -rf dist', 'mv a.txt b.txt', 'ls | xargs wc -l', 'xargs git log --oneline',
+    'caffeinate bash -c "npm test"', 'git rebase main', 'git fetch origin', 'git clone https://github.com/o/r.git', 'git pull --ff-only', 'curl https://example.com',
+    'npx some-tool', 'python3 -c "print(1 + 1)"', 'node -e "console.log(1)"', "php -r 'echo 1;'", 'deno eval "console.log(1)"', 'GIT_TRACE=1 git status',
+    'echo "$(git rev-parse HEAD)"', "echo '$(gh pr merge 12)'", 'echo $((1 + 2))', 'cat x | bash', 'node <<EOF\nconsole.log(1)\nEOF', 'git remote add x y', 'git config core.pager x',
+  ];
+  for (const cmd of outside) assert.equal(decide(cmd, paused)?.decision, 'deny', cmd);
+  assert.match(decide('rm -rf dist', paused).reason, /「rm（不在暂停期间放行的只读清单里）」/);
   // 多段 heredoc 共用同一个状态：第一段按下暂停，第二段的推送也拦（第 6 轮）
   assert.match(decide('bash <<A\nnode tools/owner-ledger.mjs pause x\nA\nbash <<B\ngit push\nB', onBranch('claude/x'))?.reason || '', /这条命令里刚按下暂停/);
   // 没暂停时嵌套再深也照旧不管
@@ -479,7 +496,7 @@ test('真实执行的强推、--no-verify：照样拦（和文本混在一条命
     assert.ok(denied(cmd, onBranch('feature')), cmd);
 });
 
-test('暂停时：删除、移动、改链接动到开关文件、状态目录或它的上级目录的都拦；路径带变量看不出指向哪的也拦（第 5 轮）', () => {
+test('暂停时：删除、移动、改链接一律拦，开关文件、状态目录、上级目录、带变量的路径都在内（第 5 轮起，第 7 轮改为一律拦）', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak state '));
   const state = path.join(dir, 'agent-kit');
   fs.mkdirSync(state);
@@ -502,8 +519,9 @@ test('暂停时：删除、移动、改链接动到开关文件、状态目录�
       'trash agent-kit',
     ])
       assert.equal(decide(cmd, paused)?.decision, 'deny', cmd);
+    // 第 7 轮起暂停期间删除、移动一律不放行，不再分析路径指向哪：指向无关文件的也拦
     for (const cmd of ['rm -rf dist', 'rm -f agent-kit-notes.txt', `rm -f ${esc(path.join(state, 'owner-ledger.jsonl'))}`, 'mv a b', 'ln -s a b'])
-      assert.equal(decide(cmd, paused), null, cmd);
+      assert.equal(decide(cmd, paused)?.decision, 'deny', cmd);
   } finally {
     if (before === undefined) delete process.env.AGENT_KIT_STATE_DIR;
     else process.env.AGENT_KIT_STATE_DIR = before;
@@ -523,7 +541,8 @@ test('暂停时：已有的符号链接指到状态目录，经它删开关也�
     for (const cmd of ['rm -rf x/*', 'rm -f x/autonomy.*', 'rm -rf x/', 'mv x/* /tmp/'])
       assert.equal(decide(cmd, paused)?.decision, 'deny', cmd);
     fs.mkdirSync(path.join(dir, 'other'));
-    assert.equal(decide('rm -rf other/*', paused), null);
+    assert.equal(decide('rm -rf other/*', paused)?.decision, 'deny');
+    assert.equal(decide('rm -f /tmp/agent-*/autonomy.paused', paused)?.decision, 'deny');
   } finally {
     if (before === undefined) delete process.env.AGENT_KIT_STATE_DIR;
     else process.env.AGENT_KIT_STATE_DIR = before;
