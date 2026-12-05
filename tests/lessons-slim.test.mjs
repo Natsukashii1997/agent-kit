@@ -330,3 +330,33 @@ test('归档查重按整行：旧行以新行开头不算已归档（#227 第 4 
   const lines = fs.readFileSync(path.join(root, ARCHIVE), 'utf8').split('\n');
   assert.ok(lines.includes(old) && lines.includes('- 来源：work-desk L-06'), '旧行和完整的新行都要在');
 });
+
+test('并入块结构异常时不猜：缩进不一致、字段被空行切断，整条交人手写，不写任何文件（#227 第 5 轮 P2-08）', () => {
+  const head = `# 头
+
+## G-93 父条目（2026-11-20 新增，同日并入 G-92）
+
+- 现象：父现象。
+- 正确做法：先做 A。
+- 来源：父来源（提交 abc）。
+`;
+  const tail = '- 触发：`demo-odd`\n';
+  const cases = {
+    '第一个子字段缩进 4 格、第二个 2 格': `- 并入的 G-92「并入条目的标题」（2026-11-20 新增）：\n    - 现象：第一句。\n  - 根因：根因字段。\n`,
+    '字段被空行切断': `- 并入的 G-92「并入条目的标题」（2026-11-20 新增）：\n  - 现象：第一句。\n\n  - 根因：根因字段。\n`,
+    '没有「- 」开头的子字段': `- 并入的 G-92「并入条目的标题」（2026-11-20 新增）：\n  现象写成了普通文字。\n`,
+  };
+  for (const [name, block] of Object.entries(cases)) {
+    const text = head + block + tail;
+    assert.deepEqual([...new Set(slim(text).manual)], ['G-93'], name);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-slim-'));
+    fs.writeFileSync(path.join(root, 'LESSONS.md'), text);
+    const r = run({ root, apply: true });
+    assert.equal(r.code, 1, name);
+    assert.match(r.message, /请手写卡片.*G-93/, name);
+    assert.equal(fs.readFileSync(path.join(root, 'LESSONS.md'), 'utf8'), text, `${name}：LESSONS 没写`);
+    assert.ok(!fs.existsSync(path.join(root, ARCHIVE)), `${name}：归档也没写`);
+  }
+  // 正常结构不受影响（子字段统一 2 格，正确做法里有更深缩进）
+  assert.deepEqual(slim(MERGED).manual, []);
+});

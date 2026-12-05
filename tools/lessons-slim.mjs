@@ -130,6 +130,16 @@ export function slim(text) {
       moved.push(...b.lines);
       b.lines = [card];
     };
+    // 并入块后面隔着空行又出现缩进的行：blocks() 会把它们切成没有字段的块，不会被处理，也不能默默留着
+    let afterMerged = false;
+    for (const b of bs) {
+      if (b.field === '并入的') afterMerged = true;
+      else if (b.lines.every(l => !l.trim())) continue;
+      else {
+        if (afterMerged && /^\s+\S/.test(b.lines[0])) manual.push(id);
+        afterMerged = false;
+      }
+    }
     for (const b of bs) {
       try {
         if (b.field === '来源') {
@@ -150,6 +160,8 @@ export function slim(text) {
           // 只认并入块的直接子字段：别的块（正确做法）里更深缩进的同名子项不动。
           const tag = b.lines[0].match(/^- (并入的 G-\d+)/)?.[1] || '并入的条目';
           const ind = b.lines.slice(1).find(l => /^\s+- /.test(l))?.match(/^(\s+)/)[1];
+          // 结构不符合假设就不猜：没有「- 」开头的直接子字段，或有行比直接子字段缩进还浅，整条交人手写
+          if (b.lines.length > 1 && (ind === undefined || b.lines.slice(1).some(l => l.match(/^\s*/)[0].length < ind.length))) throw new Error('并入块的缩进不一致，认不出字段归属');
           const groups = [];
           for (const l of b.lines.slice(1)) {
             if (groups.length && !(l.startsWith(`${ind}- `) && !l.startsWith(`${ind} `))) groups.at(-1).push(l);
