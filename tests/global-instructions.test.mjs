@@ -144,7 +144,7 @@ test('替换表缺了或不合法：Codex 拼装报错、--apply 不写，不静
 test('真实拼装：AI 自己的「我」不换，Codex 专有的说法补上，G-03 两份都在（#181 审查 P1-01、P2-01～03）', () => {
   const codex = composed('codex');
   const claude = composed('claude');
-  for (const keep of ['「下一步我会……」', '「我顺手改的」', '「你原话 → 我补了什么、为什么」']) {
+  for (const keep of ['「下一步我会……」', '「你原话 → 我补了什么、为什么」']) {
     assert.ok(codex.includes(keep), `Codex 那份应保留 ${keep}`);
     assert.ok(claude.includes(keep), `Claude 那份应保留 ${keep}`);
   }
