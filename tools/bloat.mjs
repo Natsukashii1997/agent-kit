@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { admissionLines, globRe } from '../git-hooks/check-rules.mjs';
 import { DEFAULTS, readConfig } from '../git-hooks/config.mjs';
 import { isEntry, stateDir } from '../hooks/lib/common.mjs';
-import { GLOBAL_RULES_LIMIT, expandShared } from './global-instructions.mjs';
+import { GLOBAL_RULES_LIMIT, compose, expandShared } from './global-instructions.mjs';
 import { parseLessons } from '../hooks/lessons-remind.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -260,12 +260,15 @@ function textOnlyAdmissions(workRoot, now, git) {
   return out;
 }
 
-// 仓库里拼装后的大小（不含本机个人段）：用来分清超上限是仓库规则太长，还是本机个人段太长
-const repoBytes = (kit, rel, tool) => {
+// 仓库里拼装后的大小（不含本机个人段），和已装的是不是正好等于「仓库版 + 本机个人段」：
+// 用来分清超上限是仓库规则太长、本机个人段太长，还是已装的根本不是当前这一版（没重装或被直接改过）
+const repoState = (kit, rel, tool, dir, installed) => {
   const base = readText(path.join(kit, rel));
-  if (base === null) return null;
+  if (base === null) return { repoBytes: null, inSync: null };
   const r = expandShared(base, tool, path.join(kit, 'global', 'shared'));
-  return r.error || r.missing.length ? null : Buffer.byteLength(r.text);
+  if (r.error || r.missing.length) return { repoBytes: null, inSync: null };
+  const c = compose(r.text, readText(path.join(dir, 'personal', `${tool}.md`)));
+  return { repoBytes: Buffer.byteLength(r.text), inSync: installed !== null && !c.missing.length && c.text === installed };
 };
 
 const defaultWorkRoot = () => process.env.AGENT_KIT_WORK_ROOT || path.join(os.homedir(), 'Documents', 'ChatGPT', '个人', 'work');
@@ -274,7 +277,7 @@ export function measure({ now = Date.now(), home = os.homedir(), env = process.e
   const installed = [
     { name: 'Claude 全局规则', tool: 'claude', file: path.join(home, '.claude', 'CLAUDE.md'), repo: path.join('global', 'claude', 'CLAUDE.md') },
     { name: 'Codex 全局规则', tool: 'codex', file: path.join(env.CODEX_HOME || path.join(home, '.codex'), 'AGENTS.md'), repo: path.join('global', 'codex', 'AGENTS.md') },
-  ].map(({ repo, ...g }) => ({ ...g, bytes: bytesOf(g.file), repoBytes: repoBytes(kit, repo, g.tool), limit: limit.bytes }));
+  ].map(({ repo, ...g }) => ({ ...g, bytes: bytesOf(g.file), ...repoState(kit, repo, g.tool, dir, readText(g.file)), limit: limit.bytes }));
   const globalText = installed.map(g => readText(g.file) || '').join('\n');
   return {
     day: new Date(now).toISOString().slice(0, 10),
@@ -295,10 +298,11 @@ export function cleanupItems(data) {
   const items = [];
   const add = (kind, target, why, undo) => items.push({ kind, target, why, undo });
   for (const g of data.global.filter(x => x.bytes > x.limit)) {
-    const own = g.repoBytes !== null && g.repoBytes <= g.limit;
-    add('全局规则超上限', `${g.name}（已装）`, `${n(g.bytes)} 字节，上限 ${n(g.limit)}，超 ${n(g.bytes - g.limit)}${g.repoBytes === null ? '' : `；其中仓库拼装版 ${n(g.repoBytes)}`}`,
-      own ? `仓库版没超，是本机个人段（状态目录 personal/${g.tool}.md）让装机版超了：在本机精简个人段，再跑 node tools/global-instructions.mjs --apply；改前的文件在 backups/ 里，拷回来就恢复`
-        : '删掉或合并 global/ 里过期、重复、已由机器强制的内容，走 PR 再装机；回滚那次提交就恢复');
+    const repoOk = g.repoBytes !== null && g.repoBytes <= g.limit;
+    const undo = !repoOk ? '删掉或合并 global/ 里过期、重复、已由机器强制的内容，走 PR 再装机；回滚那次提交就恢复'
+      : !g.inSync ? '仓库版没超，但已装的不等于「仓库版 + 本机个人段」（没重装，或有人直接改了已装文件）：先跑 node tools/doctor.mjs 核对，在 main 上重装后再看还超不超；这一步不改任何文件'
+        : `仓库版没超，已装的就是当前这一版，是本机个人段（状态目录 personal/${g.tool}.md）让它超了：在本机精简个人段，再跑 node tools/global-instructions.mjs --apply；改前的文件在 backups/ 里，拷回来就恢复`;
+    add('全局规则超上限', `${g.name}（已装）`, `${n(g.bytes)} 字节，上限 ${n(g.limit)}，超 ${n(g.bytes - g.limit)}${g.repoBytes === null ? '' : `；其中仓库拼装版 ${n(g.repoBytes)}`}`, undo);
   }
   const c = data.calibration;
   if (c && c.days > c.everyDays) add('全局规则上限该校准了', 'tools/global-instructions.mjs 的 GLOBAL_RULES_LIMIT', `上次校准 ${c.day}，已过 ${c.days} 天（每 ${c.everyDays} 天一次）`, '按 docs/机器执行层.md「全局规则篇幅上限」量三个输入重算；数变了改常量和日期走 PR（变大要常浩批），回滚那次提交就恢复');
