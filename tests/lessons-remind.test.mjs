@@ -224,7 +224,7 @@ test('2026-11-27 批阅单第 7 项（#135）：五条只查、G-40 和 G-43 收
   assert.equal(lessons.find(x => x.id === 'G-03').level, '机检');
   const g03 = LESSONS_TEXT.split('\n## ').find(b => b.startsWith('G-03 '));
   assert.equal(lessons.find(x => x.id === 'G-03').status, '部分升级');
-  assert.match(g03, /- 升级：〔机检〕部分升级：触发改「无」/); // 2026-11-27 批阅单第 7 项，出处在归档
+  assert.match(g03, /- 升级：〔机检〕部分升级：已覆盖 13 个仓库.*缺口：agent-autoloop.*触发已改「无」/); // 2026-11-27 批阅单第 7 项，出处在归档（tests/lessons-slim.test.mjs 锁住）
   assert.doesNotMatch(g03.split('此前：')[0], /multi-agent、/, '覆盖名单里不再单列 multi-agent');
   // G-40：改了、测了、又还原写在一条命令里才提醒。样本取自装后 6 天的真实命令（disk-slim、postpane、digiworld）
   for (const c of [
