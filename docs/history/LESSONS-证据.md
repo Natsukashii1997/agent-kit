@@ -378,3 +378,9 @@ LESSONS.md 里每条 G-xx 只留卡片；「来源」全文、「升级」的完
 ## G-37 电脑控制或程序发的点击，结果不能当真（状态变更）
 
 - 2026-12-05：原记的缺口「Codex 版全局指令没有这一句」已不成立（2026-12-02 起「验收先自己做完」是两份共用的 `global/shared/quality.md`，写着「电脑控制的结论按 G-37、浏览器截图按 G-11 判」）。常浩在会话 local_130891bc 回「改成已升级」，状态由〔文字〕部分升级改为〔文字〕已升级（PR #227）。
+
+## G-03、G-46 卡片按现状更新（2026-12-05 核对）
+
+- G-03：原记缺口「agent-autoloop（没有钩子也没有必需检查）」已不成立：agent-autoloop 的 `scripts/hooks.json` 有 `prePushTests`（format、typecheck、快测试、node 测试），main 分支保护要求 `check (ubuntu-latest)` 通过，CI 跑全量测试（2026-12-05 用 `gh api …/branches/main/protection` 和 `.github/workflows/check.yml` 核对）。其余 13 个仓库没有逐个重新核对。
+- G-46：原记「骨架 0.4.1 的 pre-push 自带清变量」，2026-12 各仓库钩子改为转发到 agent-kit 共用实现（#133），清变量在 `git-hooks/pre-push.mjs` 的 `cleanEnv`，对应测试 `tests/git-hooks.test.mjs`「pre-push 真跑：从 worktree 推送…（G-46）」。缺口不变。
+

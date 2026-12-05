@@ -103,5 +103,5 @@ test('真实 G-03：归档留着批准出处、覆盖范围和缺口；每条「
     assert.match(up, /缺口/, `${e.id} 的部分升级卡片没写缺口`);
   }
   const g03card = lessons.split(/\n(?=## G-)/).find(s => s.startsWith('## G-03 '));
-  for (const s of ['agent-autoloop', '`~/.hermes`', '纯文档直推 main']) assert.ok(g03card.includes(s), s);
+  for (const s of ['`~/.hermes`', '推送前只跑快测试', '纯文档直推 main']) assert.ok(g03card.includes(s), s);
 });
