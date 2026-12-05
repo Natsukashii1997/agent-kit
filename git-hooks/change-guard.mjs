@@ -44,9 +44,17 @@ const CASE = /^\s*(?:(?:test|it|describe|suite)(?:\.\w+)?\s*\(|(?:async\s+)?def\
 // 新加的行让原有测试少跑或不跑：只跑某一个（.only、fit）、整个模块跳过（pytestmark = pytest.mark.skip）、测试里提前返回
 // 新加的行让原有测试不跑（#214 第 2、3 轮 P1-04）：FOCUS 让运行器只跑被聚焦的用例，新建的测试文件里写也算；
 // NARROW 只在原有测试文件里算（pytest 标记、测试里提前返回）。Python、Go 的 return 按所在函数认：只有写在 test_ / Test 函数里的才算
-const FOCUS = /\b(?:test|it|describe|suite|context)\.only\s*\(|\bf(?:it|describe|context)\s*\(/;
+// JS 的聚焦按整个文件数（跨行写的 test\n  .only( 也算）：改后比改前多就算，新建文件里有就算（第 4 轮 P1-04）
+const FOCUS = /\b(?:test|it|describe|suite|context)\s*\.\s*only\s*\(|\bf(?:it|describe|context)\s*\(/g;
+const focusAt = text => {
+  const c = text.split('\n').map(jsCode).join('\n');
+  return [...c.matchAll(FOCUS)].map(m => {
+    const line = c.slice(0, m.index).split('\n').length;
+    return { line, text: norm(m[0].includes('\n') ? m[0] : text.split('\n')[line - 1]) }; // 跨行的写匹配到的那段，单行的写整行
+  });
+};
 const NARROW = /\bpytest\.mark\.(?:skip|xfail)|^\s*(?:if\b.*)?\breturn\b\s*;?\s*\}?\s*$/;
-const PY_RETURN = /^\s*(?:(?:el)?if\b.*:\s*)?return\b/;
+const PY_RETURN = /^\s*(?:\S[^#]*:\s*)?return\b/; // return、if …: return、else: return、for …: return
 // JS 一行里去掉字符串内容和行尾注释，只看代码：测试数据里写着 "test.only(" 的字符串不算
 const jsCode = line => line.replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '$1$1').replace(/\/\/.*$/, '');
 const GO_RETURN = /^\s*(?:if\b.*\{\s*)?return\b/;
@@ -157,10 +165,13 @@ export function behaviorChanges(git, base, head, files = changedFiles(git, base,
   const headText = new Map();
   const textOf = d => { if (!headText.has(d.path)) headText.set(d.path, showAt(git, head, d.path) ?? ''); return headText.get(d.path); };
   const runs = d => d.path && isTest(d.path) && (RUNNER.test(d.path) || textOf(d).split('\n').some(l => CASE.test(l)));
-  for (const d of diffs) if (runs(d)) for (const a of d.added) moved.set(norm(a.text), (moved.get(norm(a.text)) || 0) + 1);
-  const take = text => {
-    const k = norm(text);
-    if (!k) return true;
+  // 只在同一个目录里抵：挪到别的目录（tests/sub/x.test.mjs）的，项目的测试命令未必跑得到（如 node --test tests/*.test.mjs），
+  // 本地不解析各项目的测试命令，按删掉算、交给审查（第 4 轮 P2-02）
+  const keyOf = (dir, text) => `${dir}\0${norm(text)}`;
+  for (const d of diffs) if (runs(d)) for (const a of d.added) { const k = keyOf(path.posix.dirname(d.path), a.text); moved.set(k, (moved.get(k) || 0) + 1); }
+  const take = (text, from) => {
+    if (!norm(text)) return true;
+    const k = keyOf(path.posix.dirname(from), text);
     if (!moved.get(k)) return false;
     moved.set(k, moved.get(k) - 1);
     return true;
@@ -169,24 +180,30 @@ export function behaviorChanges(git, base, head, files = changedFiles(git, base,
     const file = d.path || d.old;
     const js = JS_EXTS.has(path.extname(file));
     const code = text => (js ? jsCode(text) : text);
-    if (!d.old) { // 新建的测试文件只查聚焦：.only 会让原有测试全不跑；新用例自己跳过、提前返回不影响原有测试
-      for (const a of d.added) if (FOCUS.test(code(a.text))) items.push({ kind: 'skip', file, line: a.line, text: norm(a.text) });
-      continue;
+    if (js && d.path) { // 聚焦：.only 会让原有测试全不跑
+      const now = focusAt(textOf(d));
+      const before = d.old ? focusAt(showAt(git, base, d.old) ?? '').length : 0;
+      if (now.length > before) {
+        const added = new Set(d.added.map(a => a.line));
+        const hit = now.find(f => added.has(f.line)) ?? now[0];
+        items.push({ kind: 'skip', file, line: hit.line, text: hit.text });
+      }
     }
+    if (!d.old) continue; // 新建的测试文件只查聚焦：新用例自己跳过、提前返回不影响原有测试
     if (!d.path) {
       const n = d.removed.filter(r => ASSERT.test(r.text) || CASE.test(r.text)).length;
-      const left = d.removed.filter(r => !take(r.text));
+      const left = d.removed.filter(r => !take(r.text, d.old));
       if (left.length || !d.removed.length) items.push({ kind: 'deleted-test', file: d.old, line: 0, text: `删除测试文件（含 ${n} 条断言或用例）` });
       continue;
     }
     if (isSnapshot(file)) {
-      const changed = d.removed.filter(r => !take(r.text));
+      const changed = d.removed.filter(r => !take(r.text, d.old));
       if (changed.length) items.push({ kind: 'snapshot', file, line: changed[0].line, text: `快照改了 ${changed.length} 行` });
       continue;
     }
     const other = [];
     for (const r of d.removed) {
-      if (take(r.text)) continue;
+      if (take(r.text, d.old)) continue;
       if (ASSERT.test(r.text) || CASE.test(r.text)) items.push({ kind: 'assertion', file: d.old, line: r.line, text: norm(r.text) });
       else if (!COMMENT.test(r.text) && /[\p{L}\p{N}]/u.test(r.text)) other.push(r); // 只剩括号、标点的行（});）不算
     }
@@ -197,7 +214,7 @@ export function behaviorChanges(git, base, head, files = changedFiles(git, base,
       const ret = lines ? (ext === '.py' ? PY_RETURN : GO_RETURN).test(a.text) && inTestFunc(lines, a.line, ext) : false;
       const c = code(a.text);
       const narrow = lines ? ret || (NARROW.test(c) && !/\breturn\b/.test(c)) : NARROW.test(c);
-      if (SKIP.test(c) || FOCUS.test(c) || narrow) items.push({ kind: 'skip', file, line: a.line, text: norm(a.text) });
+      if (SKIP.test(c) || narrow) items.push({ kind: 'skip', file, line: a.line, text: norm(a.text) });
     }
   }
   return items;
@@ -267,7 +284,8 @@ export function infraChanges(git, base, head, files) {
       continue;
     }
     const gone = f.status === '删除';
-    if (TEST_CONFIG.test(file) && (!isTestAsset(file) || path.basename(file) === 'conftest.py')) item(gone ? '测试或 CI 配置被删除' : f.path !== f.old ? `测试或 CI 配置改名成 ${f.path}` : '测试或 CI 配置被修改');
+    if (/(?:^|\/)scripts\/hooks\/[^/]+$/.test(file) && (gone || f.path !== f.old || f.status === '修改')) item(gone ? '仓库钩子转发被删除，推送前检查不再跑' : '仓库钩子转发被改'); // 第 4 轮 P1-08
+    else if (TEST_CONFIG.test(file) && (!isTestAsset(file) || path.basename(file) === 'conftest.py')) item(gone ? '测试或 CI 配置被删除' : f.path !== f.old ? `测试或 CI 配置改名成 ${f.path}` : '测试或 CI 配置被修改');
     else if (path.basename(file) === 'package.json') {
       const pkg = rev => { try { return JSON.parse(showAt(git, rev, rev === base ? f.old : f.path) ?? '{}'); } catch { return {}; } };
       const [b, a] = [pkg(base), gone ? {} : pkg(head)];
@@ -278,7 +296,7 @@ export function infraChanges(git, base, head, files) {
     } else if (path.basename(file) === 'pyproject.toml') {
       const pytest = text => (String(text ?? '').match(/^\[tool\.pytest[^\]]*\][\s\S]*?(?=^\[(?!tool\.pytest)|(?![\s\S]))/gm) || []).join('\n').trim();
       const [b, a] = [pytest(showAt(git, base, f.old)), gone ? '' : pytest(showAt(git, head, f.path))];
-      if (b && b !== a) item('pyproject.toml 的 pytest 设置被改');
+      if (b !== a) item(!b ? 'pyproject.toml 新加了 pytest 设置' : a ? 'pyproject.toml 的 pytest 设置被改' : 'pyproject.toml 的 pytest 设置被删'); // 没有 → 新加也算（第 4 轮 P1-07）
     }
   }
   return items;
@@ -356,7 +374,14 @@ function covered(git, base, head, f) {
 // JS/TS 源码里真正的模块引用：import … from 'x'、import 'x'、export … from 'x'、import('x')、require('x')。
 // 按词法扫：跳过注释、字符串、模板字符串和正则字面量，只认写在代码里的关键字后面紧跟的字符串（#214 第 3 轮 P1-05：
 // 字符串里写着 "import '../src/x.js'" 不算）。扫不准时宁可少认（少认 = 算没有测试保护，拦下）
+// ) ] } 后面的 / 分不清是除号还是正则（if (x) /re/.test(s) 是正则，(a) / 2 是除号）：两种读法各扫一遍，只认两种读法都认出的引用，
+// 扫错只会少认、不会多认（第 4 轮 P1-05）
 export function jsImports(text) {
+  const a = scanImports(text, false);
+  const b = new Set(scanImports(text, true));
+  return a.filter(x => b.has(x));
+}
+function scanImports(text, closeIsRegex) {
   const out = [];
   const n = text.length;
   let i = 0;
@@ -379,13 +404,13 @@ export function jsImports(text) {
       else return;
     }
   };
-  const REGEX_BEFORE = /^(?:[(,=:[!&|?{};+\-*%<>~^]|return|typeof|case|do|else|in|of|new|delete|void|throw|yield|await)$/;
+  const REGEX_BEFORE = /^(?:[(,=:[!&|?{;+\-*%<>~^]|return|typeof|case|do|else|in|of|new|delete|void|throw|yield|await)$/;
   while (i < n) {
     skipWs();
     if (i >= n) break;
     const c = text[i];
     if (c === '"' || c === "'" || c === '`') { readString(c); prev = 'str'; continue; }
-    if (c === '/' && (!prev || REGEX_BEFORE.test(prev))) { // 正则字面量
+    if (c === '/' && (!prev || REGEX_BEFORE.test(prev) || (closeIsRegex && /^[)\]}]$/.test(prev)))) { // 正则字面量
       let j = i + 1, cls = false;
       for (; j < n && text[j] !== '\n'; j++) {
         if (text[j] === '\\') j++;
@@ -655,16 +680,17 @@ export function mergeCheck({ dir, pr, verdicts = readVerdicts(), deadline = Date
 }
 
 // 命令行（数字分身 hermes/scripts/merge_act.py 合并前调用，它不在 Claude / Codex 的钩子里）：
-//   node change-guard.mjs merge-check --dir <本地仓库目录> < PR.json
+//   node change-guard.mjs merge-check --dir <本地仓库目录> [--deadline <毫秒时间戳>] < PR.json（guard-git 也走这个入口，放在子进程里限时）
 // PR.json：gh pr view --json number,body,headRefOid,baseRefOid,baseRefName 的输出，另加 repo（owner/name）。
 // 退出码：0 可以合并；1 不能合并，原因打在标准输出；2 用法或输入不对（调用方按不能合并处理）
 if (isEntry(import.meta.url)) {
   let code = 2;
   try {
     const [cmd, flag, dir, ...extra] = process.argv.slice(2);
-    if (cmd !== 'merge-check' || flag !== '--dir' || !dir || extra.length) throw new Error('用法：node change-guard.mjs merge-check --dir <本地仓库目录> < PR.json');
+    const deadline = extra[0] === '--deadline' && extra.length === 2 && /^\d+$/.test(extra[1]) ? Number(extra[1]) : undefined;
+    if (cmd !== 'merge-check' || flag !== '--dir' || !dir || (extra.length && deadline === undefined)) throw new Error('用法：node change-guard.mjs merge-check --dir <本地仓库目录> [--deadline <联网截止的毫秒时间戳>] < PR.json');
     const p = JSON.parse(fs.readFileSync(0, 'utf8'));
-    const reason = mergeCheck({ dir, pr: p });
+    const reason = mergeCheck({ dir, pr: p, ...(deadline ? { deadline } : {}) });
     logEvent({ event: reason ? 'merge-denied' : 'merge-checked', via: 'merge-check', repo: p.repo, pr: p.number, head: p.headRefOid });
     if (reason) process.stdout.write(`${reason}\n`);
     code = reason ? 1 : 0;

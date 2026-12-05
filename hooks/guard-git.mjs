@@ -24,7 +24,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isEntry, parseJson, readStdin, segments, splitHeredocs, stripWrappers, tokenize } from './lib/common.mjs';
-import { gitIn, logEvent, mergeCheck, repoId } from '../git-hooks/change-guard.mjs';
+import { fileURLToPath } from 'node:url';
+import { gitIn, logEvent, repoId } from '../git-hooks/change-guard.mjs';
 
 const PROTECTED = new Set(['main', 'master']);
 const isProtected = ref => PROTECTED.has(String(ref).replace(/^refs\/heads\//, ''));
@@ -119,7 +120,9 @@ export function hooksPathWrite(sub, args) {
 export function defaultHooksDrift(dir, sub) {
   const hook = sub === 'push' ? 'pre-push' : 'commit-msg';
   const top = git(dir, ['rev-parse', '--show-toplevel'])?.trim();
-  if (!top || !fs.existsSync(path.join(top, 'scripts', 'hooks', hook))) return null;
+  // 算不算带转发的仓库：当前提交里登记着、或工作区里有 scripts/hooks/<钩子>。只看工作区的话，先删掉转发文件再推就绕过了（第 4 轮 P1-08）
+  const tracked = git(dir, ['cat-file', '-e', `HEAD:scripts/hooks/${hook}`]) !== null;
+  if (!top || (!tracked && !fs.existsSync(path.join(top, 'scripts', 'hooks', hook)))) return null;
   const set = git(dir, ['config', '--get', 'core.hooksPath'])?.trim() || '';
   const dirNow = set ? path.resolve(top, set.replace(/^~(?=\/)/, os.homedir())) : git(dir, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks'])?.trim();
   try { if (dirNow && fs.statSync(path.join(dirNow, hook)).isFile()) { fs.accessSync(path.join(dirNow, hook), fs.constants.X_OK); return null; } } catch {}
@@ -148,7 +151,7 @@ export function mergeTarget(tokens) {
     let pr = null, repo = null, head = null, auto = false;
     for (let i = 3; i < tokens.length; i++) {
       const t = tokens[i];
-      if (t === '--auto') auto = true;
+      if (t === '--auto' || /^--auto=(?!false$|0$)/i.test(t)) auto = true; // --auto、--auto=true 都是自动合并，--auto=false 不是（第 4 轮 P1-10）
       if (t === '--repo' || t === '-R') repo = tokens[i + 1] ?? null;
       else if (t.startsWith('--repo=')) repo = t.slice('--repo='.length);
       else if (t === '--match-head-commit') head = tokens[i + 1] ?? null;
@@ -388,12 +391,28 @@ export function lockReason(head, current) {
   return null;
 }
 
-// 读 PR 的版本和正文，到本地仓库里交给 mergeCheck 重算。仓库只写短名（合并执行器的写法）时按当前 gh 账号补全。
-// 联网（gh 读 PR、git fetch）共用 20 秒预算（单次 gh 最多 8 秒），留出本地分析的时间；hook 总超时 30 秒（tools/install.mjs）。
-// 读不到、找不到本地仓库、预算用完都拦下，合并宁可拦错（#214 第 3 轮 P2-04）
+// 读 PR 的版本和正文，到本地仓库里交给 change-guard.mjs merge-check（和合并执行器同一个命令行入口）重算。
+// 仓库只写短名（合并执行器的写法）时按当前 gh 账号补全。时间上限（#214 第 3、4 轮 P2-04）：联网（gh 读 PR、git fetch）共用
+// 20 秒（单次 gh 最多 8 秒）；整个核对 27 秒内必须算完，重算放在子进程里跑、到点就杀掉，hook 总超时 30 秒（tools/install.mjs）。
+// 读不到、找不到本地仓库、到点没算完都拦下，合并宁可拦错
 export const NET_BUDGET = 20000;
+export const TOTAL_BUDGET = 27000;
+const CHANGE_GUARD = fileURLToPath(new URL('../git-hooks/change-guard.mjs', import.meta.url));
+export function runMergeCheck(dir, pr, netDeadline, hardDeadline) {
+  const left = hardDeadline - Date.now();
+  if (left < 1000) return '合并前核对的时间预算用完了（读 PR 太慢），这次不放行，稍后再合';
+  try {
+    execFileSync(process.execPath, [CHANGE_GUARD, 'merge-check', '--dir', dir, '--deadline', String(netDeadline)], { input: JSON.stringify(pr), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: left });
+    return null;
+  } catch (err) {
+    if (err.status === 1) return String(err.stdout || '').trim() || '合并前核对没通过';
+    if (err.signal) return `合并前核对 ${Math.round(left / 1000)} 秒内没算完，这次不放行：改动太大的先拆小，或交合并执行器（它不受这个时间上限）`;
+    return `合并前核对出错（${String(err.stderr || err.message).trim().split('\n')[0]}），这次不放行`;
+  }
+}
 export function defaultCheckMerge({ dir, repo, pr, head }) {
-  const deadline = Date.now() + NET_BUDGET;
+  const start = Date.now();
+  const deadline = start + NET_BUDGET;
   const gh = args => {
     const left = Math.min(8000, deadline - Date.now());
     if (left < 500) throw new Error('联网时间预算用完');
@@ -409,10 +428,12 @@ export function defaultCheckMerge({ dir, repo, pr, head }) {
   }
   full = full || (String(p.url).match(/github\.com\/([^/]+\/[^/]+)\/pull\//) || [])[1];
   const local = full && repoDir(full, dir);
-  const reason = lockReason(head, p.headRefOid) || (!local ? `本机找不到 ${full || '这个 PR 的仓库'} 的目录（当前目录不是它，项目名册里也没有），没法核对改动。到那个仓库的目录里再合并`
-    : mergeCheck({ dir: local, pr: { ...p, repo: full }, deadline }));
-  logEvent({ event: reason ? 'merge-denied' : 'merge-checked', repo: full || path.basename(dir || '.'), pr: p.number, head: p.headRefOid });
-  return reason;
+  const pre = lockReason(head, p.headRefOid) || (!local ? `本机找不到 ${full || '这个 PR 的仓库'} 的目录（当前目录不是它，项目名册里也没有），没法核对改动。到那个仓库的目录里再合并` : null);
+  if (pre) {
+    logEvent({ event: 'merge-denied', repo: full || path.basename(dir || '.'), pr: p.number, head: p.headRefOid });
+    return pre;
+  }
+  return runMergeCheck(local, { ...p, repo: full }, deadline, start + TOTAL_BUDGET); // 子进程自己记 merge-checked / merge-denied
 }
 
 // Claude 和 Codex 输出同一种 deny（hook 只拒绝，不输出 ask；Codex 的 PreToolUse 本来也不支持 ask）。

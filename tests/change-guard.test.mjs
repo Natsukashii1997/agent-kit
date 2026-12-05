@@ -68,6 +68,9 @@ test('测试引用了代码文件才算有保护：按引用的真实路径认�
     ["export { price } from '../src/billing/price.js';", 'src/billing/price.js', T, true],
     ["const f = path.join(ROOT, 'tools', 'install.mjs');", 'tools/install.mjs', T, false],
     ["'''\nfrom shop.price import total\n'''", 'shop/price.py', 'tests/test_shop.py', false],
+    // 第 4 轮：控制语句右括号后面的正则里写的 import 不算（/ 分不清是除号还是正则时，两种读法都认出的才算）
+    ["if (enabled) /import('../src/billing/price.js')/.test(source);", 'src/billing/price.js', T, false],
+    ["const half = (a) / 2;\nimport { price } from '../src/billing/price.js';", 'src/billing/price.js', T, true],
   ];
   for (const [text, file, from, want] of cases) assert.equal(refersTo(text, file, from), want, `${file} ← ${from}: ${text}`);
   // 别名按仓库里的文件唯一认：@/other/billing/price 对 src/other/billing/price.js 对上三段，不算引用 src/billing/price.js
@@ -82,6 +85,9 @@ test('测试引用了代码文件才算有保护：按引用的真实路径认�
   assert.equal(refersTo("import { price } from '@/billing/price';", 'src/billing/price.js', T, files, aliases), true);
   assert.equal(refersTo("import { price } from '@/other/billing/price';", 'src/billing/price.js', T, files, aliases), false);
   assert.equal(refersTo("import { x } from '~lib';", 'lib/index.ts', T, files, aliases), true);
+  const one = readAliases(name => (name === 'tsconfig.json' ? '{"compilerOptions":{"paths":{"billingPrice":["src/billing/price.js"]}}}' : null));
+  assert.equal(refersTo("if (enabled) /import('billingPrice')/.test(source);", 'src/billing/price.js', T, files, one), false, '第 4 轮审查给的反例');
+  assert.equal(refersTo("import p from 'billingPrice';", 'src/billing/price.js', T, files, one), true);
   assert.equal(refersTo("import { price } from '@/billing/price';", 'src/billing/price.js', T, [...files, 'lib/billing/price.ts']), false, '两个文件对上同样多的段：认不准，不算');
 });
 
@@ -239,20 +245,24 @@ test('Python、Go 测试里的提前返回按所在函数认：return None 也�
   ]);
 });
 
-test('断言挪进原来就有、但运行器不跑的辅助文件不算挪（#214 第 3 轮 P2-02）', t => {
+test('断言挪进原来就有、但运行器不跑的辅助文件不算挪；挪到别的目录也不算（#214 第 3、4 轮 P2-02）', t => {
   const r = repo(t);
   r.write('tests/a.test.mjs', "test('a', () => {\n  assert.ok(a());\n});\n");
   r.write('tests/helpers.js', 'export const h = 1;\n');
-  r.write('tests/legacy/cases.js', "test('old', () => {\n  assert.ok(1);\n});\n"); // 没按命名规则，但文件里写着用例：算会跑
+  r.write('tests/cases.js', "test('old', () => {\n  assert.ok(1);\n});\n"); // 没按命名规则，但文件里写着用例：算会跑
   const base = startBranch(r);
   r.write('tests/a.test.mjs', "test('a', () => {\n});\n");
   r.write('tests/helpers.js', 'export const h = 1;\nconst x = () => {\n  assert.ok(a());\n};\n');
   const head = r.commit('move assertion to helper');
   assert.deepEqual(behaviorChanges(gitIn(r.root), base, head).map(i => `${i.kind} ${i.file} ${i.text}`), ['assertion tests/a.test.mjs assert.ok(a());']);
   r.write('tests/helpers.js', 'export const h = 1;\n');
-  r.write('tests/legacy/cases.js', "test('old', () => {\n  assert.ok(1);\n  assert.ok(a());\n});\n");
+  r.write('tests/cases.js', "test('old', () => {\n  assert.ok(1);\n  assert.ok(a());\n});\n");
   const head2 = r.commit('move into runnable file');
-  assert.deepEqual(behaviorChanges(gitIn(r.root), base, head2), [], '挪进写着用例的文件算挪');
+  assert.deepEqual(behaviorChanges(gitIn(r.root), base, head2), [], '挪进同目录、写着用例的文件算挪');
+  r.write('tests/cases.js', "test('old', () => {\n  assert.ok(1);\n});\n");
+  r.write('tests/sub/x.test.mjs', "test('x', () => {\n  assert.ok(a());\n});\n");
+  const head3 = r.commit('move into subdirectory');
+  assert.deepEqual(behaviorChanges(gitIn(r.root), base, head3).map(i => `${i.kind} ${i.file}`), ['assertion tests/a.test.mjs'], '挪进子目录：测试命令未必跑得到，按删掉算');
 });
 
 test('改动清单块只能有一块：多出来的手写块合并核对拦下，重新生成时清掉（#214 第 3 轮 P2-07）', () => {
@@ -264,6 +274,33 @@ test('改动清单块只能有一块：多出来的手写块合并核对拦下�
   assert.equal(parseBlock(fixed).count, 1);
   assert.equal(parseBlock(fixed).head, 'c');
   assert.match(fixed, /^说明\n\n<!-- change-guard:begin head=c[\s\S]*中间\n\n结尾$/);
+});
+
+test('第 4 轮：跨行写的 .only、else: return、已有 pyproject 新加 pytest 设置、改删转发钩子都认出（#214 第 4 轮 P1-04、P1-07、P1-08）', t => {
+  const r = repo(t);
+  r.write('tests/a.test.mjs', "test('a', () => {\n  assert.ok(a());\n});\n");
+  r.write('tests/test_price.py', 'def test_price():\n    assert price() > 0\n');
+  r.write('pyproject.toml', '[project]\nname = "a"\n');
+  r.write('scripts/hooks/pre-push', '#!/bin/sh\nexec node runtime/pre-push.mjs\n');
+  r.write('scripts/hooks/commit-msg', '#!/bin/sh\nexec node runtime/commit-msg.mjs\n');
+  const base = startBranch(r);
+  r.write('tests/a.test.mjs', "test\n  .only('a', () => {\n  assert.ok(a());\n});\n");
+  r.write('tests/b.test.mjs', "describe\n  .only('b', () => {\n  it('x', () => {});\n});\n");
+  r.write('tests/test_price.py', 'def test_price():\n    if condition:\n        assert price() > 0\n    else: return\n');
+  r.write('pyproject.toml', '[project]\nname = "a"\n\n[tool.pytest.ini_options]\naddopts = "-k not slow"\n');
+  r.rm('scripts/hooks/pre-push');
+  r.write('scripts/hooks/commit-msg', '#!/bin/sh\nexit 0\n');
+  const head = r.commit('weaken');
+  const got = behaviorChanges(gitIn(r.root), base, head).map(i => `${i.kind} ${i.file}:${i.line} ${i.text}`).sort();
+  assert.deepEqual(got, [
+    "assertion tests/a.test.mjs:1 test('a', () => {",
+    'skip tests/a.test.mjs:1 test .only(',
+    'skip tests/b.test.mjs:1 describe .only(',
+    'skip tests/test_price.py:4 else: return',
+    'test-infra pyproject.toml:0 pyproject.toml 新加了 pytest 设置',
+    'test-infra scripts/hooks/commit-msg:0 仓库钩子转发被改',
+    'test-infra scripts/hooks/pre-push:0 仓库钩子转发被删除，推送前检查不再跑',
+  ]);
 });
 
 test('算不算文档：文字类哪里都算；图片、PDF 只在文档目录里算，public/、assets/ 里的是界面素材（#214 第 2 轮 P2-09）', () => {

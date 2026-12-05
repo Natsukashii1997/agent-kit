@@ -423,6 +423,52 @@ test('推送、提交前核对实际生效的钩子目录：带 scripts/hooks �
   assert.equal(decide('git push origin feature', opts), null, '主目录那份钩子');
 });
 
+test('--auto=true 也是自动合并，拦；--auto=false 不是（第 4 轮 P1-10）', async () => {
+  const { mergeTarget } = await import('../hooks/guard-git.mjs');
+  const { tokenize } = await import('../hooks/lib/common.mjs');
+  const full = 'a'.repeat(40);
+  for (const flag of ['--auto=true', '--auto=TRUE', '--auto=1']) assert.deepEqual(mergeTarget(tokenize(`gh pr merge 214 ${flag} --match-head-commit ${full}`)), { auto: true }, flag);
+  assert.deepEqual(mergeTarget(tokenize(`gh pr merge 214 --auto=false --match-head-commit ${full}`)), { pr: '214', repo: null, head: full });
+  assert.match(decide(`gh pr merge 214 --auto=true --squash --match-head-commit ${full}`, onBranch('feature'))?.reason || '', /--auto 自动合并/);
+});
+
+test('先删掉转发钩子文件再推送：当前提交里登记着转发钩子的仓库照样拦（第 4 轮 P1-08）', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-hooks-rm-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: root, stdio: 'ignore', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  git('init', '-q');
+  fs.mkdirSync(path.join(root, 'scripts', 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'scripts', 'hooks', 'pre-push'), '#!/bin/sh\n', { mode: 0o755 });
+  git('add', '-A');
+  git('-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'forward hooks');
+  git('config', 'core.hooksPath', 'scripts/hooks');
+  const { hooksDrift, ...rest } = onBranch('feature');
+  const opts = { ...rest, cwd: root };
+  assert.equal(decide('git push origin feature', opts), null);
+  fs.rmSync(path.join(root, 'scripts', 'hooks', 'pre-push'));
+  assert.match(decide('git push origin feature', opts)?.reason || '', /没有可执行的 pre-push/);
+});
+
+test('合并前核对在子进程里限时跑：到点没算完就杀掉、拦下（第 4 轮 P2-04）', async t => {
+  const { runMergeCheck } = await import('../hooks/guard-git.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-slow-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  execFileSync('git', ['init', '-q', path.join(root, 'repo')], { env });
+  // 假的 git：fetch 卡住 30 秒，别的照常交给真的 git
+  const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  fs.mkdirSync(path.join(root, 'bin'));
+  fs.writeFileSync(path.join(root, 'bin', 'git'), `#!/bin/sh\nfor a in "$@"; do [ "$a" = fetch ] && exec sleep 30; done\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${path.join(root, 'bin')}:${oldPath}`;
+  t.after(() => { process.env.PATH = oldPath; });
+  const pr = { number: 7, body: '', headRefOid: 'a'.repeat(40), baseRefOid: 'b'.repeat(40), baseRefName: 'main' };
+  const t0 = Date.now();
+  const reason = runMergeCheck(path.join(root, 'repo'), pr, Date.now() + 60000, Date.now() + 2500);
+  assert.match(reason || '', /秒内没算完，这次不放行/);
+  assert.ok(Date.now() - t0 < 6000, `应在时间上限附近被杀掉，实际 ${Date.now() - t0} 毫秒`);
+});
+
 test('合并前核对真跑 gh：在本地仓库按 PR 真实版本重算，正文手写的结论不算；旧清单、读不到 PR、本机没有仓库都拦下，只动文档的放行（用假的 gh）', async t => {
   const { defaultCheckMerge } = await import('../hooks/guard-git.mjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-merge-'));
