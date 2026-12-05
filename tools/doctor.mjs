@@ -519,8 +519,6 @@ function worktrees(repo, run) {
   return list.length ? list : [{ path: repo, branch: '' }];
 }
 
-// 两个入口分别查：缺 pre-push 推送前不查，缺 commit-msg 修复提交不查「同类：」，哪个缺都是 ✗（#141 审查 P1-02）。
-// wanted：这个仓库要装的入口，默认两个都要，HOOK_EXCEPTIONS 里登记过的按登记的；可执行位、旧副本也只看要装的（#141 审查 P2-07）
 // 路径确实没了（被删掉）才算；没权限、读不出（EACCES、EPERM、EIO 等）不算，那是还在、只是有问题
 const PATH_GONE = new Set(['ENOENT', 'ENOTDIR']);
 function pathGone(p) {
@@ -532,6 +530,8 @@ function pathGone(p) {
   }
 }
 
+// 两个入口分别查：缺 pre-push 推送前不查，缺 commit-msg 修复提交不查「同类：」，哪个缺都是 ✗（#141 审查 P1-02）。
+// wanted：这个仓库要装的入口，默认两个都要，HOOK_EXCEPTIONS 里登记过的按登记的；可执行位、旧副本也只看要装的（#141 审查 P2-07）
 export function inspectGitHooks(hooksDir, wanted = GIT_HOOKS) {
   const hooks = GIT_HOOKS.filter(h => fs.existsSync(path.join(hooksDir, h)));
   const missing = wanted.filter(h => !hooks.includes(h));
