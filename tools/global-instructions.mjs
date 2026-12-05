@@ -26,6 +26,15 @@ const MARK = /<!-- personal:([\w-]+) -->/g;
 const SHARED = /<!-- shared:([\w-]+) -->/g;
 export const SHARED_DIR = path.join(KIT, 'global', 'shared');
 
+// 全局规则篇幅上限（常浩 2026-12-05 定，docs/DECIDED.md）：两份共用一个数，量的是工具实际读到的那份（拼装后、含本机个人段）。
+// 登记的是公式，每个工具用自己的可读范围和分词换算（两家分词不同，不能混用）：
+//   上限 = min(5% × Codex 最小常用可读范围 × Codex 字节/token, 5% × Claude 最小常用可读范围 × Claude 字节/token, Codex 默认 project_doc_max_bytes)，往下取整到千字节。
+// 2026-12-05 实测：Codex 258,400 × 5% × 3.549 ≈ 45,853；Claude 1,000,000（近 30 天主会话和子会话用到的模型都是 100 万）× 5% × 2.44 = 122,000；Codex 0.166.0 默认 32,768。
+// 起决定作用的是 Codex 默认预算，取整得 32,000。5% 是 Claude Code 判定指令文件过大的系数。
+// 每 90 天按 docs/机器执行层.md「全局规则篇幅上限」重算一次：算出来变小直接收紧，变大交常浩批。
+// calibrated 按 UTC 日期算天数（Date.parse('YYYY-MM-DD') 是 UTC 零点）。
+export const GLOBAL_RULES_LIMIT = { bytes: 32_000, calibrated: '2026-12-05', everyDays: 90 };
+
 export function targets(home = os.homedir(), env = process.env) {
   return {
     claude: { base: path.join(KIT, 'global', 'claude', 'CLAUDE.md'), personal: 'claude.md', dest: path.join(home, '.claude', 'CLAUDE.md') },
@@ -194,6 +203,8 @@ export function main(argv = process.argv.slice(2), home = os.homedir(), env = pr
       out.push(`→ ${r.tool}：${r.dest} 会变，第 ${r.diff.line} 行起不同`, `    现在：${r.diff.installed}`, `    装后：${r.diff.composed}`);
       writes.push(r);
     }
+    const size = r.composed === undefined ? 0 : Buffer.byteLength(r.composed);
+    if (size > GLOBAL_RULES_LIMIT.bytes) out.push(`⚠ ${r.tool}：装上后 ${size.toLocaleString('en-US')} 字节，超过篇幅上限 ${GLOBAL_RULES_LIMIT.bytes.toLocaleString('en-US')}（照常可装；要减到上限以内，见 docs/机器执行层.md「全局规则篇幅上限」）`);
   }
   if (bad) {
     console.error(`${out.join('\n')}\n有问题，什么都没改。`);
