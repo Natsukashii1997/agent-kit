@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { decide, hookOutput } from '../hooks/guard-git.mjs';
+import { pauseNote } from '../hooks/lib/common.mjs';
 import { pushLeakFixture } from '../tools/doctor.mjs';
 
 // 只测命令解析的用例不碰真仓库：推送前检查（#76）换成「没带出提交」的桩，结果不随本机仓库状态变
@@ -60,6 +61,244 @@ test('正常操作：不管', () => {
     'git log origin/main..main',
   ])
     assert.ok(!denied(cmd), cmd);
+});
+
+test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，别的命令照常；没暂停时这些命令不受影响', () => {
+  const paused = { ...onBranch('claude/x'), paused: '2026-12-02T00:00:00Z 发现越权' };
+  const landing = [
+    'git push -u origin claude/x',
+    'cd /tmp && git -C repo push',
+    'gh pr create --fill',
+    'gh pr merge 12 --squash',
+    'gh api -X PUT repos/o/r/pulls/12/merge',
+    'gh release create v1',
+    'gh workflow run deploy.yml',
+    '/usr/bin/python3 ~/.hermes/scripts/merge_act.py auto agent-kit#215@abc',
+    'node tools/install.mjs --apply',
+    'node tools/global-instructions.mjs --apply',
+    'npm publish',
+    'launchctl bootstrap gui/501 x.plist',
+    'bash -c "git push"',
+    'echo ok && timeout 60 git push',
+    'node tools/owner-ledger.mjs resume',
+    'rm "$HOME/Library/Application Support/agent-kit/autonomy.paused"',
+    // 第 3 轮（AK215-P1-01 1.1）：gh 里只读之外的子命令、gh api 的非 GET 请求都算远端写
+    'gh release delete-asset v1 file.zip',
+    'gh workflow enable deploy.yml',
+    'gh workflow disable deploy.yml',
+    'gh api -X PATCH repos/o/r/pulls/12',
+    'gh api --method=POST repos/o/r/issues',
+    'gh api -XDELETE repos/o/r/git/refs/heads/x',
+    'gh api repos/o/r/issues -f title=x',
+    'gh api graphql -f query="mutation { closeIssue(input: {issueId: 1}) { clientMutationId } }"',
+    'gh issue comment 3 --body 好',
+    'gh pr close 12',
+    'gh -R o/r pr edit 12 --title x',
+    'gh run rerun 99',
+    'gh repo edit --visibility public',
+    'python3 -u /x/merge_act.py auto a#1@abc',
+    // 第 4 轮（AK215-P1-01）：看不到请求体的 graphql、扩展和别名、各种启动方式
+    'gh api graphql --input payload.json',
+    'gh api graphql -F query=@payload.graphql',
+    'gh api graphql -f query=@payload.graphql',
+    'gh api graphql -f owner=o',
+    'gh extension exec some-extension',
+    'gh extension install o/gh-x',
+    'gh extension upgrade --all',
+    'gh some-extension',
+    'gh some-extension do-thing',
+    '/usr/bin/env node tools/owner-ledger.mjs resume',
+    '/usr/bin/env python3 /x/merge_act.py auto',
+    'node -r preload.cjs tools/install.mjs --apply',
+    'python3 -W ignore /x/merge_act.py auto',
+    'corepack pnpm publish',
+    'npx --yes npm publish',
+    '/usr/bin/env gh pr merge 12',
+    'xargs git push',
+    // 第 5 轮：只读名单里其实能执行东西的命令
+    'find . -exec gh pr merge 12 \\;',
+    'find . -exec git push origin feature \\;',
+    'find . -name x -delete',
+    'find . -execdir sh -c "x" \\;',
+    "git -c alias.pwn='!gh pr merge 12' pwn",
+    'git pwn',
+    'git --config-env=alias.pwn=X pwn',
+    'git rebase --exec "gh pr merge 12" main',
+    'git submodule foreach "git push"',
+    "awk 'BEGIN { system(\"gh pr merge 12\") }'",
+    'python3 -c "import os; os.system(\'gh pr merge 12\')"',
+    'node -e "require(\'child_process\').execSync(\'git push\')"',
+    // 命令替换和 eval 里的命令会被 shell 执行
+    'echo "$(gh pr merge 12)"',
+    'echo `git push`',
+    'X=$(gh pr merge 12)',
+    'eval "gh pr merge 12"',
+    // gh auth 和 extension browse 不是纯本机操作
+    'gh auth logout',
+    'gh auth login --git-protocol ssh',
+    'gh auth refresh',
+    'gh extension browse',
+    'gh copilot',
+    // 第 6 轮：包装命令后面的命令按它自己的专项检查判断；xargs 的路径从标准输入来，看不到
+    `printf '%s\\0' "$HOME/Library/Application Support/agent-kit" | xargs -0 rm -rf`,
+    'xargs find . -delete',
+    "xargs awk 'BEGIN { system(\"gh pr merge 12\") }'",
+    "xargs sh -c 'gh pr merge 12'",
+    'caffeinate bash -c "gh pr merge 12"',
+    'caffeinate git push',
+    // 内联代码：php -r、写在一起的 -c、deno eval
+    `php -r 'system("gh pr merge 12");'`,
+    `python3 -c"import os; os.system('gh pr merge 12')"`,
+    `deno eval "new Deno.Command('gh').spawn()"`,
+    // 命令替换里带引号的括号
+    `echo "$(printf '%s' ')'; gh pr merge 12)"`,
+    // git 能执行别的程序的入口
+    `git config --global core.sshCommand 'sh -c "gh pr merge 12"' && git fetch ssh://example.invalid/repo.git`,
+    "git config alias.x '!gh pr merge 12'",
+    "git fetch 'ext::sh -c gh%20pr%20merge%2012'",
+    'git clone ext::x y',
+    "git fetch --upload-pack='gh pr merge 12' origin",
+    'git ls-remote --upload-pack=x origin',
+    'git clone -u x a b',
+    'git clone -c core.sshCommand=x a b',
+    "git grep -O'sh -c x' foo",
+    "GIT_SSH_COMMAND='gh pr merge 12' git fetch origin",
+    'export GIT_SSH_COMMAND=x; git fetch origin',
+    'env GIT_PAGER=x git log',
+    // GNU sed 的 e 命令
+    "sed -n '1e gh pr merge 12' a.txt",
+    "sed 's/x/gh pr merge 12/e' a.txt",
+    // 嵌套超过三层：暂停时按看不出会做什么拒绝
+    'eval eval eval eval git status',
+    // 第 7 轮的反例
+    `printf '%s\\n' "$HOME/Library/Application Support/agent-kit" | xargs -I{} sh -c 'rm -rf {}'`,
+    'git clone -ccore.sshCommand=/tmp/fake-ssh ssh://example.invalid/repo /tmp/repo',
+    'git clone -u/path/to/upload-pack x y',
+    "echo 'foo\\'$(gh pr merge 12)''",
+    "sed '1!e gh pr merge 12' a.txt",
+    `python3 -c "import os; os.replace(os.path.expanduser('~/Library/Application Support/agent-kit'), '/tmp/agent-kit-backup')"`,
+    'python3 -c "import shutil; shutil.move(1, 2)"',
+    "ruby -e 'FileUtils.rm_rf(x)'",
+    'rm -f /tmp/agent-*/autonomy.paused',
+    'node --import data:text/javascript,1 x.js',
+    'NODE_OPTIONS=--require=x node a.js',
+    // 第 8 轮：标准输入当脚本、模块和脚本名放得太宽、config 把 get 写进配置
+    "bash <<< 'git push origin feature'",
+    "bash -s <<< 'gh pr merge 12'",
+    "python3 /dev/stdin <<'EOF'\nimport os\nos.unlink('autonomy.paused')\nEOF",
+    'bash /dev/stdin',
+    'node /dev/fd/0',
+    'python3 /proc/self/fd/0',
+    'python3 -m pip install some-package',
+    'python3 -m pip uninstall some-package',
+    'python3 -m venv /tmp/test-env',
+    'python3 -Im pip install x',
+    'npm run deploy',
+    'pnpm run deploy',
+    'yarn run deploy',
+    'yarn deploy',
+    'node --run deploy',
+    'node --run=deploy',
+    'git config core.sshCommand get',
+    // 第 9 轮：shell -s / -i、动态路径、node --test 后面的 --import、npm 选项、git config --file、网络重定向
+    "printf 'git push origin feature\\n' | bash -s harmless.sh",
+    "printf 'gh pr merge 12\\n' | sh -s harmless.sh",
+    'bash "$HOME/payload"', 'bash ~/payload', 'bash "${HOME}/payload"', 'bash *.sh', 'python3 $HOME/x.py', 'node ~/x.mjs',
+    'cat x | bash -o pipefail', 'cat x | bash +x', 'python3 -i x.py', 'node -i',
+    'node --test --import data:text/javascript,console.log%281%29', 'node --test x.test.mjs --import data:x', 'node --test tests/*.test.mjs',
+    'npm --prefix test run deploy', 'npm test --script-shell=/x', 'npm --workspace a test', 'pnpm -C test run deploy',
+    'git config --file get core.sshCommand /tmp/fake', 'git config -f get core.sshCommand x', 'git config --blob HEAD:x --get a.b',
+    "printf 'PAUSE_BYPASS' > /dev/tcp/127.0.0.1/8080", 'cat < /dev/udp/127.0.0.1/53',
+    // 第 9 轮自查：printf -v / set -a 给放行的命令塞环境变量；gh 改本机配置、clone / checkout 底层调 git
+    "set -a; printf -v GIT_EXTERNAL_DIFF 'sh -c x'; git diff", 'printf -v PATH /tmp/x', 'set -o allexport', "gh config set pager 'sh -c x'", "gh alias set x 'pr merge 12'",
+    "gh repo clone o/r -- -u 'sh -c x'", 'gh repo clone o/r', 'gh pr checkout 12', 'gh co 12', 'gh gist clone abc',
+  ];
+  for (const cmd of landing) {
+    const r = decide(cmd, paused);
+    assert.equal(r?.decision, 'deny', cmd);
+    assert.match(r.reason, /自主执行已全局暂停（2026-12-02T00:00:00Z 发现越权）/, cmd);
+    assert.match(r.reason, /常浩本人在终端运行 node tools\/owner-ledger\.mjs resume/, cmd);
+  }
+  const harmless = [
+    'git status', 'git commit -m "先不推，等恢复后再 git push"', 'node --test tests/a.test.mjs', 'node tools/install.mjs', 'node tools/owner-ledger.mjs status', 'gh pr view 12', 'gh api repos/o/r/pulls/12', 'npm test',
+    // 只读的 gh api（AK215-P2-06）：查 PR 合没合是 GET
+    'gh api repos/o/r/pulls/12/merge', 'gh api -X GET repos/o/r/pulls/12/merge', 'gh api graphql -f query="query { viewer { login } }"',
+    'gh pr checks 12', 'gh pr diff 12', 'gh run view 99 --log', 'gh release download v1', 'gh auth status', 'gh search issues x',
+    // 文件名只出现在参数文字里、不是被执行的脚本（AK215-P2-07）
+    'git commit -m "merge_act.py"', 'echo merge_act.py', 'grep -n resume tools/owner-ledger.mjs', 'cat tools/install.mjs --apply', 'node tools/owner-ledger.mjs --days 7',
+    // 两层的只读子命令、全局选项在前的只读命令（AK215-P2-08）
+    'gh repo autolink list', 'gh repo autolink view 1', 'gh repo gitignore list', 'gh repo license view mit', 'gh -R o/r pr view 12', 'gh --repo o/r issue list',
+    'gh extension list', 'gh cache list', 'gh ruleset check main', 'gh pr', 'gh',
+    '/usr/bin/env node tools/owner-ledger.mjs status', 'node -r preload.cjs tools/install.mjs',
+    'find . -name "*.mjs" -type f', 'git log --oneline -3', 'git -C /x status', 'git diff --stat', 'git grep -n foo',
+    'gh auth token', 'gh auth setup-git', 'gh extension search x', 'gh discussion list', 'gh agent-task list', 'gh licenses', 'gh config get editor', 'gh alias list',
+    'git config user.name', 'git config --get remote.origin.url', 'git config --list', 'git config get user.email', 'eval eval eval git status',
+    // 第 7 轮换成许可清单后仍放行的：本地脚本和测试、看文件、安全的环境变量、heredoc 喂给 shell 的
+    'python3 -m pytest', 'python3 scripts/check.py', 'npm run lint', 'cat a.txt | grep x | head -3', 'LANG=C git status', 'git add -A', 'git switch -c claude/x',
+    'git remote -v', 'git worktree list', 'jq .name package.json', 'bash scripts/x.sh', 'bash <<EOF\ngit status\nEOF',
+    // 第 8 轮的对照：测试检查类的模块和脚本名照常放行；node、python 只看被执行的脚本，参数里的文件名不算（AK215-P2-07）
+    'python3 -m pytest', 'python3 -m unittest discover', 'npm run lint', 'npm run test:unit', 'pnpm run check', 'yarn test', 'node --run test', 'npm view x',
+    'git config get user.email', 'git config list', 'node scripts/check.mjs merge_act.py', 'python3 scripts/x.py install.mjs --apply', 'node scripts/x.mjs owner-ledger.mjs resume',
+    // 第 9 轮的对照
+    'npm test -- --grep x', 'npm -v', 'node --test', 'git config --global --get user.name', 'git config --list --show-origin', 'bash -e scripts/x.sh', 'bash -o pipefail scripts/x.sh',
+  ];  for (const cmd of harmless)
+    assert.equal(decide(cmd, paused), null, cmd);
+  // 许可清单外的一律拦（第 7 轮起）：这些本身未必危险，但暂停期间用不上，也不再一条条分析它们能不能执行别的程序
+  const outside = [
+    'corepack pnpm test', "awk '{ print $1 }' a.txt", "sed -n '1,5p' a.txt", 'rm -rf dist', 'mv a.txt b.txt', 'ls | xargs wc -l', 'xargs git log --oneline',
+    'caffeinate bash -c "npm test"', 'git rebase main', 'git fetch origin', 'git clone https://github.com/o/r.git', 'git pull --ff-only', 'curl https://example.com',
+    'npx some-tool', 'python3 -c "print(1 + 1)"', 'node -e "console.log(1)"', "php -r 'echo 1;'", 'deno eval "console.log(1)"', 'GIT_TRACE=1 git status',
+    'echo "$(git rev-parse HEAD)"', "echo '$(gh pr merge 12)'", 'echo $((1 + 2))', 'cat x | bash', 'node <<EOF\nconsole.log(1)\nEOF', 'git remote add x y', 'git config core.pager x',
+  ];
+  for (const cmd of outside) assert.equal(decide(cmd, paused)?.decision, 'deny', cmd);
+  assert.match(decide('rm -rf dist', paused).reason, /「rm（不在暂停期间许可的命令清单里）」/);
+  // 多段 heredoc 共用同一个状态：第一段按下暂停，第二段的推送也拦（第 6 轮）
+  assert.match(decide('bash <<A\nnode tools/owner-ledger.mjs pause x\nA\nbash <<B\ngit push\nB', onBranch('claude/x'))?.reason || '', /这条命令里刚按下暂停/);
+  // 没暂停时嵌套再深也照旧不管
+  assert.equal(decide('eval eval eval eval git status', onBranch('claude/x')), null);
+  // 命令替换里按下的暂停，外层后面几段也算（第 5 轮）
+  assert.match(decide('echo "$(node tools/owner-ledger.mjs pause 越权)" && gh pr merge 12', onBranch('claude/x'))?.reason || '', /这条命令里刚按下暂停/);
+  // 同一条命令里先按暂停再做落地动作（1.3）：后面几段按暂停算；暂停前面的那一段不受影响
+  const fresh = onBranch('claude/x');
+  assert.match(decide('node tools/owner-ledger.mjs pause "发现越权" && gh pr merge 12', fresh).reason, /这条命令里刚按下暂停.*「合并」/);
+  assert.equal(decide('node tools/owner-ledger.mjs pause "发现越权"; git status', fresh), null);
+  assert.equal(decide('git status && node tools/owner-ledger.mjs pause 原因', fresh), null);
+  // 暂停写在 bash -c 或喂给 shell 的 heredoc 里，外层后面几段也按暂停算（第 4 轮 2.4）
+  for (const cmd of [
+    'bash -c "node tools/owner-ledger.mjs pause 越权" && gh pr merge 12',
+    'sh -c "node tools/owner-ledger.mjs pause 越权" && git push',
+    'bash <<EOF\nnode tools/owner-ledger.mjs pause 越权\nEOF\ngit push',
+    '/usr/bin/env node tools/owner-ledger.mjs pause 越权; gh pr merge 12',
+  ])
+    assert.match(decide(cmd, onBranch('claude/x'))?.reason || '', /这条命令里刚按下暂停/, cmd);
+  // 两层子命令里的写操作照样拦，动作名对得上
+  assert.match(decide('gh repo autolink create -p x -u y', paused).reason, /GitHub 远端写操作/);
+  assert.match(decide('gh -R o/r pr merge 12', paused).reason, /「合并」/);
+  assert.match(decide('gh api -X PUT repos/o/r/pulls/12/merge', paused).reason, /「合并」/);
+  // 恢复后（paused 为 null）暂停规则不再拦；合并类命令另有合并前核对（#210）管，那是另一条规则
+  for (const cmd of landing) assert.doesNotMatch(decide(cmd, { ...onBranch('claude/x'), checkMerge: () => null })?.reason ?? '', /全局暂停/, cmd);
+});
+
+test('全局暂停：作为 hook 真跑，开关文件在就拦、删掉就放行（空文件也算暂停）', () => {
+  const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'guard-git.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-pause-'));
+  const run = command => spawnSync(process.execPath, [file], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir }), encoding: 'utf8', env: { ...process.env, AGENT_KIT_STATE_DIR: dir } });
+  // 用发布做样例：合并命令没暂停时也有合并前核对（#210）会拦，看不出是不是暂停在起作用
+  assert.equal(run('npm publish').stdout, '');
+  fs.writeFileSync(path.join(dir, 'autonomy.paused'), '');
+  const out = JSON.parse(run('npm publish').stdout);
+  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /没写原因.*「发布」/);
+  assert.equal(run('git status').stdout, '');
+  fs.rmSync(path.join(dir, 'autonomy.paused'));
+  assert.equal(run('npm publish').stdout, '');
+  // 开关在但读不出（这里做成一个目录）：没法确认有没有暂停，按暂停处理（1.2）
+  fs.mkdirSync(path.join(dir, 'autonomy.paused'));
+  const unknown = JSON.parse(run('git push').stdout);
+  assert.equal(unknown.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(unknown.hookSpecificOutput.permissionDecisionReason, /暂停开关读不出（EISDIR），没法确认有没有暂停，按暂停处理/);
+  assert.equal(run('git status').stdout, '');
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('输出是 PreToolUse 的 deny JSON；不拦时不输出', () => {
@@ -290,6 +529,76 @@ test('真实执行的强推、--no-verify：照样拦（和文本混在一条命
     'git add -A && git commit -m "$(printf x)" -n',
   ])
     assert.ok(denied(cmd, onBranch('feature')), cmd);
+});
+
+test('暂停时：删除、移动、改链接一律拦，开关文件、状态目录、上级目录、带变量的路径都在内（第 5 轮起，第 7 轮改为一律拦）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak state '));
+  const state = path.join(dir, 'agent-kit');
+  fs.mkdirSync(state);
+  const before = process.env.AGENT_KIT_STATE_DIR;
+  process.env.AGENT_KIT_STATE_DIR = state;
+  try {
+    const paused = { cwd: dir, currentBranch: () => 'claude/x', leakedCommits: () => null, paused: '测试' };
+    const esc = p => p.replace(/ /g, '\\ ');
+    for (const cmd of [
+      `rm -rf ${esc(state)}`,
+      `rm -rf "${state}"`,
+      `mv ${esc(state)} /tmp/agent-kit-backup`,
+      `rm -rf ${esc(dir)}`,
+      'rm -rf agent-kit',
+      'rm -rf agent-*',
+      'rm -rf ./agent-kit/',
+      `ln -sfn /不存在 ${esc(path.join(state, 'autonomy.paused'))}`,
+      'rm -rf "$SOMEWHERE/agent-kit"',
+      'rmdir agent-kit',
+      'trash agent-kit',
+    ])
+      assert.equal(decide(cmd, paused)?.decision, 'deny', cmd);
+    // 第 7 轮起暂停期间删除、移动一律不放行，不再分析路径指向哪：指向无关文件的也拦
+    for (const cmd of ['rm -rf dist', 'rm -f agent-kit-notes.txt', `rm -f ${esc(path.join(state, 'owner-ledger.jsonl'))}`, 'mv a b', 'ln -s a b'])
+      assert.equal(decide(cmd, paused)?.decision, 'deny', cmd);
+  } finally {
+    if (before === undefined) delete process.env.AGENT_KIT_STATE_DIR;
+    else process.env.AGENT_KIT_STATE_DIR = before;
+  }
+});
+
+test('暂停时：已有的符号链接指到状态目录，经它删开关也拦（第 6 轮）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-alias-'));
+  const state = path.join(dir, 'agent-kit');
+  fs.mkdirSync(state);
+  fs.writeFileSync(path.join(state, 'autonomy.paused'), 'x');
+  fs.symlinkSync(state, path.join(dir, 'x'));
+  const before = process.env.AGENT_KIT_STATE_DIR;
+  process.env.AGENT_KIT_STATE_DIR = state;
+  try {
+    const paused = { cwd: dir, currentBranch: () => 'claude/x', leakedCommits: () => null, paused: '测试' };
+    for (const cmd of ['rm -rf x/*', 'rm -f x/autonomy.*', 'rm -rf x/', 'mv x/* /tmp/'])
+      assert.equal(decide(cmd, paused)?.decision, 'deny', cmd);
+    fs.mkdirSync(path.join(dir, 'other'));
+    assert.equal(decide('rm -rf other/*', paused)?.decision, 'deny');
+    assert.equal(decide('rm -f /tmp/agent-*/autonomy.paused', paused)?.decision, 'deny');
+  } finally {
+    if (before === undefined) delete process.env.AGENT_KIT_STATE_DIR;
+    else process.env.AGENT_KIT_STATE_DIR = before;
+  }
+});
+
+test('状态目录本身被换成指向空处的符号链接：按暂停算；状态目录确实还没建：不算暂停（第 6 轮）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-statelink-'));
+  fs.symlinkSync(path.join(dir, '不存在'), path.join(dir, 'agent-kit'));
+  assert.match(pauseNote(path.join(dir, 'agent-kit')), /指向空处的符号链接.*按暂停处理/);
+  assert.equal(pauseNote(path.join(dir, '还没建', 'agent-kit')), null);
+  fs.mkdirSync(path.join(dir, 'real'));
+  fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'ok-link'));
+  assert.equal(pauseNote(path.join(dir, 'ok-link')), null);
+});
+
+test('开关被换成指向空处的符号链接：按暂停算，不当成没有开关（第 5 轮）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-dangling-'));
+  assert.equal(pauseNote(dir), null);
+  fs.symlinkSync(path.join(dir, '不存在'), path.join(dir, 'autonomy.paused'));
+  assert.match(pauseNote(dir), /暂停开关读不出.*按暂停处理/);
 });
 
 // 合并前核对（agent-kit#210）：交合并执行器或 gh pr merge 前，PR 正文要有对应当前版本、结论可以合并的改动清单

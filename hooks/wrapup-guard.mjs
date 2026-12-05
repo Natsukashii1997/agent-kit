@@ -10,15 +10,36 @@
 //        （local_ 会话链接：按钮会把话发回本会话，第 12 节写明这种不放按钮）；本轮成功出了【交接】卡（第 5 节）。
 // 来由：近 14 天〔等你决定〕只有约 67%、〔等你操作〕只有约 23% 带按钮框，一条命令都没跑的轮带 wrap_up 的只有约 10% 和 2%
 //   （2026-11-28 修去重后重算；原报 53%、20%、17%、6% 用的是同一个去重错误，#158）。
+// 问你的依据（#211）：要常浩在本会话拍板或回话的收尾，「下一步」里还要有一行「问你的依据：<类别>｜<依据>」，
+//   类别只有七种（硬清单、锁定内容、本人操作、品味、业务方向、授权边界、给不出推荐），依据要能核对：
+//   锁定内容写登记表里那一行的日期和「登记项名字」（会话所在项目有 docs/DECIDED.md 时，要真能在里面找到同一天、含这个名字的行；
+//   没登记过的写「未登记」和在哪定的），品味写「预览：链接」（飞书卡片写「飞书卡片」），随手贴一个不相干的链接不算。没有这一行、类别不在名单里、
+//   依据缺要素的，和缺按钮框一样拦下一次，让会话重新判断：该等的补依据照旧等，满足自主执行五条的自己做并记账，
+//   说不清的不做也不硬凑。这一行只决定能不能停下来问，不产生任何执行权限；缺依据也不等于可以直接做。
+//   状态目录里有 autonomy.paused（全局暂停自主执行）时不查这一项：暂停期间什么都可以问。
+//   暂停期间反过来查另一项：最后一条消息里还有「代你定」行，就拦一次，让会话改成请示（block:paused-autonomy），账本里这几行标 paused。
+//   推送、合并、装机这些落地动作在执行前由 guard-git 直接拒绝，不靠这里。
+// 代你定的账本（#211）：最后一条消息里每一行「代你定：…｜因为：…｜撤回：…」（可再带「｜影响：…」「｜守着：…」「｜证据：PR 或提交号」）
+//   追加进状态目录的 owner-ledger.jsonl，供每天摘要和每周抽样审计用（tools/owner-ledger.mjs）。
 // 用本机规则判断，不调模型、不外发；记录只写时间、会话、状态词、结论，不写正文。
 // 出任何错都静默放行（退出 0、不输出）。状态目录里有 wrapup-guard.off 就整个不查（卸载不删它，重装后仍生效）。
 // AGENT_KIT_NO_LOG=1 不写记录。
 import fs from 'node:fs';
 import path from 'node:path';
-import { isEntry, parseJson, readStdin, stateDir } from './lib/common.mjs';
+import { isEntry, parseJson, pauseNote, PAUSE_FILE, readStdin, stateDir } from './lib/common.mjs';
 
 export const LOG_FILE = 'wrapup-guard.jsonl';
 export const OFF_FILE = 'wrapup-guard.off';
+export { PAUSE_FILE };
+export const LEDGER_FILE = 'owner-ledger.jsonl';
+export const BASIS_KINDS = ['硬清单', '锁定内容', '本人操作', '品味', '业务方向', '授权边界', '给不出推荐'];
+const BASIS = /问你的依据\*{0,2}[：:]\s*([^｜|\n]+?)\s*[｜|]\s*([^\n]+)/;
+const DATE = /\d{4}-\d{2}-\d{2}/;
+const QUOTED = /[「『]([^」』\n]{2,})[」』]/;
+// 英文来源词要整词匹配（preview 里的 pr、currently 里的 current 不算）
+const UNREGISTERED_SOURCE = /会话|对话|记忆|飞书|验收|邮件|#\d+|\bPR\b|\b[Ii]ssue\b|\bCURRENT(?:\.md)?\b|\bVault\b/;
+const PREVIEW = /预览[：:]\s*https?:\/\/\S+|飞书卡片/;
+const LEDGER_LINE = /^[\s>*•-]*代你定[：:]\s*(.+)$/gm;
 const WRAP = 'mcp__ccd_turn__wrap_up';
 const START = 'mcp__ccd_session__start_session';
 const STATES = ['已结束', '等你决定', '等你操作', '后台进行中', '受阻'];
@@ -39,7 +60,8 @@ const OTHER_SESSION = /local_[0-9a-f]{8}/;
 
 // 一轮的开头：不是工具结果的 user 记录（文字、图片、附件都算）
 function isTurnStart(d) {
-  if (d?.type !== 'user' || d.isSidechain || d.isMeta) return false;
+  // 压缩摘要和只给人看的记录是应用合成的 user 记录，不是新一轮（和 tools/owner-wait.mjs 的 turnOpener 同一口径）
+  if (d?.type !== 'user' || d.isSidechain || d.isMeta || d.isCompactSummary || d.isVisibleInTranscriptOnly) return false;
   const c = d.message?.content;
   if (typeof c === 'string') return true;
   return Array.isArray(c) && c.length > 0 && c.some(x => x?.type !== 'tool_result');
@@ -85,7 +107,7 @@ export function asksReplyBeyondStart(next) {
   return asksReply(rest);
 }
 
-// 从会话记录里取本轮：{ texts[], tools[{id,name,input}], results{id:{isError}} }；找不到开头返回 null
+// 从会话记录里取本轮：{ id（开头那条用户消息的 uuid）, texts[], tools[{id,name,input}], results{id:{isError}} }；找不到开头返回 null
 export function lastTurn(lines) {
   let start = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -96,7 +118,7 @@ export function lastTurn(lines) {
     }
   }
   if (start < 0) return null;
-  const turn = { texts: [], tools: [], results: {} };
+  const turn = { id: parseJson(lines[start])?.uuid || null, texts: [], tools: [], results: {} };
   const seen = new Set();
   for (const line of lines.slice(start + 1)) {
     const d = parseJson(line);
@@ -158,6 +180,59 @@ export function judge(turn, { lastMessage, capable = true } = {}) {
   return { status, verdict: 'block' };
 }
 
+// 「问你的依据」这一行合不合格：'ok'，或一句说明缺什么
+// decided：会话所在项目 docs/DECIDED.md 的全文（没有这个文件传 null，有但读不出传 false），用来核对「锁定内容」的依据真指到登记表里的一行
+export function basisProblem(next, { decided = null } = {}) {
+  const m = String(next || '').match(BASIS);
+  if (!m) return '没有「问你的依据：<类别>｜<依据>」这一行';
+  const kind = m[1].trim();
+  const detail = m[2].replace(/[*。\s]+$/, '').trim();
+  if (!BASIS_KINDS.includes(kind)) return `类别「${kind}」不在名单里（${BASIS_KINDS.join('、')}）`;
+  if (detail.length < 4) return '依据太短，写出具体是哪个动作、哪个对象或哪一步';
+  if (kind === '品味' && !PREVIEW.test(detail)) return '「品味」的依据要写「预览：链接」（飞书卡片写「飞书卡片」），只贴一个链接看不出是不是这次的预览';
+  if (kind === '锁定内容') {
+    const date = detail.match(DATE)?.[0];
+    const name = detail.match(QUOTED)?.[1].trim();
+    if (!date || !name) return '「锁定内容」的依据要写登记表里那一行的日期和「登记项名字」（没登记过的写「未登记」和在哪定的）';
+    if (decided === false) return '本项目的 docs/DECIDED.md 读不出，没法核对这条依据；先查清登记表为什么读不了';
+    const rows = decided === null ? [] : decided.split('\n');
+    if (detail.includes('未登记')) {
+      // 「未登记」只在登记表里确实没有这一项时能用，而且要写在哪定的
+      if (rows.some(l => l.includes(name))) return `登记表里有含「${name}」的行，不能写「未登记」；照那一行的日期和名字写`;
+      if (!UNREGISTERED_SOURCE.test(detail.replace(name, ''))) return '「未登记」的锁定内容要写在哪定的，认这些来源：会话、对话、验收、PR、issue 或 #编号、CURRENT、记忆、Vault、飞书、邮件';
+    } else if (decided !== null && !rows.some(l => l.includes(date) && l.includes(name)))
+      return `本项目 docs/DECIDED.md 里找不到 ${date} 且含「${name}」的行；名字照登记表原文写，确实没登记过的写「未登记」和在哪定的`;
+  }
+  return 'ok';
+}
+
+// 最后一条消息里的「代你定」行 → [{ what, why, undo, effect?, guard? }]；缺「因为」或「撤回」的不入账
+export function ledgerEntries(text) {
+  const keys = { 因为: 'why', 撤回: 'undo', 影响: 'effect', 守着: 'guard', 证据: 'evidence' };
+  const out = [];
+  for (const m of String(text || '').matchAll(LEDGER_LINE)) {
+    const [what, ...rest] = m[1].split(/[｜|]/).map(x => x.trim());
+    const e = { what };
+    for (const part of rest) {
+      const kv = part.match(/^([^：:]{1,4})[：:]\s*(.+)$/);
+      if (kv && keys[kv[1]]) e[keys[kv[1]]] = kv[2];
+    }
+    if (e.what && e.why && e.undo) out.push(e);
+  }
+  return out;
+}
+
+export function basisReason(status, problem) {
+  return [
+    `wrapup-guard（agent-kit#211，按规则判断，可能误判）：本轮收尾是〔${status}〕，要常浩拍板或回话，但${problem}。`,
+    `只有七类事可以停下来问他：${BASIS_KINDS.join('、')}。这次请示先不算数，重新判断这件事属于哪种，缺依据不等于可以直接做：`,
+    '- 属于七类之一（尤其是硬清单动作、锁定内容，或说不清实际影响的）：照旧等他。在「下一步」里补一行「问你的依据：<类别>｜<能核对的依据>」（硬清单写哪个动作作用在哪个对象；锁定内容写登记表那一行的日期和「登记项名字」，没登记过的写「未登记」和在哪定的；本人操作写哪一步；品味写「预览：链接」，飞书卡片写「飞书卡片」；业务方向写改的是目标用户、定位、收费还是核心流程；授权边界写要扩大或收回的是哪项授权；给不出推荐写查过什么仍定不了），再把收尾三项原样重发，作为本轮最后一条消息。',
+    '- 不属于七类，而且实际要做的动作同时满足五条（在已授权的项目和资源范围内；不碰硬清单；没有未授权的外部副作用，合并、装机、发布之后会自动触发什么查过了；恢复办法验证过；改偏了有测试、截图对比或线上核对能发现）：不要问，自己做完，在答复里逐项写「代你定：做了什么｜因为：为什么｜撤回：怎么撤｜证据：PR 或提交号」，收尾状态改成实际状态，wrap_up 只写 recap。',
+    '- 五条里有一条答不上来：不做这个动作，也不硬凑依据；照实写卡在哪一条，按「给不出推荐」或对应类别问他。',
+    '这一行只决定能不能停下来问，不代表可以做任何事。',
+  ].join('\n');
+}
+
 export function reason(status) {
   return [
     `wrapup-guard（agent-kit#150，按规则判断，可能误判）：本轮收尾是〔${status}〕，要常浩在本会话拍板或回话，但没有带按钮框的 wrap_up。`,
@@ -175,15 +250,78 @@ function log(dir, entry, env) {
   } catch {}
 }
 
+export function pausedReason(note, entries) {
+  return [
+    `wrapup-guard（agent-kit#211）：自主执行已全局暂停（${note || '没写原因'}），这一轮的答复里却有 ${entries.length} 项「代你定」：${entries.map(e => e.what).join('；')}。`,
+    '暂停期间不替常浩做决定。还没动手的：不做，改成请示（〔等你决定〕，带按钮框）。已经做了的：照实写做了什么、现在是什么状态、怎么撤回，请他定留还是撤。',
+    '改完把收尾重发一遍，作为本轮最后一条消息。恢复由常浩本人在终端运行 node tools/owner-ledger.mjs resume。',
+  ].join('\n');
+}
+
+// 会话所在项目的已定内容登记表：从工作目录往上找 docs/DECIDED.md。找不到返回 null；找到了但读不出返回 false（不能当成没有）
+function decidedText(cwd) {
+  let dir = cwd;
+  for (let i = 0; dir && i < 8; i++) {
+    try {
+      return fs.readFileSync(path.join(dir, 'docs', 'DECIDED.md'), 'utf8');
+    } catch (err) {
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') return false;
+    }
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return null;
+}
+
+// 把本轮最后一条消息里的「代你定」行记进账本。幂等键是「会话 + 本轮开头那条用户消息 + 这件事」：
+// 被拦下后原样重发还在同一轮（钩子的提示是 isMeta 记录，不算新一轮），不重复记；之后别的轮里再独立定一次同名的事，照记
+function recordLedger(dir, input, entries, turnId, paused, env) {
+  if (env.AGENT_KIT_NO_LOG === '1') return;
+  if (!entries.length) return;
+  try {
+    const file = path.join(dir, LEDGER_FILE);
+    const seen = new Set();
+    if (fs.existsSync(file)) for (const l of fs.readFileSync(file, 'utf8').split('\n')) {
+      const r = parseJson(l);
+      if (r) seen.add(`${r.session}|${r.turn ?? null}|${r.what}`);
+    }
+    const session = input.session_id || null;
+    const key = e => `${session}|${turnId}|${e.what}`;
+    const rows = entries.filter(e => !seen.has(key(e)) && seen.add(key(e))).map(e => ({ ts: new Date().toISOString(), session, turn: turnId, cwd: input.cwd || null, ...(paused ? { paused: true } : {}), ...e }));
+    if (rows.length) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.appendFileSync(file, rows.map(r => `${JSON.stringify(r)}\n`).join(''));
+    }
+  } catch {}
+}
+
 export function run(input, env = process.env) {
-  if (!input || input.stop_hook_active) return null;
+  if (!input) return null;
   const dir = stateDir(env);
   if (fs.existsSync(path.join(dir, OFF_FILE))) return null;
   if (!input.transcript_path || !fs.existsSync(input.transcript_path)) return null;
   const lines = fs.readFileSync(input.transcript_path, 'utf8').split('\n');
-  const { status, verdict } = judge(lastTurn(lines), { lastMessage: input.last_assistant_message, capable: hasWrapTool(lines) });
+  const turn = lastTurn(lines);
+  const text = input.last_assistant_message || turn?.texts.at(-1) || '';
+  // 记账在「补过一次就放行」之前：被拦下后改成自己做的那一轮，代你定的行正是写在补发的这条消息里
+  const paused = pauseNote(dir);
+  const entries = ledgerEntries(text);
+  recordLedger(dir, input, entries, turn?.id ?? null, paused !== null, env);
+  if (input.stop_hook_active) return null;
+  // 全局暂停期间还在替他做决定：拦一次，让会话改成请示
+  if (paused !== null && entries.length) {
+    log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status: closing(text)?.status || null, verdict: 'block:paused-autonomy' }, env);
+    return { decision: 'block', reason: pausedReason(paused, entries) };
+  }
+  const { status, verdict } = judge(turn, { lastMessage: input.last_assistant_message, capable: hasWrapTool(lines) });
   if (!status) return null;
-  log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status, verdict }, env);
+  // 要他回话的收尾（缺按钮框的和带了按钮框的）都要有合格的「问你的依据」；全局暂停时不查
+  const asking = verdict === 'block' || verdict === 'pass:has-buttons';
+  const problem = asking && paused === null ? basisProblem(closing(text)?.next, { decided: decidedText(input.cwd) }) : 'ok';
+  const final = problem === 'ok' ? verdict : verdict === 'block' ? 'block:no-buttons-no-basis' : 'block:no-basis';
+  log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status, verdict: final }, env);
+  if (problem !== 'ok') return { decision: 'block', reason: verdict === 'block' ? `${basisReason(status, problem)}\n\n确实属于该问的事时，还要补按钮框：\n${reason(status)}` : basisReason(status, problem) };
   return verdict === 'block' ? { decision: 'block', reason: reason(status) } : null;
 }
 
