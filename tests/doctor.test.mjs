@@ -648,38 +648,103 @@ test('originSlug：https、ssh、scp 写法都认成「所有者/仓库名」小
   ]) assert.equal(originSlug(u), null, u);
 });
 
-test('仓库钩子：查到一半别的会话删掉了自己的 worktree，跳过这处，体检不崩也不报「查不全」', () => {
+test('仓库钩子：查到一半别的会话删掉了自己的 worktree，这处整个不算，体检不崩、不误报；没权限、别的错照旧抛（#233）', () => {
   const home = fakeHome();
   const dir = stateOf(home);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-work-'));
   const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
   const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const r = path.join(work, 'kit');
-  spawnSync('git', ['init', '-q', '-b', 'main', r], { env });
-  fs.mkdirSync(path.join(r, 'scripts', 'hooks'), { recursive: true });
-  for (const h of ['pre-push', 'commit-msg']) fs.writeFileSync(path.join(r, 'scripts', 'hooks', h), fs.readFileSync(path.join(KIT, 'git-hooks', 'forward', h), 'utf8'), { mode: 0o755 });
-  spawnSync('git', ['-C', r, 'config', 'core.hooksPath', 'scripts/hooks'], { env });
-  spawnSync('git', ['-C', r, 'add', '.'], { env });
-  spawnSync('git', ['-C', r, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init'], { env });
+  const putHooks = d => {
+    fs.mkdirSync(d, { recursive: true });
+    for (const h of ['pre-push', 'commit-msg']) fs.writeFileSync(path.join(d, h), fs.readFileSync(path.join(KIT, 'git-hooks', 'forward', h), 'utf8'), { mode: 0o755 });
+  };
+  const mkRepo = (name, hooksPath) => {
+    const r = path.join(work, name);
+    spawnSync('git', ['init', '-q', '-b', 'main', r], { env });
+    putHooks(path.join(r, 'scripts', 'hooks'));
+    spawnSync('git', ['-C', r, 'config', 'core.hooksPath', hooksPath], { env });
+    spawnSync('git', ['-C', r, 'add', '.'], { env });
+    spawnSync('git', ['-C', r, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init'], { env });
+    return r;
+  };
+  const r = mkRepo('kit', 'scripts/hooks');
   const doctor = run => byName(runDoctor({ home, env: {}, dir, run, config: { workRoot: work, projectsFile: path.join(work, '没有.json') } }), '仓库钩子生效');
-  // when：在查哪一处的时候把 worktree 删掉（'main' 是查主检出时，删在算 worktree 路径之前；'self' 是查它自己的 core.hooksPath 时）
-  for (const when of ['main', 'self']) {
-    const wt = path.join(work, `wt-${when}`);
-    spawnSync('git', ['-C', r, 'worktree', 'add', '-q', '-b', `b-${when}`, wt], { env });
+  const real = p => fs.realpathSync(p);
+  const isConfigOf = (args, p) => args.includes('core.hooksPath') && args[1] === p;
+  // 在 git 跑某处 core.hooksPath 的前后插一手（git 列出的是真实路径，macOS 临时目录是 /private/var/…）
+  const hooking = (at, { before, after }) => (cmd, args, opts) => {
+    if (isConfigOf(args, at) && before) before();
+    const res = realRun(cmd, args, opts);
+    if (isConfigOf(args, at) && after) after();
+    return res;
+  };
+  const addWt = (repo, name, parent = work) => {
+    const wt = path.join(parent, name);
+    spawnSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', `b-${name}`, wt], { env });
+    return wt;
+  };
+  const prune = repo => spawnSync('git', ['-C', repo, 'worktree', 'prune'], { env });
+  const rm = p => fs.rmSync(p, { recursive: true, force: true });
+
+  // ① 查主检出时删（之后算 worktree 路径时 realpath 抛 ENOENT）②查它自己的 core.hooksPath 前删（git 退出码 128）
+  // ③ core.hooksPath 读出来之后才删（钩子目录在 worktree 里，跟着没了）
+  for (const [when, at, phase] of [['main', () => real(r), 'before'], ['self', wt => real(wt), 'before'], ['after', wt => real(wt), 'after']]) {
+    const wt = addWt(r, `wt-${when}`);
     let gone = false;
-    // git 列出的是真实路径（macOS 的临时目录是 /private/var/…），按真实路径比
-    const at = when === 'main' ? fs.realpathSync(r) : fs.realpathSync(wt);
-    const racing = (cmd, args, opts) => {
-      if (!gone && args.includes('core.hooksPath') && args[1] === at) {
-        fs.rmSync(wt, { recursive: true, force: true });
-        gone = true;
-      }
-      return realRun(cmd, args, opts);
-    };
+    const kill = () => { rm(wt); gone = true; };
     let res;
-    assert.doesNotThrow(() => { res = doctor(racing); }, `${when}：删掉的 worktree 不能让体检抛错`);
+    assert.doesNotThrow(() => { res = doctor(hooking(at(wt), { [phase]: kill })); }, `${when}：删掉的 worktree 不能让体检抛错`);
     assert.ok(gone, `${when}：确实在体检途中删掉了`);
     assert.equal(res.status, 'ok', `${when}：${res.detail.join('；')}`);
-    spawnSync('git', ['-C', r, 'worktree', 'prune'], { env });
+    assert.match(res.detail[0], /^1 处设了 core\.hooksPath 的检出都能跑/, `${when}：删掉的那处不进计数`);
+    prune(r);
   }
+
+  // ④ 钩子目录是 worktree 外面的绝对路径：读出 core.hooksPath 后 worktree 被删、钩子目录也被清空（不抛错，只会查到「没有钩子」）
+  const shared = path.join(work, 'shared-hooks');
+  putHooks(shared);
+  const r2 = mkRepo('kit2', shared);
+  const wt2 = addWt(r2, 'wt-abs');
+  let res2;
+  assert.doesNotThrow(() => {
+    res2 = doctor(hooking(real(wt2), { after: () => { rm(wt2); for (const h of fs.readdirSync(shared)) rm(path.join(shared, h)); } }));
+  });
+  assert.equal(res2.status, 'ok', `绝对路径：${res2.detail.join('；')}`);
+  assert.match(res2.detail[0], /^2 处设了 core\.hooksPath 的检出都能跑/);
+  prune(r2);
+  rm(r2);
+  rm(shared);
+
+  // ⑤ worktree 还在、只是没权限读：不算「没了」，错照旧抛
+  const locked = path.join(work, 'locked');
+  fs.mkdirSync(locked);
+  addWt(r, 'wt-locked', locked);
+  try {
+    assert.throws(() => doctor(hooking(real(r), { before: () => fs.chmodSync(locked, 0o000) })), e => e.code === 'EACCES');
+  } finally {
+    fs.chmodSync(locked, 0o755);
+  }
+  // 读完 core.hooksPath 才没了权限：不抛错，只会查到「钩子目录不在」。目录其实还在，要照旧报出来，不能当成被删了
+  const wtLocked = path.join(locked, 'wt-locked');
+  try {
+    const res5 = doctor(hooking(real(wtLocked), { after: () => fs.chmodSync(locked, 0o000) }));
+    assert.equal(res5.status, 'fail', res5.detail.join('；'));
+    assert.match(res5.detail.join('\n'), /kit：1 处检出设了 core\.hooksPath，检出里却没有那个目录/);
+  } finally {
+    fs.chmodSync(locked, 0o755);
+  }
+  rm(locked);
+  prune(r);
+
+  // ⑥ 和路径无关的错：worktree 在也好、恰好被删也好，照旧抛；主检出出错照旧抛
+  const boom = () => { throw new TypeError('boom'); };
+  const wt6 = addWt(r, 'wt-boom');
+  assert.throws(() => doctor(hooking(real(wt6), { before: boom })), /boom/, 'worktree 还在');
+  assert.throws(() => doctor(hooking(real(wt6), { before: () => { rm(wt6); boom(); } })), /boom/, 'worktree 恰好被删，但错不是「路径没了」');
+  prune(r);
+  assert.throws(() => doctor(hooking(real(r), { before: boom })), /boom/, '主检出');
+  // ⑦ 主检出不走「没了就不算」：它在查的途中没了，照旧报出来
+  const r3 = mkRepo('kit3', 'scripts/hooks');
+  const res7 = doctor(hooking(real(r3), { before: () => rm(r3) }));
+  assert.match(res7.detail.join('\n'), /kit3：读不出 core\.hooksPath（退出码 \d+），这处没查（查不全）/);
 });
