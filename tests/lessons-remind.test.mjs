@@ -223,7 +223,8 @@ test('2026-11-27 批阅单第 7 项（#135）：五条只查、G-40 和 G-43 收
   assert.ok(!real(bash('open "https://applink.feishu.cn/client/chat/open?openChatId=oc_1"')).includes('G-21'));
   assert.equal(lessons.find(x => x.id === 'G-03').level, '机检');
   const g03 = LESSONS_TEXT.split('\n## ').find(b => b.startsWith('G-03 '));
-  assert.match(g03, /- 升级：〔机检〕部分升级（2026-11-27 批阅单第 7 项/);
+  assert.equal(lessons.find(x => x.id === 'G-03').status, '部分升级');
+  assert.match(g03, /- 升级：〔机检〕部分升级：触发改「无」/); // 2026-11-27 批阅单第 7 项，出处在归档
   assert.doesNotMatch(g03.split('此前：')[0], /multi-agent、/, '覆盖名单里不再单列 multi-agent');
   // G-40：改了、测了、又还原写在一条命令里才提醒。样本取自装后 6 天的真实命令（disk-slim、postpane、digiworld）
   for (const c of [
