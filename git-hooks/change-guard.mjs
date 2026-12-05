@@ -53,7 +53,8 @@ const focusAt = text => {
     return { line, text: norm(m[0].includes('\n') ? m[0] : text.split('\n')[line - 1]) }; // 跨行的写匹配到的那段，单行的写整行
   });
 };
-const NARROW = /\bpytest\.mark\.(?:skip|xfail)|^\s*(?:if\b.*)?\breturn\b\s*;?\s*\}?\s*$/;
+// JS 提前返回：return;、if (…) return;、else return;、} else if (…) return;（第 5 轮 P1-04）
+const NARROW = /\bpytest\.mark\.(?:skip|xfail)|^\s*(?:\}\s*)?(?:(?:else\s+)?if\b.*|else\b)?\s*\breturn\b\s*;?\s*\}?\s*$/;
 const PY_RETURN = /^\s*(?:\S[^#]*:\s*)?return\b/; // return、if …: return、else: return、for …: return
 // JS 一行里去掉字符串内容和行尾注释，只看代码：测试数据里写着 "test.only(" 的字符串不算
 const jsCode = line => line.replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '$1$1').replace(/\/\/.*$/, '');

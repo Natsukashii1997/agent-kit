@@ -303,6 +303,20 @@ test('第 4 轮：跨行写的 .only、else: return、已有 pyproject 新加 py
   ]);
 });
 
+test('JS 测试里 else return、else if (…) return 也算提前返回（#214 第 5 轮 P1-04）', t => {
+  const r = repo(t);
+  r.write('tests/price.test.mjs', "test('price', () => {\n  if (eligible) {\n    assert.equal(price(), 100);\n  }\n  assert.equal(tax(), 10);\n});\n");
+  r.write('tests/ship.test.mjs', "test('ship', () => {\n  assert.ok(ship());\n});\n");
+  r.write('tests/keep.test.mjs', "test('keep', () => {\n  assert.ok(keep());\n});\n");
+  const base = startBranch(r);
+  r.write('tests/price.test.mjs', "test('price', () => {\n  if (eligible) {\n    assert.equal(price(), 100);\n  } else return;\n\n  assert.equal(tax(), 10);\n});\n");
+  r.write('tests/ship.test.mjs', "test('ship', () => {\n  if (fast) ship();\n  else if (process.env.CI) return;\n  assert.ok(ship());\n});\n");
+  r.write('tests/keep.test.mjs', "test('keep', () => {\n  const value = keep();\n  assert.ok(value); // 正常改写，没有提前返回\n});\n");
+  const head = r.commit('else return');
+  const got = behaviorChanges(gitIn(r.root), base, head).filter(i => i.kind === 'skip').map(i => `${i.file}:${i.line} ${i.text}`).sort();
+  assert.deepEqual(got, ['tests/price.test.mjs:4 } else return;', 'tests/ship.test.mjs:3 else if (process.env.CI) return;']);
+});
+
 test('算不算文档：文字类哪里都算；图片、PDF 只在文档目录里算，public/、assets/ 里的是界面素材（#214 第 2 轮 P2-09）', () => {
   for (const f of ['README.md', 'src/notes.txt', 'docs/flow.png', 'doc/a.pdf', 'pkg/docs/shot.svg']) assert.equal(isDoc(f), true, f);
   for (const f of ['public/icons/checkout.svg', 'src/assets/pay.png', 'a.json', '.github/workflows/ci.yml']) assert.equal(isDoc(f), false, f);
