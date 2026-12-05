@@ -20,7 +20,7 @@ function fixture(t) {
     fs.writeFileSync(path.join(top, file), text);
   };
   const at = name => path.join(top, name);
-  const opts = { now: NOW, home: at('home'), env: {}, dir: at('state'), workRoot: at('work'), kit: at('kit'), git: () => ({ code: 0, stdout: '' }) };
+  const opts = { now: NOW, home: at('home'), env: {}, dir: at('state'), workRoot: at('work'), kit: at('kit'), git: () => ({ code: 0, stdout: '' }), limit: { bytes: 32_000, calibrated: new Date(NOW).toISOString().slice(0, 10), everyDays: 90 } };
   return { write, at, opts };
 }
 
@@ -204,4 +204,15 @@ test('每周汇总带「建议删除或合并」一节；--json 多一个 cleanu
   assert.equal(j.schema, 1);
   assert.deepEqual(j.cleanup.map(i => [i.kind, i.target]), [['规则文件超预算', 'big AGENTS.md']]);
   assert.ok(opts);
+});
+
+test('全局规则篇幅上限：已装的超了列出来，上限过了校准周期也列出来；都没到不列', t => {
+  const { write, opts } = fixture(t);
+  write('home/.claude/CLAUDE.md', 'x'.repeat(32_000));
+  write('home/.codex/AGENTS.md', 'x'.repeat(32_001));
+  const day = d => new Date(NOW - d * DAY).toISOString().slice(0, 10);
+  const items = limit => cleanupItems(measure({ ...opts, limit })).map(i => `${i.kind}｜${i.target}｜${i.why}`);
+  assert.deepEqual(items({ bytes: 32_000, calibrated: day(90), everyDays: 90 }), ['全局规则超上限｜Codex 全局规则（已装）｜32,001 字节，上限 32,000，超 1']);
+  assert.deepEqual(items({ bytes: 40_000, calibrated: day(91), everyDays: 90 }), [`全局规则上限该校准了｜tools/global-instructions.mjs 的 GLOBAL_RULES_LIMIT｜上次校准 ${day(91)}，已过 91 天（每 90 天一次）`]);
+  assert.match(formatBaseline(measure(opts)).join('\n'), /\| Codex 全局规则（已装） \| 32,001 字节 \| 32,000 \|/);
 });
