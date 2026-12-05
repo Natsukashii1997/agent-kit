@@ -97,7 +97,7 @@ test('真实 G-03：归档留着批准出处、覆盖范围和缺口；每条「
   for (const s of ['2026-11-27 批阅单第 7 项', '常浩批', '#135', '覆盖 13 个仓库', 'multi-agent 去掉', 'agent-autoloop', '`~/.hermes` 下不在仓库里的脚本', '纯文档直推 main']) assert.ok(g03.includes(s), s);
   const lessons = fs.readFileSync(path.join(KIT, 'LESSONS.md'), 'utf8');
   const partial = parseLessons(lessons).filter(e => e.status === '部分升级');
-  assert.ok(partial.length >= 6);
+  assert.ok(partial.length >= 5); // G-37 2026-12-05 改为已升级
   for (const e of partial) {
     const up = lessons.split(/\n(?=## G-)/).find(s => s.startsWith(`## ${e.id} `)).split('\n').find(l => l.startsWith('- 升级：'));
     assert.match(up, /缺口/, `${e.id} 的部分升级卡片没写缺口`);
