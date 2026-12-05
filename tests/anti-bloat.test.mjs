@@ -13,8 +13,8 @@ const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // 两份全局规则共用一个篇幅上限 GLOBAL_RULES_LIMIT（tools/global-instructions.mjs，怎么算的写在那里）。
 // 这里量仓库里拼装后的版本；含本机个人段的装机版由装机预览和每周清单（tools/bloat.mjs）量。
-// 过渡：Codex 那份 2026-12-05 还是 48,129 字节，缩减合并前先按 12-02 的实际大小只许变小。缩到上限以内后删掉这一行，下面有测试提醒。
-const CODEX_TRANSITION_LIMIT = 48_200;
+// 过渡：Codex 那份 2026-12-05 还是 48,129 字节，缩减合并前按这个实际大小只许变小。缩到上限以内后删掉这一行，下面有测试提醒。
+const CODEX_TRANSITION_LIMIT = 48_129;
 const composed = tool => {
   const rel = tool === 'claude' ? 'global/claude/CLAUDE.md' : 'global/codex/AGENTS.md';
   const r = expandShared(fs.readFileSync(path.join(KIT, rel), 'utf8'), tool);

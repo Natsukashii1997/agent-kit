@@ -211,4 +211,17 @@ test('装机预览：装上后超过篇幅上限的那份打 ⚠（照常可装�
   const out = lines.join('\n');
   assert.match(out, new RegExp(`⚠ codex：装上后 [\\d,]+ 字节，超过篇幅上限 ${GLOBAL_RULES_LIMIT.bytes.toLocaleString('en-US')}`));
   assert.doesNotMatch(out, /⚠ claude：装上后/);
+  // 只提示不拦：--apply 照常写入完整内容，提示照样打
+  lines.length = 0;
+  console.log = console.error = (...a) => lines.push(a.join(' '));
+  try {
+    code = main(['--apply', '--allow-any-branch'], home, env);
+  } finally {
+    [console.log, console.error] = [log, err];
+  }
+  assert.equal(code, 0);
+  const want = inspect({ home, env, dir, only: 'codex' })[0];
+  assert.equal(want.status, 'same');
+  assert.ok(Buffer.byteLength(fs.readFileSync(path.join(home, '.codex', 'AGENTS.md'), 'utf8')) > GLOBAL_RULES_LIMIT.bytes);
+  assert.match(lines.join('\n'), /⚠ codex：装上后/);
 });
