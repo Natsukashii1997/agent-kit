@@ -13,17 +13,20 @@ const TABLE = `# 已定内容登记表
 | 2026-11-05 | 回信排序按时间 | \`abd\` | 无截图（行为） | PR #2 | 无 |
 | 2026-11-06 | 收费方式按月 | \`abe\` | 无截图 | 会话 | 无 |
 | 2026-11-07 | 导出格式固定为 PDF | \`abf\` | 无截图 | 会话 | 🔒 常浩点名锁定 |
+| 2026-12-02 | 授权分级的边界 | \`abg\` | 无截图 | 会话 | 档位：锁定（授权边界） |
+| 2026-12-03 | 日志保留 30 天 | \`abh\` | 无截图 | 会话 | 档位：默认值。常浩 12-03 批准降级 |
 `;
 
-test('有基线截图或写了 🔒 的是锁定，其余是默认值；默认值里提到收费、定位的列为候选', () => {
+test('当前有效档位：写了档位的照它，没写的一律锁定；没截图、没 🔒、没写档位的只是「建议降级」，不改有效档位（AK215-P1-02）', () => {
   const rows = parseDecided(TABLE);
-  assert.deepEqual(rows.map(r => r.tier), ['锁定', '默认值', '默认值', '锁定']);
-  assert.deepEqual(rows.map(r => r.candidate), [false, false, true, false]);
+  assert.deepEqual(rows.map(r => r.tier), ['锁定', '锁定', '锁定', '锁定', '锁定', '默认值']);
+  assert.deepEqual(rows.map(r => r.suggest), [false, true, true, false, false, false]);
+  assert.deepEqual(rows.map(r => r.candidate), [false, false, true, false, false, false]);
 });
 
-test('没有截图列的登记表整表算默认值；表头之前的行不算', () => {
+test('没有截图列的登记表：整表仍是锁定，只列为建议降级；表头之前的行不算', () => {
   const rows = parseDecided('| 2026-01-01 | 表头之前 | x |\n| 日期 | 定了什么 | 备注 |\n|---|---|---|\n| 2026-11-01 | 用 A 做法 | 无 |');
-  assert.deepEqual(rows.map(r => [r.what, r.tier]), [['用 A 做法', '默认值']]);
+  assert.deepEqual(rows.map(r => [r.what, r.tier, r.suggest]), [['用 A 做法', '锁定', true]]);
 });
 
 test('扫项目目录：只认 .git 是文件夹的仓库，worktree 不重复算；汇总带每个项目的两档行数', () => {
@@ -37,7 +40,9 @@ test('扫项目目录：只认 .git 是文件夹的仓库，worktree 不重复�
   const projects = scan(root);
   assert.deepEqual(projects.map(p => p.project), ['a']);
   const text = format(projects);
-  assert.match(text, /共 4 行；锁定 2 行，默认值 2 行/);
-  assert.match(text, /\| a \| 2 \| 2 \|/);
-  assert.match(text, /候选（现在算默认值，他点名才锁定）：1 行\n- a｜2026-11-06｜收费方式按月/);
+  assert.match(text, /共 6 行。当前有效：锁定 5 行，默认值 1 行/);
+  assert.match(text, /建议降为默认值：2 行。只是建议/);
+  assert.match(text, /\| a \| 5 \| 1 \| 2 \|/);
+  assert.match(text, /要常浩单独看一眼的（提到收费、定位、对外这类字眼）：1 行\n- a｜2026-11-06｜收费方式按月/);
+  assert.doesNotMatch(text, /现在算默认值/);
 });

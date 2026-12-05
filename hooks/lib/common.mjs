@@ -23,15 +23,22 @@ export function stateDir(env = process.env, platform = process.platform, home = 
 }
 
 // 全局暂停自主执行的开关（#211）：状态目录里的 autonomy.paused，内容是「时间 原因」。
-// 在就返回里面的说明（空文件返回空串），确实不存在返回 null。存在但读不出（权限变了、成了目录等）时没法确认有没有暂停，
-// 按暂停处理，返回一句说明：紧急开关宁可多拦，不能读失败就放行。guard-git 据此拦落地动作，wrapup-guard 据此拦「代你定」。
+// 在就返回里面的说明（空文件返回空串），确实不存在返回 null。那个位置有东西但读不出（权限变了、成了目录、
+// 被换成指向空处的符号链接、状态目录本身成了文件）时没法确认有没有暂停，按暂停处理，返回一句说明：
+// 紧急开关宁可多拦，不能读失败就放行。guard-git 据此拦落地动作，wrapup-guard 据此拦「代你定」。
 export const PAUSE_FILE = 'autonomy.paused';
 export function pauseNote(dir = stateDir()) {
+  const file = path.join(dir, PAUSE_FILE);
   try {
-    return fs.readFileSync(path.join(dir, PAUSE_FILE), 'utf8').trim();
+    return fs.readFileSync(file, 'utf8').trim();
   } catch (err) {
-    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
-    return `暂停开关读不出（${err.code || err.message}），没法确认有没有暂停，按暂停处理`;
+    let there = err.code !== 'ENOENT';
+    if (!there)
+      try {
+        fs.lstatSync(file);
+        there = true;
+      } catch {}
+    return there ? `暂停开关读不出（${err.code || err.message}），没法确认有没有暂停，按暂停处理` : null;
   }
 }
 
@@ -146,16 +153,24 @@ export function closeOf(s, open) {
   return s.length - 1;
 }
 
-// 粗略的 shell 分词：认单引号、双引号，不展开变量。
+// 粗略的 shell 分词：认单引号、双引号和反斜杠转义（a\ b 是一个词），不展开变量。
 export function tokenize(segment) {
   const tokens = [];
   let cur = '';
   let quote = null;
   let has = false;
-  for (const ch of segment) {
+  const s = String(segment || '');
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
     if (quote) {
       if (ch === quote) quote = null;
+      else if (ch === '\\' && quote === '"' && '"\\$`'.includes(s[i + 1] ?? ' ')) cur += s[++i];
       else cur += ch;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < s.length) {
+      cur += s[++i];
+      has = true;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -174,6 +189,33 @@ export function tokenize(segment) {
   }
   if (has || cur) tokens.push(cur);
   return tokens;
+}
+
+// 一段命令里会先被 shell 执行的命令替换：$( … ) 和 ` … ` 里面的内容。单引号里的是文字，不算；双引号里的照样执行。
+export function substitutions(segment) {
+  const s = String(segment || '');
+  const out = [];
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '"') quote = quote ? null : '"';
+    else if (ch === "'" && !quote) quote = "'";
+    else if ((ch === '$' && s[i + 1] === '(') || ch === '`') {
+      const open = ch === '`' ? i : i + 1;
+      const end = closeOf(s, open);
+      out.push(s.slice(open + 1, s[end] === (ch === '`' ? '`' : ')') ? end : end + 1));
+      i = end;
+    }
+  }
+  return out;
 }
 
 // 去掉开头的环境变量赋值（FOO=bar）和常见包装命令（timeout 30、nohup、command、sudo 等）。包装命令写成绝对路径（/usr/bin/env）也认。

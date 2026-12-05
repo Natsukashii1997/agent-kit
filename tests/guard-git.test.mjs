@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { decide, hookOutput } from '../hooks/guard-git.mjs';
+import { pauseNote } from '../hooks/lib/common.mjs';
 import { pushLeakFixture } from '../tools/doctor.mjs';
 
 // 只测命令解析的用例不碰真仓库：推送前检查（#76）换成「没带出提交」的桩，结果不随本机仓库状态变
@@ -114,6 +115,30 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     'npx --yes npm publish',
     '/usr/bin/env gh pr merge 12',
     'xargs git push',
+    // 第 5 轮：只读名单里其实能执行东西的命令
+    'find . -exec gh pr merge 12 \\;',
+    'find . -exec git push origin feature \\;',
+    'find . -name x -delete',
+    'find . -execdir sh -c "x" \\;',
+    "git -c alias.pwn='!gh pr merge 12' pwn",
+    'git pwn',
+    'git --config-env=alias.pwn=X pwn',
+    'git rebase --exec "gh pr merge 12" main',
+    'git submodule foreach "git push"',
+    "awk 'BEGIN { system(\"gh pr merge 12\") }'",
+    'python3 -c "import os; os.system(\'gh pr merge 12\')"',
+    'node -e "require(\'child_process\').execSync(\'git push\')"',
+    // 命令替换和 eval 里的命令会被 shell 执行
+    'echo "$(gh pr merge 12)"',
+    'echo `git push`',
+    'X=$(gh pr merge 12)',
+    'eval "gh pr merge 12"',
+    // gh auth 和 extension browse 不是纯本机操作
+    'gh auth logout',
+    'gh auth login --git-protocol ssh',
+    'gh auth refresh',
+    'gh extension browse',
+    'gh copilot',
   ];
   for (const cmd of landing) {
     const r = decide(cmd, paused);
@@ -132,9 +157,15 @@ test('全局暂停（AK215-P1-01）：落地动作和解除暂停一律拦下，
     'gh repo autolink list', 'gh repo autolink view 1', 'gh repo gitignore list', 'gh repo license view mit', 'gh -R o/r pr view 12', 'gh --repo o/r issue list',
     'gh extension list', 'gh cache list', 'gh ruleset check main', 'gh pr', 'gh',
     '/usr/bin/env node tools/owner-ledger.mjs status', 'node -r preload.cjs tools/install.mjs', 'corepack pnpm test',
+    // 第 5 轮的对照：不执行东西的照常放行
+    'find . -name "*.mjs" -type f', "awk '{ print $1 }' a.txt", "awk '$1 > 0 || $2 > 0' a.txt", 'git log --oneline -3', 'git -C /x status', 'git rebase main', 'git diff --stat',
+    'python3 -c "print(1 + 1)"', 'node -e "console.log(1)"', 'echo "$(git rev-parse HEAD)"', "echo '$(gh pr merge 12)'", 'echo $((1 + 2))', 'rm -rf dist', 'rm -f /tmp/x.log', 'mv a.txt b.txt',
+    'gh auth status', 'gh auth token', 'gh auth setup-git', 'gh extension search x', 'gh discussion list', 'gh agent-task list', 'gh licenses', 'gh co 12',
   ];
   for (const cmd of harmless)
     assert.equal(decide(cmd, paused), null, cmd);
+  // 命令替换里按下的暂停，外层后面几段也算（第 5 轮）
+  assert.match(decide('echo "$(node tools/owner-ledger.mjs pause 越权)" && gh pr merge 12', onBranch('claude/x'))?.reason || '', /这条命令里刚按下暂停/);
   // 同一条命令里先按暂停再做落地动作（1.3）：后面几段按暂停算；暂停前面的那一段不受影响
   const fresh = onBranch('claude/x');
   assert.match(decide('node tools/owner-ledger.mjs pause "发现越权" && gh pr merge 12', fresh).reason, /这条命令里刚按下暂停.*「合并」/);
@@ -405,4 +436,42 @@ test('真实执行的强推、--no-verify：照样拦（和文本混在一条命
     'git add -A && git commit -m "$(printf x)" -n',
   ])
     assert.ok(denied(cmd, onBranch('feature')), cmd);
+});
+
+test('暂停时：删除、移动、改链接动到开关文件、状态目录或它的上级目录的都拦；路径带变量看不出指向哪的也拦（第 5 轮）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak state '));
+  const state = path.join(dir, 'agent-kit');
+  fs.mkdirSync(state);
+  const before = process.env.AGENT_KIT_STATE_DIR;
+  process.env.AGENT_KIT_STATE_DIR = state;
+  try {
+    const paused = { cwd: dir, currentBranch: () => 'claude/x', leakedCommits: () => null, paused: '测试' };
+    const esc = p => p.replace(/ /g, '\\ ');
+    for (const cmd of [
+      `rm -rf ${esc(state)}`,
+      `rm -rf "${state}"`,
+      `mv ${esc(state)} /tmp/agent-kit-backup`,
+      `rm -rf ${esc(dir)}`,
+      'rm -rf agent-kit',
+      'rm -rf agent-*',
+      'rm -rf ./agent-kit/',
+      `ln -sfn /不存在 ${esc(path.join(state, 'autonomy.paused'))}`,
+      'rm -rf "$SOMEWHERE/agent-kit"',
+      'rmdir agent-kit',
+      'trash agent-kit',
+    ])
+      assert.equal(decide(cmd, paused)?.decision, 'deny', cmd);
+    for (const cmd of ['rm -rf dist', 'rm -f agent-kit-notes.txt', `rm -f ${esc(path.join(state, 'owner-ledger.jsonl'))}`, 'mv a b', 'ln -s a b'])
+      assert.equal(decide(cmd, paused), null, cmd);
+  } finally {
+    if (before === undefined) delete process.env.AGENT_KIT_STATE_DIR;
+    else process.env.AGENT_KIT_STATE_DIR = before;
+  }
+});
+
+test('开关被换成指向空处的符号链接：按暂停算，不当成没有开关（第 5 轮）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-dangling-'));
+  assert.equal(pauseNote(dir), null);
+  fs.symlinkSync(path.join(dir, '不存在'), path.join(dir, 'autonomy.paused'));
+  assert.match(pauseNote(dir), /暂停开关读不出.*按暂停处理/);
 });
