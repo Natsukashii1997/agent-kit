@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { slim, run, machineView, upgradeCard, clauses, EVIDENCE_MARK, UPGRADE_MAX, ARCHIVE, GAP } from '../tools/lessons-slim.mjs';
+import { slim, run, machineView, upgradeCard, briefCard, clauses, EVIDENCE_MARK, UPGRADE_MAX, ARCHIVE, GAP } from '../tools/lessons-slim.mjs';
 import { parseLessons } from '../hooks/lessons-remind.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -110,7 +110,11 @@ test('真实 G-03：归档留着批准出处、覆盖范围和缺口；每条「
   for (const s of ['`~/.hermes`', '推送前和普通 PR 的 CI 只跑快测试', '纯文档直推 main']) assert.ok(g03card.includes(s), s);
   // agent-autoloop 有 prePushTests 和必需检查，但两处都只跑快测试：必须留在缺口里，不能因为「有钩子」就算完整覆盖（#227 第 3 轮 AK227-P1-02）
   const gap = g03card.split('\n').find(l => l.startsWith('- 升级：')).split('缺口：')[1];
-  assert.match(gap, /agent-autoloop 就是/, 'agent-autoloop 要留在快测试缺口里');
+  assert.match(gap, /agent-autoloop 有钩子和必需检查，也是这样/, 'agent-autoloop 要留在快测试缺口里');
+  // 「已覆盖」的名单是归档里原来的 13 个，不含 agent-autoloop；不能写成「含 agent-autoloop」把部分覆盖说成完整覆盖（第 4 轮 AK227-P1-02）
+  const covered = g03card.split('\n').find(l => l.startsWith('- 升级：')).split('缺口：')[0];
+  assert.match(covered, /归档列 13 个，不含 agent-autoloop/);
+  assert.doesNotMatch(covered, /(?<!不)含 agent-autoloop|包括 agent-autoloop/);
   const note = archive.split(/\n(?=## G-)/).find(x => x.startsWith('## G-03、G-46'));
   assert.ok(note.includes('npm run test:quick') && note.includes('ci-scope.sh'), '归档要写清 CI 分范围、普通 PR 只跑快测试');
   assert.ok(!note.includes('通过，CI 跑全量测试'), '上一版的错误说法不能留在核对记录的正文里');
@@ -227,8 +231,6 @@ test('并入条目下缩进的现象、根因也只留第一句，原文进归�
   assert.ok(a.includes('- 并入的 G-95 的现象：并入的现象第一句。并入的现象第二句。'));
   assert.ok(a.includes('父条目现象第二句'));
   assert.deepEqual(machineView(lessons), machineView(text));
-  // 一句话里用分号隔开的不动
-  assert.equal(slim(MERGED).lessons.includes('- 现象：父条目现象。\n'), true);
 });
 
 test('断句：多出来的右括号也抛错（#227 第 3 轮 P2-04）', () => {
@@ -260,4 +262,71 @@ test('归档里同一编号有多节：查重看并集，补的行写进第一�
   assert.ok(main.includes('父来源（提交 abc）') && main.includes('并入的来源 L-09'), '缺的行补进第一节');
   const joint = secs.find(x => x.startsWith('## G-96、G-95'));
   assert.equal(joint.trim().split('\n').length, 3, '联合记录没被补行');
+});
+
+test('取第一句和判断几句用同一个边界：分号连起来的是同一句，不截后半（#227 第 4 轮 P2-11）', () => {
+  const one = '前半部分；后半部分。第三句。';
+  assert.equal(briefCard('根因', [`- 根因：${one}`]), '- 根因：前半部分；后半部分。（全文见归档）');
+  // 一行不长、只有一个带分号的句子：不动
+  assert.equal(briefCard('根因', ['- 根因：前半部分；后半部分。']), null);
+  // 这一句本身超过 200 字节才退到分号分句
+  const long = `- 根因：${'很长的前半部分，'.repeat(20)}结束；${'后半部分，'.repeat(20)}结束。`;
+  const c = briefCard('根因', [long]);
+  assert.ok(c.endsWith('结束。（全文见归档）') && !c.includes('后半部分'), c);
+  // 真实走一遍：LESSONS 里带分号的单句根因不被截
+  const text = ENTRY.replace('- 根因：只想了正常路径；失败路径没人列。', '- 根因：只想了正常路径；失败路径没人列。另一句。');
+  assert.match(slim(text).lessons, /- 根因：只想了正常路径；失败路径没人列。（全文见归档）/);
+});
+
+test('并入块的嵌套多行字段按直接子字段整组处理；正确做法里更深缩进的同名子项不动（#227 第 4 轮 P2-08）', () => {
+  const text = `# 头
+
+## G-94 父条目（2026-11-20 新增，同日并入 G-93）
+
+- 现象：父现象。
+- 正确做法：先做 A。
+- 来源：父来源（提交 abc）。
+- 并入的 G-93「并入条目的标题」（2026-11-20 新增）：
+  - 现象：并入现象第一句。
+    - 并入现象的续行。
+  - 根因：并入根因。
+  - 正确做法：
+    - 现象：这是正确做法里的同名子项，不能动。
+    - 来源：这也是正确做法里的子项，不能动（2026-11-01）。
+  - 来源：并入来源 L-10（提交 \`aaa1111\`）
+    - 续行：来源的补充说明。
+- 触发：\`demo-nested\`
+`;
+  const { lessons, archive, manual } = slim(text);
+  assert.deepEqual(manual, []);
+  assert.match(lessons, /\n {2}- 现象：并入现象第一句。（全文见归档）\n {2}- 根因：并入根因。\n/, '续行跟着整组走，不留在 LESSONS 里');
+  assert.doesNotMatch(lessons, /并入现象的续行/);
+  assert.match(lessons, /\n {4}- 现象：这是正确做法里的同名子项，不能动。\n {4}- 来源：这也是正确做法里的子项，不能动（2026-11-01）。\n/);
+  assert.match(lessons, /\n {2}- 来源：并入来源 L-10（证据见归档）\n- 触发/, '来源的续行也一起挪');
+  const a = archive.find(x => x.id === 'G-94').lines;
+  assert.ok(a.includes('- 并入的 G-93 的现象：并入现象第一句。') && a.includes('  - 并入现象的续行。'), '多行字段原文完整进归档');
+  assert.ok(a.includes('  - 续行：来源的补充说明。'));
+  assert.ok(!a.some(l => l.includes('正确做法里')), '正确做法里的子项不进归档');
+  assert.deepEqual(machineView(lessons), machineView(text));
+});
+
+test('归档查重按整行：旧行以新行开头不算已归档（#227 第 4 轮 P2-09）', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-slim-'));
+  fs.writeFileSync(path.join(root, 'LESSONS.md'), `# 头
+
+## G-93 条目（2026-11-01 新增）
+
+- 现象：现象。
+- 正确做法：做法。
+- 来源：work-desk L-06
+- 升级：〔文字〕未升级。
+- 触发：\`w-93\`
+`);
+  fs.mkdirSync(path.join(root, path.dirname(ARCHIVE)), { recursive: true });
+  const old = '- 来源：work-desk L-06（旧提交 abc）';
+  fs.writeFileSync(path.join(root, ARCHIVE), `# 归档头\n\n## G-93 条目（2026-11-01 新增）\n\n${old}\n`);
+  const r = run({ root, apply: true });
+  assert.equal(r.code, 0, r.message);
+  const lines = fs.readFileSync(path.join(root, ARCHIVE), 'utf8').split('\n');
+  assert.ok(lines.includes(old) && lines.includes('- 来源：work-desk L-06'), '旧行和完整的新行都要在');
 });

@@ -20,7 +20,7 @@ function fixture(t) {
     fs.writeFileSync(path.join(top, file), text);
   };
   const at = name => path.join(top, name);
-  const opts = { now: NOW, home: at('home'), env: {}, dir: at('state'), workRoot: at('work'), kit: at('kit'), git: () => ({ code: 0, stdout: '' }) };
+  const opts = { now: NOW, home: at('home'), env: {}, dir: at('state'), workRoot: at('work'), kit: at('kit'), git: () => ({ code: 0, stdout: '' }), limit: { bytes: 32_000, calibrated: new Date(NOW).toISOString().slice(0, 10), everyDays: 90 } };
   return { write, at, opts };
 }
 
@@ -204,4 +204,33 @@ test('每周汇总带「建议删除或合并」一节；--json 多一个 cleanu
   assert.equal(j.schema, 1);
   assert.deepEqual(j.cleanup.map(i => [i.kind, i.target]), [['规则文件超预算', 'big AGENTS.md']]);
   assert.ok(opts);
+});
+
+test('全局规则篇幅上限：已装的超了列出来，上限过了校准周期也列出来；都没到不列', t => {
+  const { write, opts } = fixture(t);
+  write('home/.claude/CLAUDE.md', 'x'.repeat(32_000));
+  write('home/.codex/AGENTS.md', 'x'.repeat(32_001));
+  const day = d => new Date(NOW - d * DAY).toISOString().slice(0, 10);
+  const items = limit => cleanupItems(measure({ ...opts, limit })).map(i => `${i.kind}｜${i.target}｜${i.why}`);
+  assert.deepEqual(items({ bytes: 32_000, calibrated: day(90), everyDays: 90 }), ['全局规则超上限｜Codex 全局规则（已装）｜32,001 字节，上限 32,000，超 1']);
+  assert.match(cleanupItems(measure(opts))[0].undo, /global\//, '仓库版量不出来时按仓库规则处理');
+  // 仓库版没超、已装的却不是当前这一版（旧版没重装）：不归因，先核对安装状态
+  write('kit/global/codex/AGENTS.md', 'y'.repeat(100));
+  const [stale] = cleanupItems(measure(opts));
+  assert.equal(stale.why, '32,001 字节，上限 32,000，超 1；其中仓库拼装版 100');
+  assert.match(stale.undo, /已装的不等于「仓库版 \+ 本机个人段」.*doctor/);
+  assert.doesNotMatch(stale.undo, /精简个人段|删掉或合并 global/);
+  // 仓库版没超、已装的正好是「仓库版 + 个人段」：是本机个人段的事，指引改个人段，不叫人改 global/
+  write('kit/global/codex/AGENTS.md', `${'y'.repeat(100)}\n<!-- personal:role -->\n`);
+  write('state/personal/codex.md', `<!-- personal:role -->\n${'z'.repeat(32_000)}\n<!-- /personal:role -->\n`);
+  write('home/.codex/AGENTS.md', `${'y'.repeat(100)}\n${'z'.repeat(32_000)}\n`);
+  const [item] = cleanupItems(measure(opts));
+  assert.match(item.why, /^32,102 字节，上限 32,000，超 102；其中仓库拼装版 124$/);
+  assert.match(item.undo, /本机个人段（状态目录 personal\/codex\.md）/);
+  assert.doesNotMatch(item.undo, /global\//);
+  // 仓库版自己就超了：指引改 global/
+  write('kit/global/codex/AGENTS.md', 'y'.repeat(32_001));
+  assert.match(cleanupItems(measure(opts))[0].undo, /^删掉或合并 global\//);
+  assert.deepEqual(items({ bytes: 40_000, calibrated: day(91), everyDays: 90 }), [`全局规则上限该校准了｜tools/global-instructions.mjs 的 GLOBAL_RULES_LIMIT｜上次校准 ${day(91)}，已过 91 天（每 90 天一次）`]);
+  assert.match(formatBaseline(measure(opts)).join('\n'), /\| Codex 全局规则（已装） \| 32,102 字节 \| 32,000 \|/);
 });

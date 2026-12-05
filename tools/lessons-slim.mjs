@@ -106,7 +106,10 @@ export function briefCard(field, lines) {
   const text = lines.join(' ').replace(new RegExp(`^- ${field}：`), '').replace(/\s+-\s+/g, ' ').trim();
   // 一行、不长、只有一个句子（分号隔开的算同一句）的不动；多行、超长、或有两个以上句子的只留第一句
   if (lines.length === 1 && (lines[0].endsWith(BRIEF_MARK) || (bytes(lines[0]) <= BRIEF_MAX && clauses(text, '。').length <= 1))) return null;
-  return `- ${field}：${clauses(text)[0].trim().replace(/；$/, '。')}${BRIEF_MARK}`;
+  // 第一句以句号为界（和上面判断「几句」用同一套边界）；只有这一句本身就超长，才退到第一个分号分句
+  const sentence = clauses(text, '。')[0].trim();
+  const first = bytes(sentence) <= BRIEF_MAX ? sentence : clauses(text)[0].trim();
+  return `- ${field}：${first.replace(/；$/, '。')}${BRIEF_MARK}`;
 }
 
 // 出现过的项目：只留项目名和次数，长括注（备份路径、PR 号等）进归档
@@ -143,26 +146,37 @@ export function slim(text) {
           if (c === null) manual.push(id);
           else swap(b, c);
         } else if (b.field === '并入的') {
-          // 并入的条目挂在下面的「来源」「升级」（缩进的行）同样只留出处名、卡片；只认并入块，别的块里缩进的不动
+          // 并入的条目挂在下面的直接子字段（缩进最浅的一层，连同更深缩进的续行算一组）：来源、升级、现象、根因同样卡片化。
+          // 只认并入块的直接子字段：别的块（正确做法）里更深缩进的同名子项不动。
           const tag = b.lines[0].match(/^- (并入的 G-\d+)/)?.[1] || '并入的条目';
-          b.lines = b.lines.map(l => {
-            const m = l.match(/^(\s+)- (来源|升级|现象|根因)：/);
-            if (!m || l.endsWith(EVIDENCE_MARK) || l.endsWith(BRIEF_MARK)) return l;
-            const t = l.trim();
-            let card;
-            if (m[2] === '来源') card = sourceCard(t);
-            else if (m[2] === '现象' || m[2] === '根因') {
-              card = briefCard(m[2], [t]);
-              if (card === null) return l;
-            } else if (!upgradeNeedsWork(t)) return l;
-            else card = upgradeCard(t);
-            if (card === null) {
-              manual.push(id);
-              return l;
-            }
-            moved.push(`- ${tag} 的${t.slice(2)}`);
-            return `${m[1]}${card}`;
-          });
+          const ind = b.lines.slice(1).find(l => /^\s+- /.test(l))?.match(/^(\s+)/)[1];
+          const groups = [];
+          for (const l of b.lines.slice(1)) {
+            if (groups.length && !(l.startsWith(`${ind}- `) && !l.startsWith(`${ind} `))) groups.at(-1).push(l);
+            else groups.push([l]);
+          }
+          b.lines = [
+            b.lines[0],
+            ...groups.flatMap(g => {
+              const field = g[0].trim().match(/^- (来源|升级|现象|根因)：/)?.[1];
+              const t = g.map(x => x.trim());
+              const text = t.join(' ');
+              if (!field || (g.length === 1 && (g[0].endsWith(EVIDENCE_MARK) || g[0].endsWith(BRIEF_MARK)))) return g;
+              let card;
+              if (field === '来源') card = sourceCard(text);
+              else if (field === '现象' || field === '根因') {
+                card = briefCard(field, t);
+                if (card === null) return g;
+              } else if (!upgradeNeedsWork(text)) return g;
+              else card = upgradeCard(text);
+              if (card === null) {
+                manual.push(id);
+                return g;
+              }
+              moved.push(`- ${tag} 的${g[0].trim().slice(2)}`, ...g.slice(1).map(x => x.slice(ind.length)));
+              return [`${ind}${card}`];
+            }),
+          ];
         }
       } catch (e) {
         manual.push(id); // 括号或引号没配对：不自动切，交人手写
@@ -208,7 +222,8 @@ export function run({ root = ROOT, apply = false } = {}) {
     let fresh = 0;
     for (const x of archive) {
       const mine = sections.filter(sec => owner(sec) === x.id);
-      const missing = x.lines.filter(l => !mine.some(sec => sec.includes(l)));
+      const archived = new Set(mine.flatMap(sec => sec.split('\n'))); // 整行相等才算已归档，旧行以新行开头不算
+      const missing = x.lines.filter(l => !archived.has(l));
       if (!missing.length) continue;
       fresh++;
       if (!mine.length) sections.push(x.text.trimEnd());
