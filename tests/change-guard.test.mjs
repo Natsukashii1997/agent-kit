@@ -216,6 +216,11 @@ test('Python 并列布局：导入要在 sys.path 调用之后，变量被别的
     [H + 'from conftest import HERE\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 导入覆盖了 HERE
     [H + 'import os, json\nfrom pathlib import PurePath as PP\n\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', true], // 普通导入、空行不影响
     [H + 'setup_logging()\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 认不得的语句一律作废（保守）
+    [H + 'OTHER = 1; from test_helpers import *\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 分号接通配符导入（第 7 轮）
+    [H + 'OTHER = 1; from test_helpers import HERE\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 分号接显式导入
+    ['HERE = Path(__file__).resolve().parent; from test_helpers import *\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 锚点赋值行自己接分号
+    [H + 'sys.path.insert(0, str(HERE)); from test_helpers import *\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // sys.path 调用行接分号
+    [H + 'OTHER = HERE.parent  # a; b\nNOTE = "x; y"\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', true], // 注释、字符串里的分号不算
     [H + 'import os\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x  # noqa: E402\n', true], // 别的模块先导入不影响
   ];
   for (const [text, want] of cases) assert.equal(refersTo(text, F, T), want, text);

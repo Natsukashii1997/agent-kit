@@ -458,6 +458,7 @@ const suffixLen = (a, b) => { let k = 0; while (k < a.length && k < b.length && 
 //   路径：可外包一层 str(...)：tests 锚点本身；① <父> / "目录"；② os.path.join(tests, "..", "目录")；仓库根目录布局只写 "目录"；
 //         ③ 变量（右边是 ① ②）或 变量.parent（右边是 <父> / "目录" / "x.py"）。"目录" 必须正好一段，不能是 . 或 ..。
 //   变量：赋值之后、调用之前的每一行都要是认得的安全语句（空行、sys.path 调用、别的单行普通赋值、不带 * 的单行导入），否则旧值作废。
+//   代码里（字符串、注释以外）有分号的文件整个不认：一行里可能不止一条语句。
 // 返回：目标模块所在的同级目录被加进了 sys.path，而且加进去的其他目录（含 tests/）里没有同名模块；有认不出的调用也不算；
 //   导入这个模块的语句要在所有 sys.path 调用之后。exec、importlib、改 sys.modules 这类动态手段不在这道检查的防线内。
 function pyScan(text) {
@@ -481,6 +482,9 @@ function pyScan(text) {
 function siblingDirsOnPath(code, parent, files, file) {
   const text = code.join('\n');
   const { skeleton, lits } = pyScan(text);
+  // 分号能把几条语句塞进一行，逐行判断就看不全（赋值行、sys.path 调用行、锚点赋值行后面都能接 from x import *）：
+  // 字符串、注释以外出现分号，整个文件都不认
+  if (skeleton.includes(';')) return false;
   // 一段源码换成「代码骨架 + 字面量占位 \u0001序号\u0002」，便于按写法匹配
   const norm = (from, to) => {
     let s = '', at = from;
