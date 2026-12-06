@@ -544,8 +544,8 @@ export function refersTo(text, file, from, files = [file], aliases = []) {
       const parts = name.split('.');
       if (parts.length > mod.length || parts.join('/') !== mod.slice(-parts.length).join('/')) return false;
       // 只写了一段（import price）：测试要在这个模块所在目录或它的子目录里（同目录或 tests/ 子目录，靠 sys.path 导入），
-      // 或者是并列布局（agent-kit#241）：测试直接在 <父>/tests/ 下、模块在 <父>/<同级目录>/ 下，测试代码里改了 sys.path、
-      // 写着那个同级目录名（my-skills 的 skills/<名字>/tests/ 与 scripts/ 就是这样）
+      // 或者是并列布局（agent-kit#241）：测试直接在 <父>/tests/ 下、模块在 <父>/<同级目录>/ 下，测试里真实的 sys.path 调用
+      // 把那个同级目录加了进去（见 siblingDirsOnPath；my-skills 的 skills/<名字>/tests/ 与 scripts/ 就是这样）
       return parts.length >= 2 || dir === '.' || fromDir === dir || fromDir.startsWith(`${dir}/`) || siblingOnPath;
     };
     const siblingOnPath = path.posix.basename(fromDir) === 'tests' && path.posix.dirname(fromDir) === path.posix.dirname(dir)
