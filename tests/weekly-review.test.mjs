@@ -7,6 +7,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build, summarizeHits } from '../tools/weekly-review.mjs';
 
+// 整份材料的第 9 节默认读本机会话记录（很大，CI 上也没有）：测试一律指到空目录，要测这一节的自己传 sessionsRoot
+process.env.AGENT_KIT_SESSIONS_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-sessions-'));
+
 test('提醒统计：只算近 7 天，真正提醒和关键词匹配分开写，按提醒次数排，附项目名（和 doctor 同口径）', () => {
   const now = Date.parse('2026-11-05T12:00:00Z');
   const rows = [
@@ -27,8 +30,15 @@ test('提醒统计：只算近 7 天，真正提醒和关键词匹配分开写�
 
 test('生成整份材料', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-'));
+  const sessionsRoot = path.join(dir, 'sessions');
+  fs.mkdirSync(path.join(sessionsRoot, 'p'), { recursive: true });
+  fs.writeFileSync(path.join(sessionsRoot, 'p', 's.jsonl'), [
+    { type: 'assistant', uuid: 'a1', timestamp: '2026-11-03T02:00:00Z', message: { content: [{ type: 'text', text: '**当前状态**：〔等你决定〕x\n**下一步**：回复『合并』' }] } },
+    { type: 'user', uuid: 'u1', timestamp: '2026-11-03T02:30:00Z', origin: { kind: 'human' }, message: { content: '合并' } },
+  ].map(r => JSON.stringify(r)).join('\n'));
   // 项目目录给空的：不扫本机真实仓库（第 6、7 节逐个仓库读提交记录，慢而且结果随本机变）
-  const { text } = build({ dir, now: Date.parse('2026-11-05T12:00:00Z'), workRoot: dir });
+  const { text } = build({ dir, now: Date.parse('2026-11-05T12:00:00Z'), workRoot: dir, sessionsRoot });
+  assert.match(text, /## 9\. 卡在常浩那里\n\n他回过话的等待 1 次（每天 0\.1 次），合计等了 0\.5 小时/);
   assert.match(text, /^# 每周整理输入（2026-11-05）/);
   assert.match(text, /## 8\. 改坏已有功能\n\n近 7 天（按作者时间），0 个仓库的 main/);
   assert.match(text, /## 1\. agent-kit 自检/);
