@@ -396,3 +396,11 @@ LESSONS.md 里每条 G-xx 只留卡片；「来源」全文、「升级」的完
 
 - G-03：原记缺口「agent-autoloop（没有钩子也没有必需检查）」的前半已不成立：agent-autoloop 的 `scripts/hooks.json` 有 `prePushTests`（format、typecheck、`npm run test:quick`、node 测试），main 分支保护要求 `check (ubuntu-latest)` 通过（2026-12-05 用 `gh api …/branches/main/protection` 核对）。但它跑的不是全量：`.github/workflows/check.yml` 按 `scripts/ci-scope.sh` 分范围，推送到 main 和普通 PR 都是 `normal`，只跑 `npm run test:quick`；完整 `npm test` 只在 `full` 范围（改了 `tests/simulation.test.ts`、`sim/enumerate.ts`，或手动触发、拿不到 diff）和每周 nightly 跑。所以「推送前只跑快测试」这条缺口对它仍成立，卡片里保留（第 3 轮审查 AK227-P1-02 指出，上一版这里误写成「CI 跑全量测试」，已更正）。其余 13 个仓库没有逐个重新核对。
 - G-46：原记「骨架 0.4.1 的 pre-push 自带清变量」，2026-12 各仓库钩子改为转发到 agent-kit 共用实现（#133），清变量在 `git-hooks/pre-push.mjs` 的 `cleanEnv`，对应测试 `tests/git-hooks.test.mjs`「pre-push 真跑：从 worktree 推送…（G-46）」。缺口不变。
+
+## G-50 给人用的常驻 launchd 服务没写 ProcessType，机器一忙就超时（2026-12-05 提升）
+
+- 现象：本机网页服务装成 launchd 常驻后，整机负载一高（别的应用占满 CPU），页面里的查询全部超时；同一时刻在终端里跑同样的命令却不超时，手测看不出来。
+- 根因：plist 没写 `ProcessType` 时，launchd 对任务施加轻度限流（CPU 和磁盘带宽，等同 `Standard`，见 `man launchd.plist`）；机器一忙，服务和它起的子进程被压得更慢。终端里起的进程跟着终端应用走，没有这层限流（按手册推断，未单独实测）。
+- 来源：personal-ai-os L-06（2026-12-05，Natsukashii1997/personal-ai-os#26，agent-kit#234）：同一负载下加这一项前总览 15.7 秒全超时，加后约 5 秒、无报错。
+- 出现过的项目：personal-ai-os（工作台，已修）。本机另有常驻网页服务同样没写：`cn.github-tidings.web`、`cn.niuma-home.server`、`cn.personal-ai-workbench.server`（2026-12-05 查 `~/Library/LaunchAgents`；是否已受影响未核实）。
+- 升级：〔提醒〕未升级（2026-12-05，agent-kit#234，常浩回「都按推荐」）。更高一层可做〔体检〕：my-skills `automation-checkup` 对常驻网页服务查 plist 有没有 `ProcessType`；要先有一份「哪些服务是给人用的」名单，这次没做。personal-ai-os 本项目已〔机检〕（`tests/workbench-service.test.mjs` 断言模板根字典里有这一项）。
