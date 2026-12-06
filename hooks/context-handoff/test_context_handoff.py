@@ -46,6 +46,10 @@ class ContextHandoff(unittest.TestCase):
         self.assertEqual(out["hookEventName"], "UserPromptSubmit")
         text = out["additionalContext"]
         self.assertIn("约 52%", text)
+        # 2026-12-06：到线只是建议；无人托管的原地接着做、不另发消息；去掉「即使用户要求过不中途停下」
+        self.assertIn("建议交接，不是硬性要求", text)
+        self.assertIn("无人托管的（如「不要问我任何问题」）：不交接、不出交接卡、不另发消息告诉他，原地接着做", text)
+        self.assertNotIn("不中途停下", text)
         self.assertIn("会话自己启动，不等常浩点「开始」", text)  # 2026-12-02：不再等常浩点开始（原 agent-kit#88 的唯一开始入口作废）
         self.assertIn("initiation=user_asked", text)
         self.assertIn("已自动启动新会话接着做", text)
