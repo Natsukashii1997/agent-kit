@@ -231,3 +231,14 @@ test('Codex 专有部分精简后仍留着的硬规则：交接带权限与禁�
   assert.match(text, /交接（[^）]*权限与禁止事项/);
   assert.match(text, /文件已变[^。]*重读[^。]*不凭记忆/);
 });
+
+test('「结论要有根据」拼进两份全局规则，要点都在（agent-kit#246）', () => {
+  // 只查条文没在拼装时丢掉、要点没被改没；AI 是否照做机器判不了，靠审查和复盘
+  for (const tool of ['claude', 'codex']) {
+    const line = composed(tool).split('\n').find(l => l.includes('**结论要有根据**'));
+    assert.ok(line, `${tool} 那份缺「结论要有根据」`);
+    for (const key of ['推荐理由', '写出处', '本轮重查', '未重新核对', '「推断：', '撑不起推荐', '证据停在哪一级', '承认并更正']) {
+      assert.ok(line.includes(key), `${tool} 那份「结论要有根据」缺要点 ${key}`);
+    }
+  }
+});
