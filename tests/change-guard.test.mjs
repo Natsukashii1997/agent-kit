@@ -91,6 +91,141 @@ test('测试引用了代码文件才算有保护：按引用的真实路径认�
   assert.equal(refersTo("import { price } from '@/billing/price';", 'src/billing/price.js', T, [...files, 'lib/billing/price.ts']), false, '两个文件对上同样多的段：认不准，不算');
 });
 
+test('Python 并列测试布局：<父>/tests/ 与 <父>/<同级目录>/ 并列、sys.path 指向那个同级目录才算引用（agent-kit#241）', () => {
+  const F = 'skills/session-retro/scripts/session_retro.py', T = 'skills/session-retro/tests/test_session_retro.py';
+  const pathlib = 'import sys\nfrom pathlib import Path\nHERE = Path(__file__).resolve().parent\nsys.path.insert(0, str(HERE.parent / "scripts"))\n\nimport session_retro as sr  # noqa: E402\n';
+  const cases = [
+    // my-skills 里实际的几种写法
+    [pathlib, F, T, true],
+    ['import os, sys\nHERE = os.path.dirname(__file__)\nsys.path.insert(0, os.path.join(HERE, "..", "scripts"))\nimport decision_inbox\n',
+      'skills/decision-inbox/scripts/decision_inbox.py', 'skills/decision-inbox/tests/test_decision_inbox.py', true],
+    ["SCRIPT_DIR = Path(__file__).resolve().parents[1] / 'scripts'\nsys.path.append(str(SCRIPT_DIR))\nfrom validate_candidate import main\n",
+      'skills/x/scripts/validate_candidate.py', 'skills/x/tests/test_validate_candidate.py', true],
+    ['import sys\nsys.path.insert(0, "scripts")\nimport price\n', 'scripts/price.py', 'tests/test_price.py', true],
+    // 仍然不算
+    ['import session_retro\n', F, T, false], // 没有 sys.path
+    ['import sys\nsys.path.insert(0, "vendor")\nimport session_retro\n', F, T, false], // sys.path 指向别的目录
+    ['import sys\nprint("scripts")\nimport session_retro\n', F, T, false], // 写着目录名但没改 sys.path
+    [pathlib, 'skills/other/scripts/session_retro.py', T, false], // 不是同一个父目录下的同名模块
+    [pathlib, 'skills/session-retro/scripts/lib/session_retro.py', T, false], // 模块在同级目录的下一层
+    [pathlib, F, 'skills/session-retro/tests/unit/test_session_retro.py', false], // 测试不直接在 tests/ 下
+    [pathlib, F, 'skills/session-retro/spec/test_session_retro.py', false], // 并列的不是 tests/ 目录
+    [pathlib.replace('sys.path.insert(0, str(HERE.parent / "scripts"))', '# sys.path.insert(0, str(HERE.parent / "scripts"))'), F, T, false], // 只在注释里
+    ['"""\nsys.path.insert(0, "scripts")\n"""\nimport session_retro\n', F, T, false], // 只在文档字符串里
+  ];
+  for (const [text, file, from, want] of cases) assert.equal(refersTo(text, file, from), want, `${file} ← ${from}: ${text}`);
+});
+
+test('Python 并列布局：路径证据要在真实的 sys.path 调用参数里，同名模块分不清就不算（agent-kit#242 审查 AK242-P1-01）', () => {
+  const F = 'skills/foo/scripts/x.py', T = 'skills/foo/tests/test_x.py', L = 'skills/foo/lib/x.py';
+  const H = 'HERE = Path(__file__).resolve().parent\n';
+  const cases = [
+    // my-skills 里实际的写法：先赋给变量再传；变量里再引用变量；跨行的调用
+    ['from pathlib import Path\nimport sys\nSCRIPT_DIR = Path(__file__).resolve().parents[1] / "scripts"\nsys.path.insert(0, str(SCRIPT_DIR))\nimport x\n', F, T, true],
+    ['HERE = Path(__file__).resolve().parent\nSKILL = HERE.parent\nsys.path.insert(0, str(SKILL / "scripts"))\nimport x\n', F, T, true],
+    [H + 'SCRIPT = HERE.parent / "scripts" / "x.py"\nsys.path.insert(0, str(SCRIPT.parent))\nimport x\n', F, T, true],
+    [H + 'sys.path.insert(\n    0,\n    str(HERE.parent / "scripts"),\n)\nimport x\n', F, T, true],
+    // 伪造或指错
+    [`print("sys.path.insert(0, 'scripts')")\nimport x\n`, F, T, false], // 调用只在字符串里
+    ['flag = True  # sys.path.insert(0, "scripts")\nimport x\n', F, T, false], // 调用只在行尾注释里
+    ['sys.path.insert(0, "vendor")\nprint("scripts")\nimport x\n', F, T, false], // 加进去的是别的目录，目录名在别处
+    [H + 'sys.path.insert(0, str(HERE.parent / "tools"))\nLIB = HERE.parent / "scripts"\nimport x\n', F, T, false], // 赋了值但没传给 sys.path
+    [H + 'sys.path.insert(0, f"{HERE}/scripts")\nimport x\n', F, T, false], // f-string 不在白名单里，认不出就不算
+  ];
+  for (const [text, file, from, want] of cases) assert.equal(refersTo(text, file, from), want, `${file} ← ${from}: ${text}`);
+  // 同名模块：scripts/x.py 和 lib/x.py 都加进了 sys.path，import x 到底是哪个分不清，两个都不算；只加了一个的照常算
+  const both = H + 'sys.path.insert(0, str(HERE.parent / "scripts"))\nsys.path.append(str(HERE.parent / "lib"))\nimport x\n';
+  const files = [F, L, T];
+  assert.equal(refersTo(both, F, T, files), false);
+  assert.equal(refersTo(both, L, T, files), false);
+  const one = H + 'sys.path.insert(0, str(HERE.parent / "scripts"))\nLIB_DIR = HERE.parent / "lib"\nimport x\n';
+  assert.equal(refersTo(one, F, T, files), true);
+  assert.equal(refersTo(one, L, T, files), false, 'lib 没加进 sys.path，写着目录名也不算');
+});
+
+test('Python 并列布局只认白名单写法：嵌套路径、调用后才赋值、注释、续行字符串、缩进里的调用都不算（agent-kit#242 第 2 轮审查 AK242-P1-01）', () => {
+  const F = 'skills/foo/scripts/x.py', T = 'skills/foo/tests/test_x.py';
+  const H = 'HERE = Path(__file__).resolve().parent\n';
+  const cases = [
+    [H + 'sys.path.insert(0, str(HERE.parent / "vendor" / "scripts"))\nimport x\n', false], // 加的是 vendor/scripts，不是 scripts
+    [H + 'SKILL = HERE.parent / "vendor"\nsys.path.insert(0, str(SKILL / "scripts"))\nimport x\n', false], // 锚点变量里藏着别的目录
+    [H + 'SCRIPT_DIR = HERE.parent / "vendor"\nsys.path.insert(0, str(SCRIPT_DIR))\nSCRIPT_DIR = HERE.parent / "scripts"\nimport x\n', false], // 调用之后才赋成 scripts
+    [H + 'SCRIPT_DIR = HERE.parent / "vendor"  # "scripts"\nsys.path.insert(0, str(SCRIPT_DIR))\nimport x\n', false], // 目录名只在赋值行的注释里
+    ['message = "这是一段文本 \\\nsys.path.insert(0, \'scripts\')"\nimport x\n', false], // 反斜杠续行的字符串里
+    [H + 'def setUpModule():\n    sys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 缩进里的调用
+    [H + 'sys.path.insert(0, str(HERE.parent / "scripts"))\nsys.path.insert(0, os.environ["EXTRA"])\nimport x\n', false], // 还有认不出的调用
+    [H + 'SUB = pick_dir()\nsys.path.insert(0, str(HERE.parent / SUB / "scripts"))\nimport x\n', false], // 锚点里再拼一段
+    [H + 'from conftest import EXTRA\nsys.path.insert(0, str(HERE.parent / "scripts"))\nsys.path.insert(0, EXTRA)\nimport x\n', false], // 没赋过值的名字
+    [H + 'SCRIPT_DIR = HERE.parent / "scripts"\nsys.path.insert(0, str(SCRIPT_DIR))\nSCRIPT_DIR = HERE.parent / "vendor"\nimport x\n', true], // 调用前那次赋值才算
+    ['HERE = Path(__file__).resolve().parent\nsys.path.insert(0, str(HERE))\nsys.path.insert(0, os.path.join(HERE, "..", "scripts"))\nimport x\n', true],
+    [H + 'SCRIPT_DIR = HERE.parent / "scripts"  # 脚本目录\nsys.path.insert(0, str(SCRIPT_DIR))  # noqa\nimport x\n', true], // 行尾注释不影响正常写法
+  ];
+  for (const [text, want] of cases) assert.equal(refersTo(text, F, T), want, text);
+  // 嵌套目录里的同名模块、tests/ 自己里的同名模块：分不清 import 到的是哪个，不算
+  const nested = H + 'sys.path.insert(0, str(HERE.parent / "scripts"))\nsys.path.append(str(HERE.parent / "vendor" / "scripts"))\nimport x\n';
+  assert.equal(refersTo(nested, F, T, [F, T, 'skills/foo/vendor/scripts/x.py']), false);
+  const self = 'HERE = Path(__file__).resolve().parent\nsys.path.insert(0, str(HERE))\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n';
+  assert.equal(refersTo(self, F, T, [F, T]), true);
+  assert.equal(refersTo(self, F, T, [F, T, 'skills/foo/tests/x.py']), false);
+});
+
+test('Python 并列布局：锚点只认 __file__ 推出的两级，路径只许一段，调用要在括号外的模块顶层（agent-kit#242 第 3 轮审查 AK242-P1-01）', () => {
+  const F = 'skills/foo/scripts/x.py', T = 'skills/foo/tests/test_x.py';
+  const H = 'HERE = Path(__file__).resolve().parent\n';
+  const cases = [
+    [H + 'def setup():\n    (\nsys.path.insert(0, str(HERE.parent / "scripts"))\n    )\nimport x\n', false], // 函数体里的括号续行
+    [H + 'flag = False and \\\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 上一行反斜杠续行
+    [H + 'sys.path.insert(0, str(HERE.parent / ".." / "scripts"))\nimport x\n', false], // 多跳一级
+    [H + 'sys.path.insert(0, os.path.join(HERE, "..", "..", "scripts"))\nimport x\n', false],
+    [H + 'sys.path.insert(0, os.path.join(HERE.parent, "..", "scripts"))\nimport x\n', false], // join 的锚点要是 tests/ 本身
+    [H + 'sys.path.insert(0, os.path.join(HERE, "vendor", "scripts"))\nimport x\n', false], // join 中间那段要是 ..
+    [H + 'sys.path.insert(0, str(HERE.parent / "vendor/scripts"))\nimport x\n', false], // 一个字面量里写了两段
+    [H + 'sys.path.insert(0, str(HERE.parent / "../scripts"))\nimport x\n', false],
+    [H + 'SCRIPT_DIR = resolve_script_dir()\nsys.path.insert(0, SCRIPT_DIR)\nsys.path.append(str(HERE.parent / "scripts"))\nimport x\n', false], // 动态变量
+    [H + 'sys.path.insert(0, str(pick() / "scripts"))\nimport x\n', false], // 锚点是函数调用
+    ['HERE = Path.cwd()\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 锚点不是从 __file__ 推出来的
+    [H + 'sys.path.insert(0, str(HERE / "scripts"))\nimport x\n', false], // 锚点少一级：加的是 tests/scripts
+    ['import os\nsys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))\nimport x\n', true],
+    ['sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))\nimport x\n', true],
+  ];
+  for (const [text, want] of cases) assert.equal(refersTo(text, F, T), want, text);
+  // 动态路径先加进去、vendor 里有同名模块：认不出就整体不算
+  const dyn = H + 'SCRIPT_DIR = resolve_script_dir()\nsys.path.insert(0, SCRIPT_DIR)\nsys.path.append(str(HERE.parent / "scripts"))\nimport x\n';
+  assert.equal(refersTo(dyn, F, T, [F, T, 'skills/foo/vendor/x.py']), false);
+});
+
+test('Python 并列布局：导入要在 sys.path 调用之后，变量被别的方式重新绑定过就作废（agent-kit#242 第 4 轮审查 AK242-P1-01）', () => {
+  const F = 'skills/foo/scripts/x.py', T = 'skills/foo/tests/test_x.py';
+  const H = 'HERE = Path(__file__).resolve().parent\n';
+  const cases = [
+    [H + 'import x\nsys.path.insert(0, str(HERE.parent / "scripts"))\n', false], // 先 import 后加路径
+    [H + 'from x import main\nsys.path.insert(0, str(HERE.parent / "scripts"))\n', false],
+    [H + 'HERE /= "vendor"\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 增强赋值
+    [H + 'HERE, OTHER = Path("/tmp"), 1\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 元组赋值
+    [H + 'for HERE in [Path("/tmp")]:\n    pass\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 循环变量
+    [H + 'SCRIPT_DIR = HERE.parent / "scripts"\nSCRIPT_DIR /= "vendor"\nsys.path.insert(0, str(SCRIPT_DIR))\nimport x\n', false],
+    [H + 'IS_SET = HERE is not None\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', true], // 只在别的赋值右边读 HERE
+    [H + 'match Path("/tmp/vendor"):\n    case HERE:\n        pass\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // case 捕获模式
+    [H + 'match {"path": Path("/tmp")}:\n    case {"path": HERE}:\n        pass\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false],
+    [H + 'OTHER = HERE = Path("/tmp")\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 连续赋值
+    [H + 'OTHER = (HERE := Path("/tmp"))\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 赋值右边的 :=
+    [H + 'HERE.mkdir()\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 不认得的用法一律作废（保守）
+    [H + 'from test_helpers import *\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 通配符导入可能覆盖 HERE（第 6 轮）
+    ['from test_helpers import *\n' + H + 'sys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', true], // 通配符导入在赋值之前：不影响
+    [H + 'globals()["HERE"] = Path("/tmp")\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 名字只在字符串里
+    [H + 'from conftest import HERE\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 导入覆盖了 HERE
+    [H + 'import os, json\nfrom pathlib import PurePath as PP\n\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', true], // 普通导入、空行不影响
+    [H + 'setup_logging()\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 认不得的语句一律作废（保守）
+    [H + 'OTHER = 1; from test_helpers import *\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 分号接通配符导入（第 7 轮）
+    [H + 'OTHER = 1; from test_helpers import HERE\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 分号接显式导入
+    ['HERE = Path(__file__).resolve().parent; from test_helpers import *\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 锚点赋值行自己接分号
+    [H + 'sys.path.insert(0, str(HERE)); from test_helpers import *\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // sys.path 调用行接分号
+    [H + 'OTHER = HERE.parent  # a; b\nNOTE = "x; y"\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', true], // 注释、字符串里的分号不算
+    [H + 'import os\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x  # noqa: E402\n', true], // 别的模块先导入不影响
+  ];
+  for (const [text, want] of cases) assert.equal(refersTo(text, F, T), want, text);
+});
+
 test('认得各语言的测试文件，按文件名认被测模块', () => {
   for (const f of ['tests/a.test.mjs', 'src/a.spec.ts', 'test/helper.js', 'pkg/__tests__/x.jsx', 'hermes/tests/test_merge.py', 'a/b_test.py', 'x/y_test.go', 'AppTests.swift', 'tests/run.bats', 'src/__snapshots__/a.test.js.snap'])
     assert.ok(isTest(f), f);

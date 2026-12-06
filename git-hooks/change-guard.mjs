@@ -448,6 +448,141 @@ function scanImports(text, closeIsRegex) {
 const noExt = p => p.slice(0, p.length - path.posix.extname(p).length);
 const SPAWN = /\b(?:execFile|execFileSync|spawn|spawnSync|exec|execSync|fork)\s*\(|\bsubprocess\.\w+\s*\(/;
 const suffixLen = (a, b) => { let k = 0; while (k < a.length && k < b.length && a[a.length - 1 - k] === b[b.length - 1 - k]) k++; return k; };
+// Python 并列布局（agent-kit#241；#242 审查 AK242-P1-01）：<父>/tests/ 里的测试用 sys.path 把同级目录 <父>/<目录>/ 加进去再导入。
+// 只认白名单里的写法，认不出的一律不算（宁可拦下，不误放行）：
+//   调用：模块顶层的 sys.path.insert(下标, 路径) / sys.path.append(路径)：行首、不在任何括号里、上一行不是反斜杠续行；
+//         字符串、注释里的不算（pyScan 跨行认字符串，含反斜杠续行）。认不准生效范围的调用（缩进里、括号续行里）出现就整体不算。
+//   锚点：只认从 __file__ 推出来的两级。tests/：Path(__file__)[.resolve()].parent、os.path.dirname([os.path.abspath(]__file__)；
+//         <父>/：tests 锚点.parent、Path(__file__)[.resolve()].parents[1]。也可以是变量，取这次调用之前、模块顶层、最后一次单行
+//         赋值，右边要是同一级的锚点。
+//   路径：可外包一层 str(...)：tests 锚点本身；① <父> / "目录"；② os.path.join(tests, "..", "目录")；仓库根目录布局只写 "目录"；
+//         ③ 变量（右边是 ① ②）或 变量.parent（右边是 <父> / "目录" / "x.py"）。"目录" 必须正好一段，不能是 . 或 ..。
+//   变量：赋值之后、调用之前的每一行都要是认得的安全语句（空行、sys.path 调用、别的单行普通赋值、不带 * 的单行导入），否则旧值作废。
+//   代码里（字符串、注释以外）有分号的文件整个不认：一行里可能不止一条语句。
+// 返回：目标模块所在的同级目录被加进了 sys.path，而且加进去的其他目录（含 tests/）里没有同名模块；有认不出的调用也不算；
+//   导入这个模块的语句要在所有 sys.path 调用之后。exec、importlib、改 sys.modules 这类动态手段不在这道检查的防线内。
+function pyScan(text) {
+  // 字符串内容换成空白、# 注释去掉，换行保留；同时记下每个字符串字面量的位置和值。反斜杠续行的字符串跨行接着认
+  const out = text.split(''), lits = [];
+  for (let i = 0; i < text.length;) {
+    const c = text[i];
+    if (c === '#') { while (i < text.length && text[i] !== '\n') out[i++] = ' '; continue; }
+    if (c !== '"' && c !== "'") { i++; continue; }
+    let j = i + 1, value = '';
+    while (j < text.length && text[j] !== c && text[j] !== '\n') {
+      if (text[j] === '\\' && j + 1 < text.length) { if (text[j + 1] !== '\n') value += text[j + 1]; j += 2; continue; }
+      value += text[j++];
+    }
+    for (let k = i + 1; k < j && k < text.length; k++) if (out[k] !== '\n') out[k] = ' ';
+    lits.push({ start: i, end: j + 1, value });
+    i = j + 1;
+  }
+  return { skeleton: out.join(''), lits };
+}
+function siblingDirsOnPath(code, parent, files, file) {
+  const text = code.join('\n');
+  const { skeleton, lits } = pyScan(text);
+  // 分号能把几条语句塞进一行，逐行判断就看不全（赋值行、sys.path 调用行、锚点赋值行后面都能接 from x import *）：
+  // 字符串、注释以外出现分号，整个文件都不认
+  if (skeleton.includes(';')) return false;
+  // 一段源码换成「代码骨架 + 字面量占位 \u0001序号\u0002」，便于按写法匹配
+  const norm = (from, to) => {
+    let s = '', at = from;
+    for (const [n, l] of lits.entries()) {
+      if (l.start < from || l.end > to) continue;
+      s += skeleton.slice(at, l.start) + `\u0001${n}\u0002`;
+      at = l.end;
+    }
+    return (s + skeleton.slice(at, to)).trim();
+  };
+  const assigns = [...skeleton.matchAll(/^([A-Za-z_]\w*)[ \t]*=(?!=)([^\n]*)$/gm)]
+    .map(m => ({ name: m[1], at: m.index, rhs: norm(m.index + m[0].length - m[2].length, m.index + m[0].length) }));
+  // 赋值和这次调用之间的每一行都要是认得的「不会改它」的语句，否则旧值作废：空行（注释已去掉）、模块顶层的 sys.path 调用、
+  // 模块顶层单行普通赋值（右边没有别的等号和 :=、括号配平）、不带 * 也不绑定这个名字的单行 import / from-import。
+  // 其他任何语句（match/case、增强赋值、for/with/def、from x import *、globals()[...] = …、跨行表达式……）都可能改它。
+  // 白名单列「哪些行安全」，不列「怎么改」：改的写法列不全，名字也可能根本不出现在改它的那一行
+  const rebound = (name, from, to) => skeleton.slice(from, to).split('\n').slice(1).some(l => {
+    const word = new RegExp(`\\b${name}\\b`);
+    if (!l.trim() || /^sys\.path\.(?:insert|append)\s*\(/.test(l)) return false;
+    const m = l.match(/^([A-Za-z_]\w*)[ \t]*=(?!=)(.*)$/);
+    if (m) return /(?<![=!<>])=(?!=)|:=/.test(m[2]) || !balanced(m[2]); // 左边是它自己的不会落在这里：lastAssign 取的就是最后一次
+    const imp = /^(?:import[ \t]+[\w.]+(?:[ \t]+as[ \t]+\w+)?(?:[ \t]*,[ \t]*[\w.]+(?:[ \t]+as[ \t]+\w+)?)*|from[ \t]+[\w.]+[ \t]+import[ \t]+\w+(?:[ \t]+as[ \t]+\w+)?(?:[ \t]*,[ \t]*\w+(?:[ \t]+as[ \t]+\w+)?)*)[ \t]*$/;
+    return !imp.test(l) || word.test(l);
+  });
+  const lastAssign = (name, before) => {
+    const d = assigns.filter(x => x.name === name && x.at < before).pop();
+    return d && !rebound(name, d.at, before) ? d : undefined;
+  };
+  const balanced = s => [...s].reduce((d, ch) => (d < 0 ? d : d + (ch === '(') - (ch === ')')), 0) === 0;
+  const unwrap = e => { const m = e.match(/^str\(([\s\S]*)\)$/); return m && balanced(m[1]) ? m[1].trim() : e; };
+  const byVar = (e, before, test) => { // 变量：取调用之前、模块顶层最后一次单行赋值，右边要满足 test
+    const d = /^[A-Za-z_]\w*$/.test(e) && lastAssign(e, before);
+    return Boolean(d) && balanced(d.rhs) && test(d.rhs, d.at);
+  };
+  // 锚点只认从 __file__ 推出来的两级：测试所在目录（tests/）和它的上一级（<父>/）
+  const testsDir = (e, before) => /^(?:(?:pathlib\.)?Path\(__file__\)(?:\.resolve\(\))?\.parent|os\.path\.dirname\((?:os\.path\.(?:abs|real)path\()?__file__\)?\))$/.test(e)
+    && balanced(e) || byVar(e, before, testsDir);
+  const parentDir = (e, before) => /^(?:pathlib\.)?Path\(__file__\)(?:\.resolve\(\))?\.parents\[1\]$/.test(e)
+    || (/\.parent$/.test(e) && testsDir(e.slice(0, -'.parent'.length), before)) || byVar(e, before, parentDir);
+  const lit = s => { const m = s.match(/^\u0001(\d+)\u0002$/); return m ? lits[Number(m[1])].value : null; };
+  const oneDir = v => (v && /^[^/\\]+$/.test(v) && v !== '.' && v !== '..' ? v : null);
+  // 写法 ① <父> / "目录"、② os.path.join(tests, "..", "目录")、只写 "目录"（仓库根目录布局）；fileToo 时 ① 后面多一段 "x.py"
+  const shape = (expr, before, fileToo) => {
+    const e = unwrap(expr);
+    let m = e.match(fileToo ? /^(.+?)\s*\/\s*(\u0001\d+\u0002)\s*\/\s*(\u0001\d+\u0002)$/ : /^(.+?)\s*\/\s*(\u0001\d+\u0002)$/);
+    if (m && parentDir(m[1].trim(), before)) {
+      if (fileToo && !/^[\w.-]+\.py$/.test(lit(m[3]) || '')) return null;
+      return oneDir(lit(m[2]));
+    }
+    if (fileToo) return null;
+    m = e.match(/^os\.path\.join\(([^,\u0001]+),\s*(\u0001\d+\u0002)\s*,\s*(\u0001\d+\u0002)\s*,?\s*\)$/);
+    if (m && lit(m[2]) === '..' && testsDir(m[1].trim(), before)) return oneDir(lit(m[3]));
+    return parent === '.' ? oneDir(lit(e)) : null;
+  };
+  // 一次调用加进去的目录：同级目录名，'tests' 表示测试所在目录，null 表示认不出
+  const dirOf = (expr, before) => {
+    const e = unwrap(expr);
+    if (testsDir(e, before)) return 'tests';
+    const direct = shape(e, before, false);
+    if (direct) return direct;
+    const v = e.match(/^([A-Za-z_]\w*)(\.parent)?$/);
+    const d = v && lastAssign(v[1], before);
+    if (!d || !balanced(d.rhs)) return null;
+    return shape(d.rhs, d.at, Boolean(v[2]));
+  };
+  const dirs = new Set();
+  let lastCall = -1;
+  for (const call of skeleton.matchAll(/\bsys\.path\.(insert|append)\s*\(/g)) {
+    // 模块顶层：行首、不在任何括号里、上一行不是反斜杠续行；缩进里、括号续行里、同一行前面还有别的，都认不准生效范围
+    const before = skeleton.slice(0, call.index);
+    const depth0 = [...before].reduce((d, ch) => d + ('([{'.includes(ch)) - (')]}'.includes(ch)), 0);
+    if ((call.index > 0 && before.at(-1) !== '\n') || depth0 !== 0 || /\\[ \t]*\n$/.test(before)) return false;
+    const open = call.index + call[0].length - 1;
+    let depth = 0, close = -1, comma = -1;
+    for (let k = open; k < skeleton.length; k++) {
+      if (skeleton[k] === '(') depth++;
+      else if (skeleton[k] === ')' && --depth === 0) { close = k; break; }
+      else if (skeleton[k] === ',' && depth === 1 && comma < 0) comma = k;
+    }
+    if (close < 0 || (call[1] === 'insert' && comma < 0)) return false;
+    let expr = norm(call[1] === 'insert' ? comma + 1 : open + 1, close);
+    if (expr.endsWith(',')) expr = expr.slice(0, -1).trim();
+    const dir = dirOf(expr, call.index);
+    if (dir === null) return false;
+    dirs.add(dir);
+    lastCall = call.index;
+  }
+  const sibling = path.posix.basename(path.posix.dirname(file));
+  if (!dirs.has(sibling)) return false;
+  // 导入要在所有 sys.path 调用之后：先 import 后加路径，导入的不一定是这个模块（已加载的不会因为路径变了重新导入）
+  const mod = path.posix.basename(file, '.py');
+  const firstImport = skeleton.search(new RegExp(`^[ \\t]*(?:import[ \\t][^\\n]*\\b${mod}\\b|from[ \\t]+${mod}\\b)`, 'm'));
+  if (firstImport >= 0 && firstImport < lastCall) return false;
+  const base = path.posix.basename(file);
+  const at = d => (parent === '.' ? `${d}/${base}` : `${parent}/${d}/${base}`);
+  return ![...dirs].some(d => d !== sibling && files.includes(at(d)));
+}
+
 export function refersTo(text, file, from, files = [file], aliases = []) {
   const ext = path.extname(file);
   const lines = text.split('\n').filter(l => !COMMENT.test(l));
@@ -494,9 +629,13 @@ export function refersTo(text, file, from, files = [file], aliases = []) {
       }
       const parts = name.split('.');
       if (parts.length > mod.length || parts.join('/') !== mod.slice(-parts.length).join('/')) return false;
-      // 只写了一段（import price）：测试要在这个模块所在目录或它的子目录里（同目录或 tests/ 子目录，靠 sys.path 导入）
-      return parts.length >= 2 || dir === '.' || fromDir === dir || fromDir.startsWith(`${dir}/`);
+      // 只写了一段（import price）：测试要在这个模块所在目录或它的子目录里（同目录或 tests/ 子目录，靠 sys.path 导入），
+      // 或者是并列布局（agent-kit#241）：测试直接在 <父>/tests/ 下、模块在 <父>/<同级目录>/ 下，测试里真实的 sys.path 调用
+      // 把那个同级目录加了进去（见 siblingDirsOnPath；my-skills 的 skills/<名字>/tests/ 与 scripts/ 就是这样）
+      return parts.length >= 2 || dir === '.' || fromDir === dir || fromDir.startsWith(`${dir}/`) || siblingOnPath;
     };
+    const siblingOnPath = path.posix.basename(fromDir) === 'tests' && path.posix.dirname(fromDir) === path.posix.dirname(dir)
+      && siblingDirsOnPath(code, path.posix.dirname(fromDir), files, file);
     return code.some(l => {
       const m = l.match(/^\s*from\s+([\w.]+)\s+import\s+(.+)$/);
       if (m) return hit(m[1]) || m[2].split(',').some(n => hit(`${m[1]}${m[1].endsWith('.') ? '' : '.'}${n.trim().split(/\s+/)[0].replace(/[()]/g, '')}`));
