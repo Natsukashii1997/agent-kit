@@ -661,3 +661,13 @@
 - 出现过的项目：未核实（借鉴条目）。
 - 升级：〔提醒〕未升级：判断题，机器判不了。
 - 触发：无（判断题，没有可靠的词）
+
+## G-50 给人用的常驻 launchd 服务没写 ProcessType，机器一忙就超时（2026-12-05 提升）
+
+- 现象：本机网页服务装成 launchd 常驻后，整机负载一高（别的应用占满 CPU），页面里的查询全部超时。（全文见归档）
+- 根因：plist 没写 `ProcessType` 时，launchd 对任务施加轻度限流（CPU 和磁盘带宽，等同 `Standard`，见 `man launchd.plist`）。（全文见归档）
+- 正确做法：给人用、要即时出结果的常驻服务（本机网页、工作台）在 plist 顶层写 `<key>ProcessType</key><string>Interactive</string>`，装完用 `launchctl print gui/<uid>/<label>` 看到 `spawn type = interactive` 再算装好。代价是它干活时不再让着别的应用，所以只给「活都由人触发、慢到超时就不能用」的服务写；纯后台定时任务留默认或写 `Background`。`Adaptive` 按 XPC 连接活跃程度切换档位，普通 HTTP 服务不走 XPC，用了等于一直在后台档（按手册推断，未实测）。
+- 来源：personal-ai-os L-06（证据见归档）
+- 出现过的项目：personal-ai-os（工作台，已修）。本机另有常驻网页服务同样没写：`cn.github-tidings.web`、`cn.niuma-home.server`、`cn.personal-ai-workbench.server`。
+- 升级：〔提醒〕未升级。更高一层可做〔体检〕：my-skills `automation-checkup` 对常驻网页服务查 plist 有没有 `ProcessType`；要先有一份「哪些服务是给人用的」名单，这次没做。personal-ai-os 本项目已〔机检〕（`tests/workbench-service.test.mjs` 断言模板根字典里有这一项）。
+- 触发（改文件）：`<key>KeepAlive</key>`、`ProcessType`
