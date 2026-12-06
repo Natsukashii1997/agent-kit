@@ -457,7 +457,7 @@ const suffixLen = (a, b) => { let k = 0; while (k < a.length && k < b.length && 
 //         赋值，右边要是同一级的锚点。
 //   路径：可外包一层 str(...)：tests 锚点本身；① <父> / "目录"；② os.path.join(tests, "..", "目录")；仓库根目录布局只写 "目录"；
 //         ③ 变量（右边是 ① ②）或 变量.parent（右边是 <父> / "目录" / "x.py"）。"目录" 必须正好一段，不能是 . 或 ..。
-//   变量：赋值之后、调用之前，名字只许出现在别的单行普通赋值的右边或 sys.path 调用里，出现在其他地方旧值作废。
+//   变量：赋值之后、调用之前的每一行都要是认得的安全语句（空行、sys.path 调用、别的单行普通赋值、不带 * 的单行导入），否则旧值作废。
 // 返回：目标模块所在的同级目录被加进了 sys.path，而且加进去的其他目录（含 tests/）里没有同名模块；有认不出的调用也不算；
 //   导入这个模块的语句要在所有 sys.path 调用之后。exec、importlib、改 sys.modules 这类动态手段不在这道检查的防线内。
 function pyScan(text) {
@@ -493,14 +493,17 @@ function siblingDirsOnPath(code, parent, files, file) {
   };
   const assigns = [...skeleton.matchAll(/^([A-Za-z_]\w*)[ \t]*=(?!=)([^\n]*)$/gm)]
     .map(m => ({ name: m[1], at: m.index, rhs: norm(m.index + m[0].length - m[2].length, m.index + m[0].length) }));
-  // 赋值和这次调用之间，名字只许出现在两种认得的「只读」位置：模块顶层的单行普通赋值的右边（右边没有别的等号、没有 :=），
-  // 和模块顶层的 sys.path 调用。出现在其他任何地方（增强赋值、元组赋值、for/with/import/def、match/case、:=、方法调用、
-  // 跨行表达式……）一律当作可能重新绑定过，旧值作废。白名单列「怎么读」，不列「怎么改」：改的语法列不全
+  // 赋值和这次调用之间的每一行都要是认得的「不会改它」的语句，否则旧值作废：空行（注释已去掉）、模块顶层的 sys.path 调用、
+  // 模块顶层单行普通赋值（右边没有别的等号和 :=、括号配平）、不带 * 也不绑定这个名字的单行 import / from-import。
+  // 其他任何语句（match/case、增强赋值、for/with/def、from x import *、globals()[...] = …、跨行表达式……）都可能改它。
+  // 白名单列「哪些行安全」，不列「怎么改」：改的写法列不全，名字也可能根本不出现在改它的那一行
   const rebound = (name, from, to) => skeleton.slice(from, to).split('\n').slice(1).some(l => {
-    if (!new RegExp(`\\b${name}\\b`).test(l)) return false;
-    if (/^sys\.path\.(?:insert|append)\s*\(/.test(l)) return false;
+    const word = new RegExp(`\\b${name}\\b`);
+    if (!l.trim() || /^sys\.path\.(?:insert|append)\s*\(/.test(l)) return false;
     const m = l.match(/^([A-Za-z_]\w*)[ \t]*=(?!=)(.*)$/);
-    return !(m && m[1] !== name && !/(?<![=!<>])=(?!=)|:=/.test(m[2]));
+    if (m) return /(?<![=!<>])=(?!=)|:=/.test(m[2]) || !balanced(m[2]); // 左边是它自己的不会落在这里：lastAssign 取的就是最后一次
+    const imp = /^(?:import[ \t]+[\w.]+(?:[ \t]+as[ \t]+\w+)?(?:[ \t]*,[ \t]*[\w.]+(?:[ \t]+as[ \t]+\w+)?)*|from[ \t]+[\w.]+[ \t]+import[ \t]+\w+(?:[ \t]+as[ \t]+\w+)?(?:[ \t]*,[ \t]*\w+(?:[ \t]+as[ \t]+\w+)?)*)[ \t]*$/;
+    return !imp.test(l) || word.test(l);
   });
   const lastAssign = (name, before) => {
     const d = assigns.filter(x => x.name === name && x.at < before).pop();
