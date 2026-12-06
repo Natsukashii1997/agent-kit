@@ -56,6 +56,8 @@ class ContextHandoff(unittest.TestCase):
             self.assertIn("不是硬性要求", part, where)
             self.assertIn("明确授权本任务无人托管", part, where)
             self.assertIn("原地接着做", part, where)
+            self.assertIn("不另发消息", part, where)  # 无人托管时不另发飞书或别的消息
+            self.assertNotIn("不要问我任何问题", part, where)  # 授权要明确，不拿随口一句当授权（#243 审查 P1-02、P1-03）
             self.assertIn("明显在当前上下文里做得完", part, where)
             self.assertIn("最近的干净断点", part, where)
             self.assertNotIn("不中途停", part, where)
