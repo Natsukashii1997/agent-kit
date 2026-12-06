@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { asksReply, asksReplyBeyondStart, closing, hasWrapTool, judge, lastTurn, LOG_FILE, OFF_FILE, run } from '../hooks/wrapup-guard.mjs';
+import { asksReply, asksReplyBeyondStart, basisProblem, closing, hasWrapTool, judge, lastTurn, ledgerEntries, LEDGER_FILE, LOG_FILE, OFF_FILE, run } from '../hooks/wrapup-guard.mjs';
 
 const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'wrapup-guard.mjs');
 const WRAP = 'mcp__ccd_turn__wrap_up';
@@ -223,7 +223,7 @@ test('整个钩子：要补时输出 block 和补法，记一行；stop_hook_act
   assert.match(res.reason, /mcp__ccd_turn__wrap_up/);
   assert.match(res.reason, /收尾三项/);
   const logged = fs.readFileSync(path.join(dir, LOG_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-  assert.deepEqual(logged.map(l => [l.session, l.status, l.verdict]), [['s-1', '等你决定', 'block']]);
+  assert.deepEqual(logged.map(l => [l.session, l.status, l.verdict]), [['s-1', '等你决定', 'block:no-buttons-no-basis']]);
   assert.ok(!JSON.stringify(logged).includes('正文'), '记录不写正文');
 
   const again = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'Stop', session_id: 's-1', transcript_path: transcript, stop_hook_active: true }), encoding: 'utf8', env });
@@ -250,5 +250,106 @@ test('关掉开关、记录读不到、输入坏了：都静默放行', () => {
   assert.equal(bad.status, 0);
   assert.equal(bad.stdout, '');
   assert.ok(!fs.existsSync(path.join(dir, LOG_FILE)), '没判出状态词的不记');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('问你的依据（#211）：类别要在名单里，依据要能核对；锁定内容要日期和登记项名字并对得上登记表，品味要标明的预览链接', () => {
+  assert.match(basisProblem('回复「合并」'), /没有「问你的依据/);
+  assert.match(basisProblem('回复「合并」。问你的依据：技术选型｜两种写法都行'), /不在名单里/);
+  assert.match(basisProblem('回复「删」。问你的依据：硬清单｜删'), /依据太短/);
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜侧栏按钮的说法'), /日期/);
+  assert.match(basisProblem('回复「方案 A」。问你的依据：品味｜三版你挑一个'), /预览：链接/);
+  assert.match(basisProblem('回复「方案 A」。问你的依据：品味｜参考了 https://example.com/blog 的做法'), /预览：链接/, '不相干的链接不算预览');
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04 侧栏按钮的说法'), /登记项名字/, '只有日期、没有登记项名字');
+  const decided = '| 日期 | 定了什么 |\n| 2026-11-04 | 侧栏按钮的说法：「回这句话」 |\n| 2026-11-09 | 首页空状态 |';
+  assert.equal(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04「侧栏按钮的说法」', { decided }), 'ok');
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-05「侧栏按钮的说法」', { decided }), /找不到 2026-11-05 且含「侧栏按钮的说法」/, '日期对不上登记表');
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04「首页空状态」', { decided }), /找不到/, '名字和日期不在同一行');
+  assert.equal(basisProblem('回复「改」。问你的依据：锁定内容｜未登记，2026-11-20 你在对话里定的「导出只留 PDF」', { decided }), 'ok');
+  // 第 3 轮（AK215-P2-02）：登记表里明明有的不能写「未登记」；「未登记」要写在哪定的；登记表读不出不能当成没有
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜未登记，2026-12-02「侧栏按钮的说法」在对话里定的', { decided }), /不能写「未登记」/);
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜未登记，2026-11-20「导出只留 PDF」', { decided }), /要写在哪定的/);
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04「侧栏按钮的说法」', { decided: false }), /读不出，没法核对/);
+  // 第 4 轮：英文来源词整词匹配，preview 里的 pr、currently 里的 current 不算来源
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜未登记，2026-12-02「导出只留 PDF」，我在 preview 页面里看到的', { decided }), /要写在哪定的/);
+  assert.match(basisProblem('回复「改」。问你的依据：锁定内容｜未登记，2026-12-02「导出只留 PDF」，currently in use', { decided }), /要写在哪定的/);
+  for (const src of ['PR #12 里定的', '见 issue 里的结论', 'CURRENT.md 主线里写着', 'Vault 笔记里记的', '你在邮件里定的', '在agent-kit的PR里定的'])
+    assert.equal(basisProblem(`回复「改」。问你的依据：锁定内容｜未登记，2026-12-02「导出只留 PDF」，${src}`, { decided }), 'ok', src);
+  assert.equal(basisProblem('回复「删」。问你的依据：硬清单｜删除 niuma-home 线上库里 2025 年的日报记录'), 'ok');
+  assert.equal(basisProblem('回复「改」。问你的依据：锁定内容｜2026-11-04「侧栏按钮的说法」'), 'ok', '项目没有登记表时只查写法');
+  assert.equal(basisProblem('回复「方案 A」。问你的依据：品味｜预览：https://claude.ai/artifact/abc'), 'ok');
+  assert.equal(basisProblem('回复「方案 A」。问你的依据：品味｜三张飞书卡片已私发'), 'ok');
+  assert.equal(basisProblem('回复「已登录」。**问你的依据**：本人操作｜登录飞书开放平台后台'), 'ok');
+});
+
+test('整个钩子（#211）：带了按钮框但没有依据也拦一次；依据合格放行', () => {
+  const withButtons = next => [user('x'), buttons(), result('u-wrap'), said(close('等你决定', next))];
+  const go = records => {
+    const { dir, transcript, env } = setup(records);
+    const res = run({ session_id: 's-b', transcript_path: transcript }, env);
+    const logged = fs.readFileSync(path.join(dir, LOG_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l).verdict);
+    fs.rmSync(dir, { recursive: true, force: true });
+    return { res, logged };
+  };
+  const bare = go(withButtons('回复「合并」'));
+  assert.equal(bare.res.decision, 'block');
+  assert.match(bare.res.reason, /代你定：做了什么｜因为：为什么｜撤回：怎么撤/);
+  assert.match(bare.res.reason, /缺依据不等于可以直接做/);
+  assert.match(bare.res.reason, /五条里有一条答不上来：不做这个动作/);
+  assert.deepEqual(bare.logged, ['block:no-basis']);
+  const ok = go(withButtons('回复「删」。问你的依据：硬清单｜删除线上库里 2025 年的日报记录'));
+  assert.deepEqual([ok.res, ok.logged], [null, ['pass:has-buttons']]);
+  const noAsk = go([user('x'), said(close('后台进行中', '我接着做'))]);
+  assert.deepEqual([noAsk.res, noAsk.logged], [null, ['pass:not-needed']]);
+});
+
+test('代你定的账本（#211）：答复里的「代你定」行入账，缺因为或撤回的不入；不要求有收尾状态', () => {
+  const text = '做完了。\n\n- 代你定：缓存改用内存表｜因为：数据量小，少一个依赖｜撤回：git revert abc123｜守着：全量测试｜证据：agent-kit#9\n- 代你定：顺手删了旧脚本｜因为：没人引用\n代你定: 日志按天切 | 因为: 好查 | 撤回: 改回配置里的 rotate';
+  assert.deepEqual(ledgerEntries(text), [
+    { what: '缓存改用内存表', why: '数据量小，少一个依赖', undo: 'git revert abc123', guard: '全量测试', evidence: 'agent-kit#9' },
+    { what: '日志按天切', why: '好查', undo: '改回配置里的 rotate' },
+  ]);
+  const { dir, transcript, env } = setup([user('x'), said(text)]);
+  assert.equal(run({ session_id: 's-l', cwd: '/w/proj', transcript_path: transcript }, env), null);
+  const rows = fs.readFileSync(path.join(dir, LEDGER_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepEqual(rows.map(r => [r.session, r.cwd, r.what]), [['s-l', '/w/proj', '缓存改用内存表'], ['s-l', '/w/proj', '日志按天切']]);
+  // 被拦下后补发的那一轮（stop_hook_active）也记账；同一会话同一件事不重复记，别的会话的同名事照记
+  assert.equal(run({ session_id: 's-l', cwd: '/w/proj', transcript_path: transcript, stop_hook_active: true }, env), null);
+  assert.equal(run({ session_id: 's-m', cwd: '/w/proj', transcript_path: transcript, stop_hook_active: true }, env), null);
+  const after = fs.readFileSync(path.join(dir, LEDGER_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l).session);
+  assert.deepEqual(after, ['s-l', 's-l', 's-m', 's-m']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('压缩摘要和只给人看的记录不算新一轮（AK215-P2-03）：轮次编号不变，同一件事不重复记', () => {
+  const line = '代你定：缓存改用内存表｜因为：少一个依赖｜撤回：git revert abc';
+  const before = [user('一件事', { uuid: 'turn-1' }), said(line)];
+  const after = [...before, user('（压缩后的摘要）', { isCompactSummary: true, uuid: 'sum-1' }), user('（只给人看）', { isVisibleInTranscriptOnly: true, uuid: 'vis-1' }), said(line, 'm-2')];
+  assert.equal(lastTurn(lines(after)).id, 'turn-1');
+  const { dir, transcript, env } = setup(before);
+  run({ session_id: 's-c', cwd: '/w/proj', transcript_path: transcript }, env);
+  fs.writeFileSync(transcript, lines([snapshot, ...after]).join('\n'));
+  run({ session_id: 's-c', cwd: '/w/proj', transcript_path: transcript }, env);
+  const rows = fs.readFileSync(path.join(dir, LEDGER_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepEqual(rows.map(r => r.turn), ['turn-1']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('账本的幂等键是会话加轮次（AK215-P2-03）：同一轮被拦后重发不重复记，后面的轮里再定一次同名的事照记', () => {
+  const line = '代你定：缓存改用内存表｜因为：少一个依赖｜撤回：git revert abc';
+  const first = [user('第一件事', { uuid: 'turn-1' }), said(line)];
+  // 钩子拦下后的提示是 isMeta 的 user 记录，不算新一轮；会话原样重发
+  const replay = [...first, user('Stop hook feedback: …', { isMeta: true, uuid: 'meta-1' }), said(line, 'm-2')];
+  const later = [...replay, user('第二件事', { uuid: 'turn-2' }), said(line, 'm-3')];
+  const { dir, transcript, env } = setup(first);
+  const stop = (records, extra = {}) => {
+    fs.writeFileSync(transcript, [snapshot, ...records].map(r => JSON.stringify(r)).join('\n'));
+    run({ session_id: 's-t', cwd: '/w/proj', transcript_path: transcript, ...extra }, env);
+  };
+  stop(first);
+  stop(replay, { stop_hook_active: true });
+  stop(later);
+  const rows = fs.readFileSync(path.join(dir, LEDGER_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepEqual(rows.map(r => r.turn), ['turn-1', 'turn-2']);
   fs.rmSync(dir, { recursive: true, force: true });
 });

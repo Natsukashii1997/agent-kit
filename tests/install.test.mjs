@@ -102,7 +102,7 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.ok(!fs.existsSync(path.join(state, 'runtime', 'hooks', 'session-organize-once', '__pycache__')));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(organizeDir, 'config.json'), 'utf8')), JSON.parse(fs.readFileSync(new URL('../config/session-organize-once.example.json', import.meta.url), 'utf8')), '没有旧配置时拷示例');
   const cmds = after.hooks.PreToolUse.flatMap(g => g.hooks);
-  assert.ok(cmds.every(h => h.command.includes(path.join(state, 'runtime', 'hooks')) && h.timeout === 10));
+  assert.ok(cmds.every(h => h.command.includes(path.join(state, 'runtime', 'hooks')) && h.timeout === (h.command.includes('guard-git.mjs') ? 30 : 10)), '合并前核对要读 PR、重算改动，guard-git 给 30 秒');
   assert.ok(fs.existsSync(path.join(state, 'runtime', 'LESSONS.md')));
   assert.ok(fs.existsSync(path.join(state, 'runtime', 'hooks', 'lib', 'common.mjs')));
   assert.equal(fs.readdirSync(path.dirname(settings)).filter(f => f.includes('bak')).length, 0, '备份不留在 ~/.claude 里');

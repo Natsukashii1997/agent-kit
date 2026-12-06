@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build, summarizeHits } from '../tools/weekly-review.mjs';
+
+// 整份材料的第 9 节默认读本机会话记录（很大，CI 上也没有）：测试一律指到空目录，要测这一节的自己传 sessionsRoot
+process.env.AGENT_KIT_SESSIONS_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-sessions-'));
 
 test('提醒统计：只算近 7 天，真正提醒和关键词匹配分开写，按提醒次数排，附项目名（和 doctor 同口径）', () => {
   const now = Date.parse('2026-11-05T12:00:00Z');
@@ -26,8 +30,17 @@ test('提醒统计：只算近 7 天，真正提醒和关键词匹配分开写�
 
 test('生成整份材料', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-'));
-  const { text } = build({ dir, now: Date.parse('2026-11-05T12:00:00Z') });
+  const sessionsRoot = path.join(dir, 'sessions');
+  fs.mkdirSync(path.join(sessionsRoot, 'p'), { recursive: true });
+  fs.writeFileSync(path.join(sessionsRoot, 'p', 's.jsonl'), [
+    { type: 'assistant', uuid: 'a1', timestamp: '2026-11-03T02:00:00Z', message: { content: [{ type: 'text', text: '**当前状态**：〔等你决定〕x\n**下一步**：回复『合并』' }] } },
+    { type: 'user', uuid: 'u1', timestamp: '2026-11-03T02:30:00Z', origin: { kind: 'human' }, message: { content: '合并' } },
+  ].map(r => JSON.stringify(r)).join('\n'));
+  // 项目目录给空的：不扫本机真实仓库（第 6、7 节逐个仓库读提交记录，慢而且结果随本机变）
+  const { text } = build({ dir, now: Date.parse('2026-11-05T12:00:00Z'), workRoot: dir, sessionsRoot });
+  assert.match(text, /## 9\. 卡在常浩那里\n\n他回过话的等待 1 次（每天 0\.1 次），合计等了 0\.5 小时/);
   assert.match(text, /^# 每周整理输入（2026-11-05）/);
+  assert.match(text, /## 8\. 改坏已有功能\n\n近 7 天（按作者时间），0 个仓库的 main/);
   assert.match(text, /## 1\. agent-kit 自检/);
   assert.match(text, /## 2\. 近 7 天全局坑提醒/);
   assert.match(text, /session-retro/);
@@ -394,4 +407,57 @@ test('同一处修到第三次：真实 git 仓库里跑一遍，按次数排，
   const empty = summarizeHotspots(fs.mkdtempSync(path.join(os.tmpdir(), 'wr-hot-empty-')), now).join('\n');
   assert.match(empty, /扫了 0 个仓库/);
   assert.match(empty, /没有被修复类提交改过 3 次以上的文件/);
+});
+
+// 改坏已有功能（agent-kit#210）：修复改的是近 30 天另一次改动替换掉原有代码写下的行，才算改坏已有功能；新功能自己的 bug 不算
+test('改坏率：回滚和「修复改的是别人重写过的旧代码」都算，新功能自己的 bug、隔太久的不算', async t => {
+  const { breakageOf, summarizeBreakage, summarizeGuard } = await import('../tools/weekly-review.mjs');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'weekly-break-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const dir = path.join(work, 'shop');
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  const day = 864e5, now = Date.parse('2026-12-02T12:00:00Z');
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, encoding: 'utf8', env });
+  const commit = (msg, daysAgo) => {
+    const at = new Date(now - daysAgo * day).toISOString();
+    git('add', '-A');
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', msg], { cwd: dir, env: { ...env, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } });
+    return git('rev-parse', 'HEAD').trim();
+  };
+  const w = (f, s) => fs.writeFileSync(path.join(dir, f), s);
+  git('init', '-q', '-b', 'main');
+  w('src/a.js', 'const a = 1;\nconst b = 2;\nconst c = 3;\n');
+  commit('feat: 原有功能', 90);
+  w('src/a.js', 'const a = 10;\nconst b = 2;\nconst c = 3;\n');
+  const x = commit('refactor: 重写 a', 5); // 替换了原有的第 1 行
+  w('src/a.js', 'const a = 11;\nconst b = 2;\nconst c = 3;\nconst d = 4;\n');
+  commit('fix: a 算错了\n\n同类：无', 3); // 改的是 x 重写过的旧代码 → 改坏已有功能
+  w('src/a.js', 'const a = 11;\nconst b = 2;\nconst c = 3;\nconst d = 5;\n');
+  commit('修：d 写错了\n\n同类：无', 2); // d 是新功能自己写的（新加的行）→ 不算
+  w('src/a.js', 'const a = 11;\nconst b = 20;\nconst c = 3;\nconst d = 5;\n');
+  commit('fix: b 早就错了\n\n同类：无', 1); // b 是 90 天前写的 → 不算
+  w('tests_note.md', 'x\n');
+  commit('Revert "feat: 某次上线"', 1);
+  w('src/a.js', 'const a = 11;\nconst b = 20;\nconst c = 3;\nconst d = 5;\nconst e = 6;\n');
+  commit('feat: 新加 e', 1); // 只新加，不算进分母
+  w('src/a.js', 'const a = 11;\nconst b = 20;\nconst c = 3;\nconst d = 5;\n');
+  commit('Revert "feat: 新加 e"', 0.5); // 动了代码的回滚：算回滚，也算进分母
+
+  const run = (d, args) => {
+    try { return { code: 0, stdout: execFileSync('git', ['-C', d, ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] }) }; } catch (e) { return { code: e.status ?? 1, stdout: '' }; }
+  };
+  const r = breakageOf(dir, now - 7 * day, now, run);
+  assert.equal(r.changed, 5, '分母：x、三次修复、撤回 e（都删改了已有代码）；只动文档的回滚、新加 e 不算');
+  assert.deepEqual(r.reverts.map(c => c.subject), ['Revert "feat: 新加 e"'], '只动文档的回滚不算');
+  assert.deepEqual(r.regressions.map(g => `${g.fix.subject.split('\n')[0]} ← ${g.culprits.map(c => c.hash).join(',')}`), [`fix: a 算错了 ← ${x}`]);
+
+  const state = path.join(work, 'state');
+  fs.mkdirSync(path.join(state, 'change-guard'), { recursive: true });
+  const ev = (e, ago) => JSON.stringify({ time: new Date(now - ago * day).toISOString(), ...e });
+  fs.writeFileSync(path.join(state, 'change-guard', 'events.jsonl'), [ev({ event: 'untested-blocked' }, 1), ev({ event: 'reviewed', items: 3, failed: 1 }, 2), ev({ event: 'merge-denied' }, 1), ev({ event: 'merge-checked' }, 1), ev({ event: 'untested-blocked' }, 30), ''].join('\n'));
+  assert.equal(summarizeGuard(state, now), '机器兜底近 7 天的记录：推送拦下没有测试保护的大改 1 次；送审 1 次、3 项，不通过 1 项，送审没成 0 次；合并核对 2 次，拦下 1 次。');
+  const text = summarizeBreakage(work, now, { git: run, dir: state }).join('\n');
+  assert.match(text, /1 个仓库的 main：改动了已有代码的提交 5 次；回滚 1 次，事后修复改坏已有功能 1 次，改坏率 40\.0%/);
+  assert.match(text, /- shop 修复 `[0-9a-f]{7}`「fix: a 算错了」改的是 `[0-9a-f]{7}`「refactor: 重写 a」重写过的旧代码/);
 });
