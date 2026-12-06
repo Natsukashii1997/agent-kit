@@ -668,10 +668,12 @@ test('安装锁并发（#141 审查 P1-04）：20 个进程同一 home、各用�
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
   const xdg = await race(Array.from({ length: 20 }, (_, i) => [home, { XDG_STATE_HOME: path.join(home, `xdg-${i}`) }, 'linux']));
   assert.equal(xdg.filter(r => r.out === 'GOT').length, 1, xdg.map(brief).join(' / '));
+  assert.equal(xdg.filter(r => r.out === 'NO').length, 19, xdg.map(brief).join(' / '));
   const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-codex-'));
   const homes = Array.from({ length: 20 }, () => fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-')));
   const cx = await race(homes.map(h => [h, { CODEX_HOME: shared, AGENT_KIT_STATE_DIR: path.join(h, 'state') }, 'darwin']));
   assert.equal(cx.filter(r => r.out === 'GOT').length, 1, cx.map(brief).join(' / '));
+  assert.equal(cx.filter(r => r.out === 'NO').length, 19, cx.map(brief).join(' / '));
 });
 
 test('安装锁并发（#141 审查 P1-04）：20 个进程同时抢一把锁，只有一个拿到', async () => {
@@ -724,8 +726,11 @@ test('安装前核对版本（#141 审查 P1-03）：本地 main 和 GitHub 上�
 });
 
 test('收子进程输出等输出流读完（#230）：进程先退出、输出后到也收得到；退出码和报错带进说明', async () => {
-  // 子进程派个孙进程晚一点再写：子进程先退出（exit 先到），孙进程还拿着输出管道
-  const late = await collect(spawn('sh', ['-c', '(sleep 0.3; echo LATE) & exit 0']));
+  // 子进程派个孙进程：等到测试看见子进程 exit 才放行写 LATE，所以一定是子进程先退出、孙进程还拿着输出管道，不靠睡多久碰运气
+  const gate = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ak-gate-')), 'go');
+  const child = spawn('sh', ['-c', `(while [ ! -f "${gate}" ]; do sleep 0.05; done; echo LATE) & exit 0`]);
+  child.on('exit', () => fs.writeFileSync(gate, ''));
+  const late = await collect(child);
   assert.equal(late.out, 'LATE');
   const bad = await collect(spawn(process.execPath, ['-e', "console.error('炸了\\n第二行'); process.exit(3)"]));
   assert.equal(brief(bad), '（空） 退出码 3 报错：炸了');
