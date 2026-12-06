@@ -448,53 +448,107 @@ function scanImports(text, closeIsRegex) {
 const noExt = p => p.slice(0, p.length - path.posix.extname(p).length);
 const SPAWN = /\b(?:execFile|execFileSync|spawn|spawnSync|exec|execSync|fork)\s*\(|\bsubprocess\.\w+\s*\(/;
 const suffixLen = (a, b) => { let k = 0; while (k < a.length && k < b.length && a[a.length - 1 - k] === b[b.length - 1 - k]) k++; return k; };
-// Python 并列布局（agent-kit#241、#242 审查 AK242-P1-01）：测试里真正调用 sys.path.insert / append 加进去的、和 tests/ 并列的
-// 目录名。只认真实的调用（字符串、注释里写的不算），路径证据要在调用的参数里：参数本身的字符串字面量，或参数里引用的、
-// 前面赋过值的变量（只追一层）的字面量；字面量按 / 切开，有一段等于同级目录名就算。认不出实际路径的写法一律不算。
-// 返回值：目标模块所在的同级目录在 sys.path 上，而且加进去的别的同级目录里没有同名模块（分不清 import 到的是哪个，不算）。
-const PY_STRING = /(?:[rRbBuUfF]{0,2})("|')(?:\\.|(?!\1)[^\\])*\1/g;
-function pySkeleton(line) {
-  // 字符串内容换成空白（保留引号和长度），再去掉行尾注释：剩下的才是真代码
-  const blank = line.replace(PY_STRING, m => m.replace(/[^'"]/g, ' '));
-  const hash = blank.indexOf('#');
-  return hash < 0 ? blank : blank.slice(0, hash);
+// Python 并列布局（agent-kit#241；#242 审查 AK242-P1-01）：<父>/tests/ 里的测试用 sys.path 把同级目录 <父>/<目录>/ 加进去再导入。
+// 只认白名单里的写法，认不出的一律不算（宁可拦下，不误放行）：
+//   调用：模块顶层（行首）的 sys.path.insert(下标, 路径) / sys.path.append(路径)；字符串、注释里的不算（pyScan 跨行认字符串，
+//         含反斜杠续行）。缩进里的调用（函数、if 里）认不准生效范围，出现就整体不算。
+//   路径：可外包一层 str(...)，然后是 ① 锚点 / "目录"，或只写 "目录"；② os.path.join(锚点, "..", "目录")；③ 变量或 变量.parent，变量取这次
+//         调用之前、模块顶层、最后一次单行赋值，右边必须是 ① 或 ②（.parent 去掉最后一个文件名）。
+//         锚点里不能有字符串字面量，锚点用到的变量（调用前顶层最后一次赋值）右边也不能有：HERE.parent、SKILL、Path(__file__)…
+//         字面量按 / 切开，去掉开头的 ..，剩下的必须正好是一段目录名；vendor/scripts 这种嵌套的不算。
+//   锚点本身、没有字面量的调用（sys.path.insert(0, HERE)）不核它到底指向哪一级：指错了 import 不到模块，测试跑不过。
+// 返回：目标模块所在的同级目录被加进了 sys.path，而且加进去的其他目录（含 tests/ 自己）里没有同名模块；有认不出的调用也不算。
+function pyScan(text) {
+  // 字符串内容换成空白、# 注释去掉，换行保留；同时记下每个字符串字面量的位置和值。反斜杠续行的字符串跨行接着认
+  const out = text.split(''), lits = [];
+  for (let i = 0; i < text.length;) {
+    const c = text[i];
+    if (c === '#') { while (i < text.length && text[i] !== '\n') out[i++] = ' '; continue; }
+    if (c !== '"' && c !== "'") { i++; continue; }
+    let j = i + 1, value = '';
+    while (j < text.length && text[j] !== c && text[j] !== '\n') {
+      if (text[j] === '\\' && j + 1 < text.length) { if (text[j + 1] !== '\n') value += text[j + 1]; j += 2; continue; }
+      value += text[j++];
+    }
+    for (let k = i + 1; k < j && k < text.length; k++) if (out[k] !== '\n') out[k] = ' ';
+    lits.push({ start: i, end: j + 1, value });
+    i = j + 1;
+  }
+  return { skeleton: out.join(''), lits };
 }
 function siblingDirsOnPath(code, parent, files, file) {
-  const literals = text => [...text.matchAll(PY_STRING)].map(m => m[0].replace(/^[rRbBuUfF]*(["'])|(["'])$/g, ''));
-  const assigned = new Map();
-  for (const l of code) {
-    const m = pySkeleton(l).match(/^\s*([A-Za-z_]\w*)\s*=[^=]/);
-    if (m) assigned.set(m[1], l.slice(l.indexOf('=') + 1));
-  }
-  const evidence = (text, depth) => {
-    const own = literals(text);
-    if (depth === 0) return own;
-    const idents = [...pySkeleton(text).matchAll(/\b[A-Za-z_]\w*\b/g)].map(m => m[0]).filter(n => assigned.has(n));
-    return [...own, ...idents.flatMap(n => evidence(assigned.get(n), depth - 1))];
-  };
-  const onPath = new Set();
-  code.forEach((l, i) => {
-    const skeleton = pySkeleton(l);
-    for (const call of skeleton.matchAll(/\bsys\.path\.(?:insert|append)\s*\(/g)) {
-      // 参数：从左括号到配对的右括号，跨行的接着往下读（最多 5 行）
-      let arg = '', depth = 0, done = false;
-      for (let j = i, start = call.index + call[0].length - 1; j < Math.min(code.length, i + 5) && !done; j++, start = 0) {
-        const raw = code[j], sk = pySkeleton(raw);
-        for (let k = start; k < sk.length; k++) {
-          if (sk[k] === '(') depth++;
-          else if (sk[k] === ')' && --depth === 0) { arg += raw.slice(start, k + 1); done = true; break; }
-        }
-        if (!done) arg += sk.length >= start ? raw.slice(start, sk.length) + '\n' : '';
-      }
-      if (!done) continue;
-      for (const lit of evidence(arg, 1)) for (const seg of lit.split('/')) if (seg && seg !== '.' && seg !== '..') onPath.add(seg);
+  const text = code.join('\n');
+  const { skeleton, lits } = pyScan(text);
+  // 一段源码换成「代码骨架 + 字面量占位 \u0001序号\u0002」，便于按写法匹配
+  const norm = (from, to) => {
+    let s = '', at = from;
+    for (const [n, l] of lits.entries()) {
+      if (l.start < from || l.end > to) continue;
+      s += skeleton.slice(at, l.start) + `\u0001${n}\u0002`;
+      at = l.end;
     }
-  });
+    return (s + skeleton.slice(at, to)).trim();
+  };
+  const litsOf = s => [...s.matchAll(/\u0001(\d+)\u0002/g)].map(m => lits[Number(m[1])].value);
+  const assigns = [...skeleton.matchAll(/^([A-Za-z_]\w*)[ \t]*=(?!=)([^\n]*)$/gm)]
+    .map(m => ({ name: m[1], at: m.index, rhs: norm(m.index + m[0].length - m[2].length, m.index + m[0].length) }));
+  const lastAssign = (name, before) => assigns.filter(d => d.name === name && d.at < before).pop();
+  const balanced = s => [...s].reduce((d, ch) => (d < 0 ? d : d + (ch === '(') - (ch === ')')), 0) === 0;
+  const plainAnchor = (anchor, before) => anchor && !anchor.includes('\u0001') && balanced(anchor)
+    && [...anchor.matchAll(/(^|[^.\w])([A-Za-z_]\w*)/g)].every(m => { const d = lastAssign(m[2], before); return !d || !d.rhs.includes('\u0001'); });
+  // 写法 ① ②：返回字面量列表；认不出返回 null
+  const shape = (expr, before) => {
+    const unwrapped = expr.match(/^str\(([\s\S]*)\)$/);
+    const e = unwrapped && balanced(unwrapped[1]) ? unwrapped[1].trim() : expr;
+    if (/^\u0001\d+\u0002$/.test(e)) return litsOf(e); // 只写了相对路径 "scripts"（相对运行目录，仓库根目录的 tests/ 与 scripts/）
+    let m = e.match(/^([^\u0001]*?)\s*((?:\/\s*\u0001\d+\u0002\s*)+)$/);
+    if (m && plainAnchor(m[1].trim(), before)) return litsOf(m[2]);
+    m = e.match(/^os\.path\.join\(([^,\u0001]+)((?:,\s*\u0001\d+\u0002\s*)+),?\s*\)$/);
+    if (m && plainAnchor(m[1].trim(), before)) return litsOf(m[2]);
+    return null;
+  };
+  // 一次调用加进去的同级目录名：'' 表示没有字面量（锚点本身，按 tests/ 自己算），null 表示认不出
+  const dirOf = (expr, before) => {
+    const unwrapped = expr.match(/^str\(([\s\S]*)\)$/);
+    const e = unwrapped && balanced(unwrapped[1]) ? unwrapped[1].trim() : expr;
+    let found = shape(e, before);
+    if (!found) {
+      const v = e.match(/^([A-Za-z_]\w*)(\.parent)?$/);
+      const d = v && lastAssign(v[1], before);
+      if (v && !d) return '';
+      if (!d || !balanced(d.rhs)) return null;
+      if (!d.rhs.includes('\u0001') && !v[2]) return '';
+      found = shape(d.rhs, d.at);
+      if (!found) return null;
+      if (v[2]) { found = found.flatMap(x => x.split('/')).filter(Boolean); if (!/\.py$/.test(found.pop() || '')) return null; }
+    }
+    if (!found.length) return plainAnchor(e, before) ? '' : null;
+    const segs = found.flatMap(x => x.split('/')).filter(x => x && x !== '.');
+    while (segs[0] === '..') segs.shift();
+    return segs.length === 1 && segs[0] !== '..' ? segs[0] : null;
+  };
+  const dirs = new Set();
+  for (const call of skeleton.matchAll(/\bsys\.path\.(insert|append)\s*\(/g)) {
+    if (call.index > 0 && skeleton[call.index - 1] !== '\n') return false; // 不在行首：缩进里或同一行前面还有别的
+    const open = call.index + call[0].length - 1;
+    let depth = 0, close = -1, comma = -1;
+    for (let k = open; k < skeleton.length; k++) {
+      if (skeleton[k] === '(') depth++;
+      else if (skeleton[k] === ')' && --depth === 0) { close = k; break; }
+      else if (skeleton[k] === ',' && depth === 1 && comma < 0) comma = k;
+    }
+    if (close < 0 || (call[1] === 'insert' && comma < 0)) return false;
+    let expr = norm(call[1] === 'insert' ? comma + 1 : open + 1, close);
+    if (expr.endsWith(',')) expr = expr.slice(0, -1).trim();
+    const dir = dirOf(expr, call.index);
+    if (dir === null) return false;
+    dirs.add(dir || 'tests');
+  }
   const sibling = path.posix.basename(path.posix.dirname(file));
-  if (!onPath.has(sibling)) return false;
+  if (!dirs.has(sibling)) return false;
   const base = path.posix.basename(file);
   const at = d => (parent === '.' ? `${d}/${base}` : `${parent}/${d}/${base}`);
-  return ![...onPath].some(d => d !== sibling && d !== 'tests' && files.includes(at(d)));
+  return ![...dirs].some(d => d !== sibling && files.includes(at(d)));
 }
 
 export function refersTo(text, file, from, files = [file], aliases = []) {
