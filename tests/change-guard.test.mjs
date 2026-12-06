@@ -204,7 +204,12 @@ test('Python 并列布局：导入要在 sys.path 调用之后，变量被别的
     [H + 'HERE, OTHER = Path("/tmp"), 1\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 元组赋值
     [H + 'for HERE in [Path("/tmp")]:\n    pass\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 循环变量
     [H + 'SCRIPT_DIR = HERE.parent / "scripts"\nSCRIPT_DIR /= "vendor"\nsys.path.insert(0, str(SCRIPT_DIR))\nimport x\n', false],
-    [H + 'sys.path.insert(0, str(HERE.parent / "scripts"))\nprint(HERE == None)\nimport x\n', true], // 只是读 HERE
+    [H + 'IS_SET = HERE is not None\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', true], // 只在别的赋值右边读 HERE
+    [H + 'match Path("/tmp/vendor"):\n    case HERE:\n        pass\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // case 捕获模式
+    [H + 'match {"path": Path("/tmp")}:\n    case {"path": HERE}:\n        pass\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false],
+    [H + 'OTHER = HERE = Path("/tmp")\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 连续赋值
+    [H + 'OTHER = (HERE := Path("/tmp"))\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 赋值右边的 :=
+    [H + 'HERE.mkdir()\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 不认得的用法一律作废（保守）
     [H + 'import os\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x  # noqa: E402\n', true], // 别的模块先导入不影响
   ];
   for (const [text, want] of cases) assert.equal(refersTo(text, F, T), want, text);
