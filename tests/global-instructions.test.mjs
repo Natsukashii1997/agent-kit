@@ -225,3 +225,9 @@ test('装机预览：装上后超过篇幅上限的那份打 ⚠（照常可装�
   assert.ok(Buffer.byteLength(fs.readFileSync(path.join(home, '.codex', 'AGENTS.md'), 'utf8')) > GLOBAL_RULES_LIMIT.bytes);
   assert.match(lines.join('\n'), /⚠ codex：装上后/);
 });
+
+test('Codex 专有部分精简后仍留着的硬规则：交接带权限与禁止事项、合同变了要重读（#229 审查 P1）', () => {
+  const text = fs.readFileSync(path.join(KIT, 'global/codex/AGENTS.md'), 'utf8');
+  assert.match(text, /交接（[^）]*权限与禁止事项/);
+  assert.match(text, /文件已变[^。]*重读[^。]*不凭记忆/);
+});
