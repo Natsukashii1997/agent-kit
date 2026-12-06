@@ -152,15 +152,17 @@ test('Python 并列布局只认白名单写法：嵌套路径、调用后才赋�
     ['message = "这是一段文本 \\\nsys.path.insert(0, \'scripts\')"\nimport x\n', false], // 反斜杠续行的字符串里
     ['def setUpModule():\n    sys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 缩进里的调用
     ['sys.path.insert(0, str(HERE.parent / "scripts"))\nsys.path.insert(0, os.environ["EXTRA"])\nimport x\n', false], // 还有认不出的调用
+    ['SUB = pick_dir()\nsys.path.insert(0, str(HERE.parent / SUB / "scripts"))\nimport x\n', false], // 锚点里再拼一段
+    ['from conftest import EXTRA\nsys.path.insert(0, str(HERE.parent / "scripts"))\nsys.path.insert(0, EXTRA)\nimport x\n', false], // 没赋过值的名字
     ['SCRIPT_DIR = HERE.parent / "scripts"\nsys.path.insert(0, str(SCRIPT_DIR))\nSCRIPT_DIR = HERE.parent / "vendor"\nimport x\n', true], // 调用前那次赋值才算
-    ['sys.path.insert(0, str(HERE))\nsys.path.insert(0, os.path.join(HERE, "..", "scripts"))\nimport x\n', true],
+    ['HERE = Path(__file__).resolve().parent\nsys.path.insert(0, str(HERE))\nsys.path.insert(0, os.path.join(HERE, "..", "scripts"))\nimport x\n', true],
     ['SCRIPT_DIR = HERE.parent / "scripts"  # 脚本目录\nsys.path.insert(0, str(SCRIPT_DIR))  # noqa\nimport x\n', true], // 行尾注释不影响正常写法
   ];
   for (const [text, want] of cases) assert.equal(refersTo(text, F, T), want, text);
   // 嵌套目录里的同名模块、tests/ 自己里的同名模块：分不清 import 到的是哪个，不算
   const nested = 'sys.path.insert(0, str(HERE.parent / "scripts"))\nsys.path.append(str(HERE.parent / "vendor" / "scripts"))\nimport x\n';
   assert.equal(refersTo(nested, F, T, [F, T, 'skills/foo/vendor/scripts/x.py']), false);
-  const self = 'sys.path.insert(0, str(HERE))\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n';
+  const self = 'HERE = Path(__file__).resolve().parent\nsys.path.insert(0, str(HERE))\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n';
   assert.equal(refersTo(self, F, T, [F, T]), true);
   assert.equal(refersTo(self, F, T, [F, T, 'skills/foo/tests/x.py']), false);
 });

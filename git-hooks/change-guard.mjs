@@ -454,7 +454,8 @@ const suffixLen = (a, b) => { let k = 0; while (k < a.length && k < b.length && 
 //         含反斜杠续行）。缩进里的调用（函数、if 里）认不准生效范围，出现就整体不算。
 //   路径：可外包一层 str(...)，然后是 ① 锚点 / "目录"，或只写 "目录"；② os.path.join(锚点, "..", "目录")；③ 变量或 变量.parent，变量取这次
 //         调用之前、模块顶层、最后一次单行赋值，右边必须是 ① 或 ②（.parent 去掉最后一个文件名）。
-//         锚点里不能有字符串字面量，锚点用到的变量（调用前顶层最后一次赋值）右边也不能有：HERE.parent、SKILL、Path(__file__)…
+//         锚点是单个表达式（不含 /、逗号、字符串字面量），用到的变量（调用前顶层最后一次赋值）右边也不能有字面量：HERE.parent、
+//         SKILL、Path(__file__).resolve().parents[1]…；直接传的变量要在调用前赋过值。
 //         字面量按 / 切开，去掉开头的 ..，剩下的必须正好是一段目录名；vendor/scripts 这种嵌套的不算。
 //   锚点本身、没有字面量的调用（sys.path.insert(0, HERE)）不核它到底指向哪一级：指错了 import 不到模块，测试跑不过。
 // 返回：目标模块所在的同级目录被加进了 sys.path，而且加进去的其他目录（含 tests/ 自己）里没有同名模块；有认不出的调用也不算。
@@ -494,7 +495,7 @@ function siblingDirsOnPath(code, parent, files, file) {
     .map(m => ({ name: m[1], at: m.index, rhs: norm(m.index + m[0].length - m[2].length, m.index + m[0].length) }));
   const lastAssign = (name, before) => assigns.filter(d => d.name === name && d.at < before).pop();
   const balanced = s => [...s].reduce((d, ch) => (d < 0 ? d : d + (ch === '(') - (ch === ')')), 0) === 0;
-  const plainAnchor = (anchor, before) => anchor && !anchor.includes('\u0001') && balanced(anchor)
+  const plainAnchor = (anchor, before) => anchor && !/[\u0001\/,]/.test(anchor) && balanced(anchor)
     && [...anchor.matchAll(/(^|[^.\w])([A-Za-z_]\w*)/g)].every(m => { const d = lastAssign(m[2], before); return !d || !d.rhs.includes('\u0001'); });
   // 写法 ① ②：返回字面量列表；认不出返回 null
   const shape = (expr, before) => {
@@ -515,7 +516,7 @@ function siblingDirsOnPath(code, parent, files, file) {
     if (!found) {
       const v = e.match(/^([A-Za-z_]\w*)(\.parent)?$/);
       const d = v && lastAssign(v[1], before);
-      if (v && !d) return '';
+      if (v && !d) return null; // 没赋过值的名字（导入的、环境里的）认不出指向哪
       if (!d || !balanced(d.rhs)) return null;
       if (!d.rhs.includes('\u0001') && !v[2]) return '';
       found = shape(d.rhs, d.at);
