@@ -457,7 +457,9 @@ const suffixLen = (a, b) => { let k = 0; while (k < a.length && k < b.length && 
 //         赋值，右边要是同一级的锚点。
 //   路径：可外包一层 str(...)：tests 锚点本身；① <父> / "目录"；② os.path.join(tests, "..", "目录")；仓库根目录布局只写 "目录"；
 //         ③ 变量（右边是 ① ②）或 变量.parent（右边是 <父> / "目录" / "x.py"）。"目录" 必须正好一段，不能是 . 或 ..。
-// 返回：目标模块所在的同级目录被加进了 sys.path，而且加进去的其他目录（含 tests/）里没有同名模块；有认不出的调用也不算。
+//   变量：赋值之后、调用之前又被别的方式绑定过（增强赋值、元组赋值、for/with/import/def、:=…），旧值作废。
+// 返回：目标模块所在的同级目录被加进了 sys.path，而且加进去的其他目录（含 tests/）里没有同名模块；有认不出的调用也不算；
+//   导入这个模块的语句要在所有 sys.path 调用之后。exec、importlib、改 sys.modules 这类动态手段不在这道检查的防线内。
 function pyScan(text) {
   // 字符串内容换成空白、# 注释去掉，换行保留；同时记下每个字符串字面量的位置和值。反斜杠续行的字符串跨行接着认
   const out = text.split(''), lits = [];
@@ -491,7 +493,19 @@ function siblingDirsOnPath(code, parent, files, file) {
   };
   const assigns = [...skeleton.matchAll(/^([A-Za-z_]\w*)[ \t]*=(?!=)([^\n]*)$/gm)]
     .map(m => ({ name: m[1], at: m.index, rhs: norm(m.index + m[0].length - m[2].length, m.index + m[0].length) }));
-  const lastAssign = (name, before) => assigns.filter(d => d.name === name && d.at < before).pop();
+  // 赋值和这次调用之间，名字又被别的方式绑定过（增强赋值 HERE /= "x"、元组赋值、for/with/import/def、:= 等），旧值作废；
+  // 判不准的一律按「绑定过」算（宁可认不出）
+  const rebound = (name, from, to) => skeleton.slice(from, to).split('\n').slice(1).some(l => {
+    const word = new RegExp(`\\b${name}\\b`);
+    if (!word.test(l)) return false;
+    if (/^\s*(?:for|async|with|import|from|def|class|global|nonlocal|del|except)\b/.test(l) || l.includes(':=')) return true;
+    const eq = l.search(/(?<![=!<>])=(?!=)/);
+    return eq >= 0 && word.test(l.slice(0, eq));
+  });
+  const lastAssign = (name, before) => {
+    const d = assigns.filter(x => x.name === name && x.at < before).pop();
+    return d && !rebound(name, d.at, before) ? d : undefined;
+  };
   const balanced = s => [...s].reduce((d, ch) => (d < 0 ? d : d + (ch === '(') - (ch === ')')), 0) === 0;
   const unwrap = e => { const m = e.match(/^str\(([\s\S]*)\)$/); return m && balanced(m[1]) ? m[1].trim() : e; };
   const byVar = (e, before, test) => { // 变量：取调用之前、模块顶层最后一次单行赋值，右边要满足 test
@@ -530,6 +544,7 @@ function siblingDirsOnPath(code, parent, files, file) {
     return shape(d.rhs, d.at, Boolean(v[2]));
   };
   const dirs = new Set();
+  let lastCall = -1;
   for (const call of skeleton.matchAll(/\bsys\.path\.(insert|append)\s*\(/g)) {
     // 模块顶层：行首、不在任何括号里、上一行不是反斜杠续行；缩进里、括号续行里、同一行前面还有别的，都认不准生效范围
     const before = skeleton.slice(0, call.index);
@@ -548,9 +563,14 @@ function siblingDirsOnPath(code, parent, files, file) {
     const dir = dirOf(expr, call.index);
     if (dir === null) return false;
     dirs.add(dir);
+    lastCall = call.index;
   }
   const sibling = path.posix.basename(path.posix.dirname(file));
   if (!dirs.has(sibling)) return false;
+  // 导入要在所有 sys.path 调用之后：先 import 后加路径，导入的不一定是这个模块（已加载的不会因为路径变了重新导入）
+  const mod = path.posix.basename(file, '.py');
+  const firstImport = skeleton.search(new RegExp(`^[ \\t]*(?:import[ \\t][^\\n]*\\b${mod}\\b|from[ \\t]+${mod}\\b)`, 'm'));
+  if (firstImport >= 0 && firstImport < lastCall) return false;
   const base = path.posix.basename(file);
   const at = d => (parent === '.' ? `${d}/${base}` : `${parent}/${d}/${base}`);
   return ![...dirs].some(d => d !== sibling && files.includes(at(d)));

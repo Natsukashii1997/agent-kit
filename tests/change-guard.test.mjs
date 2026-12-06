@@ -194,6 +194,22 @@ test('Python 并列布局：锚点只认 __file__ 推出的两级，路径只许
   assert.equal(refersTo(dyn, F, T, [F, T, 'skills/foo/vendor/x.py']), false);
 });
 
+test('Python 并列布局：导入要在 sys.path 调用之后，变量被别的方式重新绑定过就作废（agent-kit#242 第 4 轮审查 AK242-P1-01）', () => {
+  const F = 'skills/foo/scripts/x.py', T = 'skills/foo/tests/test_x.py';
+  const H = 'HERE = Path(__file__).resolve().parent\n';
+  const cases = [
+    [H + 'import x\nsys.path.insert(0, str(HERE.parent / "scripts"))\n', false], // 先 import 后加路径
+    [H + 'from x import main\nsys.path.insert(0, str(HERE.parent / "scripts"))\n', false],
+    [H + 'HERE /= "vendor"\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 增强赋值
+    [H + 'HERE, OTHER = Path("/tmp"), 1\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 元组赋值
+    [H + 'for HERE in [Path("/tmp")]:\n    pass\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x\n', false], // 循环变量
+    [H + 'SCRIPT_DIR = HERE.parent / "scripts"\nSCRIPT_DIR /= "vendor"\nsys.path.insert(0, str(SCRIPT_DIR))\nimport x\n', false],
+    [H + 'sys.path.insert(0, str(HERE.parent / "scripts"))\nprint(HERE == None)\nimport x\n', true], // 只是读 HERE
+    [H + 'import os\nsys.path.insert(0, str(HERE.parent / "scripts"))\nimport x  # noqa: E402\n', true], // 别的模块先导入不影响
+  ];
+  for (const [text, want] of cases) assert.equal(refersTo(text, F, T), want, text);
+});
+
 test('认得各语言的测试文件，按文件名认被测模块', () => {
   for (const f of ['tests/a.test.mjs', 'src/a.spec.ts', 'test/helper.js', 'pkg/__tests__/x.jsx', 'hermes/tests/test_merge.py', 'a/b_test.py', 'x/y_test.go', 'AppTests.swift', 'tests/run.bats', 'src/__snapshots__/a.test.js.snap'])
     assert.ok(isTest(f), f);
