@@ -10,6 +10,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "context_handoff.py"
 EXAMPLE = HERE.parent.parent / "config" / "context-handoff.example.json"
+GLOBAL_RULE = HERE.parent.parent / "global" / "claude" / "CLAUDE.md"
 
 
 def assistant(tokens, sidechain=False):
@@ -46,6 +47,21 @@ class ContextHandoff(unittest.TestCase):
         self.assertEqual(out["hookEventName"], "UserPromptSubmit")
         text = out["additionalContext"]
         self.assertIn("约 52%", text)
+        # 2026-12-06：到线只是建议；明确授权无人托管的原地接着做、不另发消息；其余做得完就做完、否则在最近的干净断点交接。
+        # 钩子正文、交接卡格式、全局第 5 节分开核，任何一处单独退回旧口径都要变红（#243 审查 P1-03）
+        body, _, card = text.partition("\n\n# 交接卡格式与接手开工规则")
+        self.assertTrue(card, "交接卡格式要附在提醒正文后面")
+        for where, part in (("钩子正文", body), ("交接卡格式", card), ("全局第 5 节", next(l for l in GLOBAL_RULE.read_text(encoding="utf-8").splitlines() if l.startswith("- 交接：")))):
+            self.assertIn("建议", part, where)
+            self.assertIn("不是硬性要求", part, where)
+            self.assertIn("明确授权本任务无人托管", part, where)
+            self.assertIn("原地接着做", part, where)
+            self.assertIn("不另发消息", part, where)  # 无人托管时不另发飞书或别的消息
+            self.assertNotIn("不要问我任何问题", part, where)  # 授权要明确，不拿随口一句当授权（#243 审查 P1-02、P1-03）
+            self.assertIn("明显在当前上下文里做得完", part, where)
+            self.assertIn("最近的干净断点", part, where)
+            self.assertNotIn("不中途停", part, where)
+            self.assertNotIn("不要中途停", part, where)
         self.assertIn("会话自己启动，不等常浩点「开始」", text)  # 2026-12-02：不再等常浩点开始（原 agent-kit#88 的唯一开始入口作废）
         self.assertIn("initiation=user_asked", text)
         self.assertIn("已自动启动新会话接着做", text)
