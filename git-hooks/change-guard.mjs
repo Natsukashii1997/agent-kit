@@ -494,9 +494,15 @@ export function refersTo(text, file, from, files = [file], aliases = []) {
       }
       const parts = name.split('.');
       if (parts.length > mod.length || parts.join('/') !== mod.slice(-parts.length).join('/')) return false;
-      // 只写了一段（import price）：测试要在这个模块所在目录或它的子目录里（同目录或 tests/ 子目录，靠 sys.path 导入）
-      return parts.length >= 2 || dir === '.' || fromDir === dir || fromDir.startsWith(`${dir}/`);
+      // 只写了一段（import price）：测试要在这个模块所在目录或它的子目录里（同目录或 tests/ 子目录，靠 sys.path 导入），
+      // 或者是并列布局（agent-kit#241）：测试直接在 <父>/tests/ 下、模块在 <父>/<同级目录>/ 下，测试代码里改了 sys.path、
+      // 写着那个同级目录名（my-skills 的 skills/<名字>/tests/ 与 scripts/ 就是这样）
+      return parts.length >= 2 || dir === '.' || fromDir === dir || fromDir.startsWith(`${dir}/`) || siblingOnPath;
     };
+    const sibling = path.posix.basename(dir);
+    const siblingOnPath = path.posix.basename(fromDir) === 'tests' && path.posix.dirname(fromDir) === path.posix.dirname(dir)
+      && code.some(l => /\bsys\.path\.(?:insert|append)\s*\(/.test(l))
+      && code.some(l => l.includes(`"${sibling}"`) || l.includes(`'${sibling}'`));
     return code.some(l => {
       const m = l.match(/^\s*from\s+([\w.]+)\s+import\s+(.+)$/);
       if (m) return hit(m[1]) || m[2].split(',').some(n => hit(`${m[1]}${m[1].endsWith('.') ? '' : '.'}${n.trim().split(/\s+/)[0].replace(/[()]/g, '')}`));

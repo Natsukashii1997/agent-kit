@@ -91,6 +91,31 @@ test('测试引用了代码文件才算有保护：按引用的真实路径认�
   assert.equal(refersTo("import { price } from '@/billing/price';", 'src/billing/price.js', T, [...files, 'lib/billing/price.ts']), false, '两个文件对上同样多的段：认不准，不算');
 });
 
+test('Python 并列测试布局：<父>/tests/ 与 <父>/<同级目录>/ 并列、sys.path 指向那个同级目录才算引用（agent-kit#241）', () => {
+  const F = 'skills/session-retro/scripts/session_retro.py', T = 'skills/session-retro/tests/test_session_retro.py';
+  const pathlib = 'import sys\nfrom pathlib import Path\nHERE = Path(__file__).resolve().parent\nsys.path.insert(0, str(HERE.parent / "scripts"))\n\nimport session_retro as sr  # noqa: E402\n';
+  const cases = [
+    // my-skills 里实际的几种写法
+    [pathlib, F, T, true],
+    ['import os, sys\nHERE = os.path.dirname(__file__)\nsys.path.insert(0, os.path.join(HERE, "..", "scripts"))\nimport decision_inbox\n',
+      'skills/decision-inbox/scripts/decision_inbox.py', 'skills/decision-inbox/tests/test_decision_inbox.py', true],
+    ["SCRIPT_DIR = Path(__file__).resolve().parents[1] / 'scripts'\nsys.path.append(str(SCRIPT_DIR))\nfrom validate_candidate import main\n",
+      'skills/x/scripts/validate_candidate.py', 'skills/x/tests/test_validate_candidate.py', true],
+    ['import sys\nsys.path.insert(0, "scripts")\nimport price\n', 'scripts/price.py', 'tests/test_price.py', true],
+    // 仍然不算
+    ['import session_retro\n', F, T, false], // 没有 sys.path
+    ['import sys\nsys.path.insert(0, "vendor")\nimport session_retro\n', F, T, false], // sys.path 指向别的目录
+    ['import sys\nprint("scripts")\nimport session_retro\n', F, T, false], // 写着目录名但没改 sys.path
+    [pathlib, 'skills/other/scripts/session_retro.py', T, false], // 不是同一个父目录下的同名模块
+    [pathlib, 'skills/session-retro/scripts/lib/session_retro.py', T, false], // 模块在同级目录的下一层
+    [pathlib, F, 'skills/session-retro/tests/unit/test_session_retro.py', false], // 测试不直接在 tests/ 下
+    [pathlib, F, 'skills/session-retro/spec/test_session_retro.py', false], // 并列的不是 tests/ 目录
+    [pathlib.replace('sys.path.insert(0, str(HERE.parent / "scripts"))', '# sys.path.insert(0, str(HERE.parent / "scripts"))'), F, T, false], // 只在注释里
+    ['"""\nsys.path.insert(0, "scripts")\n"""\nimport session_retro\n', F, T, false], // 只在文档字符串里
+  ];
+  for (const [text, file, from, want] of cases) assert.equal(refersTo(text, file, from), want, `${file} ← ${from}: ${text}`);
+});
+
 test('认得各语言的测试文件，按文件名认被测模块', () => {
   for (const f of ['tests/a.test.mjs', 'src/a.spec.ts', 'test/helper.js', 'pkg/__tests__/x.jsx', 'hermes/tests/test_merge.py', 'a/b_test.py', 'x/y_test.go', 'AppTests.swift', 'tests/run.bats', 'src/__snapshots__/a.test.js.snap'])
     assert.ok(isTest(f), f);
