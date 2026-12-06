@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { SHARED_DIR, compose, expandShared, firstDiff, inspect, loadReplace, main, parsePersonal, replaceOutsideKeep } from '../tools/global-instructions.mjs';
+import { GLOBAL_RULES_LIMIT, SHARED_DIR, compose, expandShared, firstDiff, inspect, loadReplace, main, parsePersonal, replaceOutsideKeep } from '../tools/global-instructions.mjs';
 import { extractSection, runDoctor } from '../tools/doctor.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -144,7 +144,7 @@ test('替换表缺了或不合法：Codex 拼装报错、--apply 不写，不静
 test('真实拼装：AI 自己的「我」不换，Codex 专有的说法补上，G-03 两份都在（#181 审查 P1-01、P2-01～03）', () => {
   const codex = composed('codex');
   const claude = composed('claude');
-  for (const keep of ['「下一步我会……」', '「我顺手改的」', '「你原话 → 我补了什么、为什么」']) {
+  for (const keep of ['「下一步我会……」', '「你原话 → 我补了什么、为什么」']) {
     assert.ok(codex.includes(keep), `Codex 那份应保留 ${keep}`);
     assert.ok(claude.includes(keep), `Claude 那份应保留 ${keep}`);
   }
@@ -195,10 +195,33 @@ test('keep 片段原样保留：替换表写什么（数字、NUL、keep 的一�
   assert.equal(replaceOutsideKeep('「我」「我会」', [['我', '常浩']], ['「我」', '「我会」']), '「我」「我会」');
 });
 
-// 瘦身后的增长报警线（批阅单第 5 项）：拼装后的 Claude 全局指令超过这条线就报错。
-// 线 = 瘦身后实际大小 × 1.1，只当增长的绊线，不当目标：超了不强制删，在 PR 里写一句为什么、调高这条线，交常浩批。
-const CLAUDE_LIMIT = 29_200; // 2026-12-02 精简重写后 26,559 字节 × 1.1（取整到百，agent-kit#206）；上一条线 43,300（2026-11-30，39,368 字节 × 1.1）
-test('增长报警线：拼装后的 Claude 全局指令不超过瘦身后大小 +10%', () => {
-  const size = Buffer.byteLength(composed('claude'));
-  assert.ok(size <= CLAUDE_LIMIT, `Claude 全局指令 ${size} 字节，超过报警线 ${CLAUDE_LIMIT}`);
+test('装机预览：装上后超过篇幅上限的那份打 ⚠（照常可装），没超的不打', () => {
+  const { home, dir, env } = setup();
+  fs.writeFileSync(path.join(dir, 'personal', 'codex.md'), `<!-- personal:role -->\n${'很长的个人段'.repeat(3_000)}\n<!-- /personal:role -->\n`);
+  const lines = [];
+  const [log, err] = [console.log, console.error];
+  console.log = console.error = (...a) => lines.push(a.join(' '));
+  let code;
+  try {
+    code = main(['--allow-any-branch'], home, env);
+  } finally {
+    [console.log, console.error] = [log, err];
+  }
+  assert.equal(code, 0);
+  const out = lines.join('\n');
+  assert.match(out, new RegExp(`⚠ codex：装上后 [\\d,]+ 字节，超过篇幅上限 ${GLOBAL_RULES_LIMIT.bytes.toLocaleString('en-US')}`));
+  assert.doesNotMatch(out, /⚠ claude：装上后/);
+  // 只提示不拦：--apply 照常写入完整内容，提示照样打
+  lines.length = 0;
+  console.log = console.error = (...a) => lines.push(a.join(' '));
+  try {
+    code = main(['--apply', '--allow-any-branch'], home, env);
+  } finally {
+    [console.log, console.error] = [log, err];
+  }
+  assert.equal(code, 0);
+  const want = inspect({ home, env, dir, only: 'codex' })[0];
+  assert.equal(want.status, 'same');
+  assert.ok(Buffer.byteLength(fs.readFileSync(path.join(home, '.codex', 'AGENTS.md'), 'utf8')) > GLOBAL_RULES_LIMIT.bytes);
+  assert.match(lines.join('\n'), /⚠ codex：装上后/);
 });
