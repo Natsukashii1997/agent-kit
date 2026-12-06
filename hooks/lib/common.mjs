@@ -22,40 +22,6 @@ export function stateDir(env = process.env, platform = process.platform, home = 
   return path.join(env.XDG_STATE_HOME || path.join(home, '.local', 'state'), 'agent-kit');
 }
 
-// 全局暂停自主执行的开关（#211）：状态目录里的 autonomy.paused，内容是「时间 原因」。
-// 在就返回里面的说明（空文件返回空串），确实不存在返回 null。那个位置有东西但读不出（权限变了、成了目录、
-// 被换成指向空处的符号链接、状态目录本身成了文件）时没法确认有没有暂停，按暂停处理，返回一句说明：
-// 紧急开关宁可多拦，不能读失败就放行。guard-git 据此拦落地动作，wrapup-guard 据此拦「代你定」。
-export const PAUSE_FILE = 'autonomy.paused';
-export function pauseNote(dir = stateDir()) {
-  const file = path.join(dir, PAUSE_FILE);
-  const broken = err => `暂停开关读不出（${err}），没法确认有没有暂停，按暂停处理`;
-  try {
-    return fs.readFileSync(file, 'utf8').trim();
-  } catch (err) {
-    if (err.code !== 'ENOENT') return broken(err.code || err.message);
-  }
-  // 读到 ENOENT：往上找最近一个确实存在的路径。它是正常目录，才说明开关确实不在；
-  // 是指向空处的符号链接（开关本身或状态目录被换成了空链接）、或不是目录，说明路径坏了，按暂停算
-  for (let p = path.resolve(file); ; p = path.dirname(p)) {
-    let st;
-    try {
-      st = fs.lstatSync(p);
-    } catch {
-      if (p === path.dirname(p)) return null;
-      continue;
-    }
-    if (p === path.resolve(file)) return broken('开关是指向空处的符号链接');
-    if (st.isSymbolicLink()) {
-      try {
-        if (fs.statSync(p).isDirectory()) return null;
-      } catch {}
-      return broken(`${p} 是指向空处的符号链接`);
-    }
-    return st.isDirectory() ? null : broken(`${p} 不是目录`);
-  }
-}
-
 export function readStdin() {
   try {
     return fs.readFileSync(0, 'utf8');
@@ -148,63 +114,35 @@ export function segments(command) {
 }
 
 // 从 open（指向 ( { 或 `）找到配对的收尾位置；找不到就到末尾。
-// 引号里的括号不算（$(printf ')'; x) 的第一个 ) 是文字），反斜杠转义的不算，里面再套的 $( … ) 和 ` … ` 整段跳过。
 export function closeOf(s, open) {
   const o = s[open];
   if (o === '`') {
-    for (let j = open + 1; j < s.length; j++) {
-      if (s[j] === '\\') j++;
-      else if (s[j] === '`') return j;
-    }
-    return s.length - 1;
+    const j = s.indexOf('`', open + 1);
+    return j === -1 ? s.length - 1 : j;
   }
   const c = o === '(' ? ')' : '}';
   let depth = 0;
-  let quote = null;
   for (let j = open; j < s.length; j++) {
-    const ch = s[j];
-    if (quote === "'") {
-      if (ch === "'") quote = null;
-      continue;
-    }
-    if (ch === '\\') {
+    if (s[j] === '\\') {
       j++;
       continue;
     }
-    if (ch === '`') {
-      j = closeOf(s, j);
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === '"') quote = null;
-      else if (ch === '$' && (s[j + 1] === '(' || s[j + 1] === '{')) j = closeOf(s, j + 1);
-      continue;
-    }
-    if (ch === "'" || ch === '"') quote = ch;
-    else if (ch === o) depth++;
-    else if (ch === c && --depth === 0) return j;
+    if (s[j] === o) depth++;
+    else if (s[j] === c && --depth === 0) return j;
   }
   return s.length - 1;
 }
 
-// 粗略的 shell 分词：认单引号、双引号和反斜杠转义（a\ b 是一个词），不展开变量。
+// 粗略的 shell 分词：认单引号、双引号，不展开变量。
 export function tokenize(segment) {
   const tokens = [];
   let cur = '';
   let quote = null;
   let has = false;
-  const s = String(segment || '');
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
+  for (const ch of segment) {
     if (quote) {
       if (ch === quote) quote = null;
-      else if (ch === '\\' && quote === '"' && '"\\$`'.includes(s[i + 1] ?? ' ')) cur += s[++i];
       else cur += ch;
-      continue;
-    }
-    if (ch === '\\' && i + 1 < s.length) {
-      cur += s[++i];
-      has = true;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -225,35 +163,7 @@ export function tokenize(segment) {
   return tokens;
 }
 
-// 一段命令里会先被 shell 执行的命令替换：$( … ) 和 ` … ` 里面的内容。单引号里的是文字，不算；双引号里的照样执行。
-export function substitutions(segment) {
-  const s = String(segment || '');
-  const out = [];
-  let quote = null;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    // 单引号里反斜杠也只是文字（'foo\' 到第二个单引号就结束了），先看单引号再看转义
-    if (quote === "'") {
-      if (ch === "'") quote = null;
-      continue;
-    }
-    if (ch === '\\') {
-      i++;
-      continue;
-    }
-    if (ch === '"') quote = quote ? null : '"';
-    else if (ch === "'" && !quote) quote = "'";
-    else if ((ch === '$' && s[i + 1] === '(') || ch === '`') {
-      const open = ch === '`' ? i : i + 1;
-      const end = closeOf(s, open);
-      out.push(s.slice(open + 1, s[end] === (ch === '`' ? '`' : ')') ? end : end + 1));
-      i = end;
-    }
-  }
-  return out;
-}
-
-// 去掉开头的环境变量赋值（FOO=bar）和常见包装命令（timeout 30、nohup、command、sudo 等）。包装命令写成绝对路径（/usr/bin/env）也认。
+// 去掉开头的环境变量赋值（FOO=bar）和常见包装命令（timeout 30、nohup、command、sudo 等）。
 export function stripWrappers(tokens) {
   const t = [...tokens];
   for (;;) {
@@ -262,12 +172,11 @@ export function stripWrappers(tokens) {
       t.shift();
       continue;
     }
-    const w = path.basename(t[0]);
-    if (['nohup', 'command', 'builtin', 'noglob', 'time', 'sudo', 'exec'].includes(w)) {
+    if (['nohup', 'command', 'builtin', 'noglob', 'time', 'sudo', 'exec'].includes(t[0])) {
       t.shift();
       continue;
     }
-    if (w === 'env') {
+    if (t[0] === 'env') {
       t.shift();
       while (t.length && (/^-/.test(t[0]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t[0]))) {
         const opt = t.shift();
@@ -275,7 +184,7 @@ export function stripWrappers(tokens) {
       }
       continue;
     }
-    if (w === 'timeout' || w === 'nice') {
+    if (t[0] === 'timeout' || t[0] === 'nice') {
       t.shift();
       while (t.length && /^-|^\d/.test(t[0])) t.shift();
       continue;

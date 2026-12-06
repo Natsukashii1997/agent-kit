@@ -16,9 +16,6 @@
 //   没登记过的写「未登记」和在哪定的），品味写「预览：链接」（飞书卡片写「飞书卡片」），随手贴一个不相干的链接不算。没有这一行、类别不在名单里、
 //   依据缺要素的，和缺按钮框一样拦下一次，让会话重新判断：该等的补依据照旧等，满足自主执行五条的自己做并记账，
 //   说不清的不做也不硬凑。这一行只决定能不能停下来问，不产生任何执行权限；缺依据也不等于可以直接做。
-//   状态目录里有 autonomy.paused（全局暂停自主执行）时不查这一项：暂停期间什么都可以问。
-//   暂停期间反过来查另一项：最后一条消息里还有「代你定」行，就拦一次，让会话改成请示（block:paused-autonomy），账本里这几行标 paused。
-//   推送、合并、装机这些落地动作在执行前由 guard-git 直接拒绝，不靠这里。
 // 代你定的账本（#211）：最后一条消息里每一行「代你定：…｜因为：…｜撤回：…」（可再带「｜影响：…」「｜守着：…」「｜证据：PR 或提交号」）
 //   追加进状态目录的 owner-ledger.jsonl，供每天摘要和每周抽样审计用（tools/owner-ledger.mjs）。
 // 用本机规则判断，不调模型、不外发；记录只写时间、会话、状态词、结论，不写正文。
@@ -26,11 +23,10 @@
 // AGENT_KIT_NO_LOG=1 不写记录。
 import fs from 'node:fs';
 import path from 'node:path';
-import { isEntry, parseJson, pauseNote, PAUSE_FILE, readStdin, stateDir } from './lib/common.mjs';
+import { isEntry, parseJson, readStdin, stateDir } from './lib/common.mjs';
 
 export const LOG_FILE = 'wrapup-guard.jsonl';
 export const OFF_FILE = 'wrapup-guard.off';
-export { PAUSE_FILE };
 export const LEDGER_FILE = 'owner-ledger.jsonl';
 export const BASIS_KINDS = ['硬清单', '锁定内容', '本人操作', '品味', '业务方向', '授权边界', '给不出推荐'];
 const BASIS = /问你的依据\*{0,2}[：:]\s*([^｜|\n]+?)\s*[｜|]\s*([^\n]+)/;
@@ -250,14 +246,6 @@ function log(dir, entry, env) {
   } catch {}
 }
 
-export function pausedReason(note, entries) {
-  return [
-    `wrapup-guard（agent-kit#211）：自主执行已全局暂停（${note || '没写原因'}），这一轮的答复里却有 ${entries.length} 项「代你定」：${entries.map(e => e.what).join('；')}。`,
-    '暂停期间不替常浩做决定。还没动手的：不做，改成请示（〔等你决定〕，带按钮框）。已经做了的：照实写做了什么、现在是什么状态、怎么撤回，请他定留还是撤。',
-    '改完把收尾重发一遍，作为本轮最后一条消息。恢复由常浩本人在终端运行 node tools/owner-ledger.mjs resume。',
-  ].join('\n');
-}
-
 // 会话所在项目的已定内容登记表：从工作目录往上找 docs/DECIDED.md。找不到返回 null；找到了但读不出返回 false（不能当成没有）
 function decidedText(cwd) {
   let dir = cwd;
@@ -276,7 +264,7 @@ function decidedText(cwd) {
 
 // 把本轮最后一条消息里的「代你定」行记进账本。幂等键是「会话 + 本轮开头那条用户消息 + 这件事」：
 // 被拦下后原样重发还在同一轮（钩子的提示是 isMeta 记录，不算新一轮），不重复记；之后别的轮里再独立定一次同名的事，照记
-function recordLedger(dir, input, entries, turnId, paused, env) {
+function recordLedger(dir, input, entries, turnId, env) {
   if (env.AGENT_KIT_NO_LOG === '1') return;
   if (!entries.length) return;
   try {
@@ -288,7 +276,7 @@ function recordLedger(dir, input, entries, turnId, paused, env) {
     }
     const session = input.session_id || null;
     const key = e => `${session}|${turnId}|${e.what}`;
-    const rows = entries.filter(e => !seen.has(key(e)) && seen.add(key(e))).map(e => ({ ts: new Date().toISOString(), session, turn: turnId, cwd: input.cwd || null, ...(paused ? { paused: true } : {}), ...e }));
+    const rows = entries.filter(e => !seen.has(key(e)) && seen.add(key(e))).map(e => ({ ts: new Date().toISOString(), session, turn: turnId, cwd: input.cwd || null, ...e }));
     if (rows.length) {
       fs.mkdirSync(dir, { recursive: true });
       fs.appendFileSync(file, rows.map(r => `${JSON.stringify(r)}\n`).join(''));
@@ -305,20 +293,13 @@ export function run(input, env = process.env) {
   const turn = lastTurn(lines);
   const text = input.last_assistant_message || turn?.texts.at(-1) || '';
   // 记账在「补过一次就放行」之前：被拦下后改成自己做的那一轮，代你定的行正是写在补发的这条消息里
-  const paused = pauseNote(dir);
-  const entries = ledgerEntries(text);
-  recordLedger(dir, input, entries, turn?.id ?? null, paused !== null, env);
+  recordLedger(dir, input, ledgerEntries(text), turn?.id ?? null, env);
   if (input.stop_hook_active) return null;
-  // 全局暂停期间还在替他做决定：拦一次，让会话改成请示
-  if (paused !== null && entries.length) {
-    log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status: closing(text)?.status || null, verdict: 'block:paused-autonomy' }, env);
-    return { decision: 'block', reason: pausedReason(paused, entries) };
-  }
   const { status, verdict } = judge(turn, { lastMessage: input.last_assistant_message, capable: hasWrapTool(lines) });
   if (!status) return null;
-  // 要他回话的收尾（缺按钮框的和带了按钮框的）都要有合格的「问你的依据」；全局暂停时不查
+  // 要他回话的收尾（缺按钮框的和带了按钮框的）都要有合格的「问你的依据」
   const asking = verdict === 'block' || verdict === 'pass:has-buttons';
-  const problem = asking && paused === null ? basisProblem(closing(text)?.next, { decided: decidedText(input.cwd) }) : 'ok';
+  const problem = asking ? basisProblem(closing(text)?.next, { decided: decidedText(input.cwd) }) : 'ok';
   const final = problem === 'ok' ? verdict : verdict === 'block' ? 'block:no-buttons-no-basis' : 'block:no-basis';
   log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status, verdict: final }, env);
   if (problem !== 'ok') return { decision: 'block', reason: verdict === 'block' ? `${basisReason(status, problem)}\n\n确实属于该问的事时，还要补按钮框：\n${reason(status)}` : basisReason(status, problem) };

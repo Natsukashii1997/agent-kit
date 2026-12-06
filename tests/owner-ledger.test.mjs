@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { auditSheet, digest, pauseState, projectOf, readLedger, recentCommits, sample } from '../tools/owner-ledger.mjs';
+import { auditSheet, digest, projectOf, readLedger, recentCommits, sample } from '../tools/owner-ledger.mjs';
 import { LEDGER_FILE } from '../hooks/wrapup-guard.mjs';
 
 const TOOL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'owner-ledger.mjs');
@@ -20,9 +20,8 @@ test('摘要：只读窗口内的行，按项目计数，碰到界面、已定�
   assert.deepEqual(got.map(r => r.what), ['缓存改用内存表', '首页界面的空状态换了说法', '日志按天切']);
   const text = digest(got, 1);
   assert.equal(text[0], '近 1 天代你定了 3 项，涉及 2 个项目：niuma-home 2，postpane 1。');
-  assert.equal(text[1], '需要关注 1 项（碰到界面、体验、已定内容、规则、权限、数据或发布，或是在全局暂停期间定的）：');
+  assert.equal(text[1], '需要关注 1 项（碰到界面、体验、已定内容、规则、权限、数据或发布）：');
   assert.equal(text[2], '- niuma-home｜首页界面的空状态换了说法｜因为：理由｜撤回：git revert x');
-  assert.match(digest([{ ...row(1, '/w/postpane', '日志按天切'), paused: true }], 1)[2], /^- 【暂停期间】postpane｜日志按天切/);
   assert.match(digest([], 7)[0], /近 7 天账本里没有/);
   // 账本在但读不出（这里做成目录）：不能显示成「没有代你定的事」（AK215-P2-09）；账本还不存在才算没有
   const bad = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-ledger-'));
@@ -37,17 +36,11 @@ test('摘要：只读窗口内的行，按项目计数，碰到界面、已定�
   assert.equal(sample(got, 9).length, 3);
 });
 
-test('暂停开关：pause 要写原因，写了之后 status 看得到，resume 删掉', () => {
+test('命令行：不认识的命令报错退出', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-ledger-'));
   const run = (...args) => spawnSync(process.execPath, [TOOL, ...args], { encoding: 'utf8', env: { ...process.env, AGENT_KIT_STATE_DIR: dir } });
-  assert.equal(run('pause').status, 2);
-  assert.equal(pauseState(dir).paused, false);
-  assert.equal(run('pause', '发现界面被改偏').status, 0);
-  assert.match(pauseState(dir).note, /发现界面被改偏/);
-  assert.match(run('status').stdout, /暂停中/);
-  assert.equal(run('resume').status, 0);
-  assert.equal(pauseState(dir).paused, false);
   assert.equal(run('nope').status, 2);
+  assert.equal(run('pause', 'x').status, 2);
 });
 
 test('审计单：以实际提交为入口，按 PR 号或提交号对账本；对不上的标出来；worktree 不算仓库', () => {

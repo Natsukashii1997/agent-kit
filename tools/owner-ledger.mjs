@@ -2,9 +2,6 @@
 // 「代你定了什么」的账本（#211）：收尾钩子 wrapup-guard 把会话答复里的「代你定：…｜因为：…｜撤回：…」行
 // 追加进状态目录的 owner-ledger.jsonl，这里只读它。完整账本给机器审计；给常浩看的只有摘要：
 // 每个项目几项，加上碰到界面、体验、已定内容、规则、权限、数据这类字眼的「需要关注」项。
-// 另管全局暂停开关（紧急收权）：状态目录里的 autonomy.paused。开着时命令执行前的钩子 guard-git 直接拒绝落地动作
-// （推送、开 PR、合并、交合并执行器、装机、发布，Claude 和 Codex 都装了这个钩子）；wrapup-guard 不再拦请示，
-// 反过来拦还带「代你定」的收尾。不经会话命令触发的合并（常浩在飞书直接回「合并」）由合并执行器自己的策略开关管。
 //
 //   node tools/owner-ledger.mjs                摘要：近 1 天
 //   node tools/owner-ledger.mjs --days 7       摘要：近 7 天
@@ -13,14 +10,11 @@
 //                                              对照账本有没有对应的行（按 PR 号或提交号）。以实际变更为入口，
 //                                              账本漏记的才查得出来；交给做决定之外的另一家 AI 复核。
 //                                              本地 main 和远端对不上的仓库列在最前面：那几个仓库的审计范围不完整
-//   node tools/owner-ledger.mjs pause <原因>   暂停所有会话的自主执行
-//   node tools/owner-ledger.mjs resume         恢复
-//   node tools/owner-ledger.mjs status         看开关
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isEntry, parseJson, pauseNote, PAUSE_FILE, stateDir } from '../hooks/lib/common.mjs';
+import { isEntry, parseJson, stateDir } from '../hooks/lib/common.mjs';
 import { LEDGER_FILE } from '../hooks/wrapup-guard.mjs';
 
 const WATCH = /界面|样式|视觉|体验|交互|文案|已定|默认值|登记表|规则|授权|权限|数据|对外|发布|上线/;
@@ -49,11 +43,11 @@ export function digest(rows, days = 1) {
   if (!rows.length) return [`近 ${days} 天账本里没有代你定的事（或收尾钩子还没装）。`];
   const by = {};
   for (const r of rows) (by[projectOf(r.cwd)] ||= []).push(r);
-  const watch = rows.filter(r => r.paused || WATCH.test(`${r.what}${r.effect || ''}`));
+  const watch = rows.filter(r => WATCH.test(`${r.what}${r.effect || ''}`));
   return [
     `近 ${days} 天代你定了 ${rows.length} 项，涉及 ${Object.keys(by).length} 个项目：${Object.entries(by).sort((a, b) => b[1].length - a[1].length).map(([p, l]) => `${p} ${l.length}`).join('，')}。`,
-    `需要关注 ${watch.length} 项（碰到界面、体验、已定内容、规则、权限、数据或发布，或是在全局暂停期间定的）：`,
-    ...watch.map(r => `- ${r.paused ? '【暂停期间】' : ''}${projectOf(r.cwd)}｜${r.what}｜因为：${r.why}｜撤回：${r.undo}`),
+    `需要关注 ${watch.length} 项（碰到界面、体验、已定内容、规则、权限、数据或发布）：`,
+    ...watch.map(r => `- ${projectOf(r.cwd)}｜${r.what}｜因为：${r.why}｜撤回：${r.undo}`),
     '其余是普通技术决定，完整账本在状态目录 owner-ledger.jsonl。',
   ];
 }
@@ -114,14 +108,9 @@ export function auditSheet(commits, rows, incomplete = []) {
   return lines.join('\n');
 }
 
-export function pauseState(dir) {
-  const note = pauseNote(dir);
-  return { paused: note !== null, note: note ?? '' };
-}
-
 if (isEntry(import.meta.url)) {
   const dir = stateDir();
-  const [cmd, ...rest] = process.argv.slice(2);
+  const [cmd] = process.argv.slice(2);
   const num = (flag, fallback) => {
     const i = process.argv.indexOf(flag);
     if (i < 0) return fallback;
@@ -132,22 +121,8 @@ if (isEntry(import.meta.url)) {
     }
     return n;
   };
-  if (cmd === 'pause') {
-    if (!rest.join(' ').trim()) {
-      console.error('写上暂停的原因：node tools/owner-ledger.mjs pause <原因>');
-      process.exit(2);
-    }
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, PAUSE_FILE), `${new Date().toISOString()} ${rest.join(' ')}\n`);
-    console.log('已暂停自主执行：所有 Claude 和 Codex 会话的推送、开 PR、合并、交合并执行器、装机、发布从现在起被拒绝，收尾不再拦请示。你在飞书直接回「合并」不经会话，要一起停，另跑 /usr/bin/python3 ~/.hermes/scripts/merge_policy.py（见《工程流程》第 5 节）。恢复：node tools/owner-ledger.mjs resume（要你本人在终端跑，会话跑会被拒绝）。');
-  } else if (cmd === 'resume') {
-    fs.rmSync(path.join(dir, PAUSE_FILE), { force: true });
-    console.log('已恢复自主执行。');
-  } else if (cmd === 'status') {
-    const s = pauseState(dir);
-    console.log(s.paused ? `暂停中：${s.note}` : '没有暂停。');
-  } else if (cmd && !cmd.startsWith('--')) {
-    console.error(`不认识的命令：${cmd}\n用法：node tools/owner-ledger.mjs [--days N] [--sample N] [--audit N] | pause <原因> | resume | status`);
+  if (cmd && !cmd.startsWith('--')) {
+    console.error(`不认识的命令：${cmd}\n用法：node tools/owner-ledger.mjs [--days N] [--sample N] [--audit N]`);
     process.exit(2);
   } else if (process.argv.includes('--audit')) {
     const root = process.env.AGENT_KIT_WORK_ROOT || path.join(os.homedir(), 'Documents', 'ChatGPT', '个人', 'work');

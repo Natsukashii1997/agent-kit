@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { asksReply, asksReplyBeyondStart, basisProblem, closing, hasWrapTool, judge, lastTurn, ledgerEntries, LEDGER_FILE, LOG_FILE, OFF_FILE, PAUSE_FILE, run } from '../hooks/wrapup-guard.mjs';
+import { asksReply, asksReplyBeyondStart, basisProblem, closing, hasWrapTool, judge, lastTurn, ledgerEntries, LEDGER_FILE, LOG_FILE, OFF_FILE, run } from '../hooks/wrapup-guard.mjs';
 
 const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'wrapup-guard.mjs');
 const WRAP = 'mcp__ccd_turn__wrap_up';
@@ -282,11 +282,10 @@ test('问你的依据（#211）：类别要在名单里，依据要能核对；�
   assert.equal(basisProblem('回复「已登录」。**问你的依据**：本人操作｜登录飞书开放平台后台'), 'ok');
 });
 
-test('整个钩子（#211）：带了按钮框但没有依据也拦一次；依据合格放行；全局暂停时不查依据', () => {
+test('整个钩子（#211）：带了按钮框但没有依据也拦一次；依据合格放行', () => {
   const withButtons = next => [user('x'), buttons(), result('u-wrap'), said(close('等你决定', next))];
-  const go = (records, extra = {}) => {
+  const go = records => {
     const { dir, transcript, env } = setup(records);
-    for (const f of extra.files || []) fs.writeFileSync(path.join(dir, f), '');
     const res = run({ session_id: 's-b', transcript_path: transcript }, env);
     const logged = fs.readFileSync(path.join(dir, LOG_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l).verdict);
     fs.rmSync(dir, { recursive: true, force: true });
@@ -300,24 +299,6 @@ test('整个钩子（#211）：带了按钮框但没有依据也拦一次；依�
   assert.deepEqual(bare.logged, ['block:no-basis']);
   const ok = go(withButtons('回复「删」。问你的依据：硬清单｜删除线上库里 2025 年的日报记录'));
   assert.deepEqual([ok.res, ok.logged], [null, ['pass:has-buttons']]);
-  const paused = go(withButtons('回复「合并」'), { files: [PAUSE_FILE] });
-  assert.deepEqual([paused.res, paused.logged], [null, ['pass:has-buttons']]);
-  // 暂停期间还在替他做决定：拦一次，让会话改成请示；账本照记，标上 paused
-  const acting = (() => {
-    const { dir, transcript, env } = setup([user('x', { uuid: 'turn-p' }), said(`代你定：缓存改用内存表｜因为：少一个依赖｜撤回：git revert abc\n\n${close('已结束', '本任务已结束，下一步无需任何动作。')}`)]);
-    fs.writeFileSync(path.join(dir, PAUSE_FILE), '2026-12-02T00:00:00Z 发现越权\n');
-    const res = run({ session_id: 's-p', cwd: '/w/proj', transcript_path: transcript }, env);
-    const again = run({ session_id: 's-p', cwd: '/w/proj', transcript_path: transcript, stop_hook_active: true }, env);
-    const rows = fs.readFileSync(path.join(dir, LEDGER_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    const logged = fs.readFileSync(path.join(dir, LOG_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l).verdict);
-    fs.rmSync(dir, { recursive: true, force: true });
-    return { res, again, rows, logged };
-  })();
-  assert.equal(acting.res.decision, 'block');
-  assert.match(acting.res.reason, /自主执行已全局暂停（2026-12-02T00:00:00Z 发现越权）.*缓存改用内存表/);
-  assert.equal(acting.again, null, '只拦一次');
-  assert.deepEqual(acting.rows.map(r => [r.what, r.paused, r.turn]), [['缓存改用内存表', true, 'turn-p']]);
-  assert.deepEqual(acting.logged, ['block:paused-autonomy']);
   const noAsk = go([user('x'), said(close('后台进行中', '我接着做'))]);
   assert.deepEqual([noAsk.res, noAsk.logged], [null, ['pass:not-needed']]);
 });
