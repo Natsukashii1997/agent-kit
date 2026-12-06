@@ -6,6 +6,17 @@ import path from 'node:path';
 import test from 'node:test';
 import { branchProblem, copyRuntime, installLocks, linkedSettings, realDir, RUNTIME_KEEP, releaseInstallLock, takeInstallLock, takeInstallLocks, ensureHandoffConfig, ensureOrganizeConfig, isOurHook, main, mergeHooks, mergeRules, ourHookGroups, ourPromptGroups, ourStartGroups, remindChangedAt, selfTest } from '../tools/install.mjs';
 
+// 收子进程的全部输出（#230）：等 'close'（输出流读完），不等 'exit'（进程退出时输出可能还没读完，CI 上抢锁测试丢过一次「GOT」）。
+// 报错和退出码一起收，断言失败时用 brief 带出来，进程真崩了也看得见
+const collect = c => new Promise(resolve => {
+  let out = '';
+  let err = '';
+  c.stdout?.on('data', d => (out += d));
+  c.stderr?.on('data', d => (err += d));
+  c.on('close', (code, signal) => resolve({ out: out.trim(), err: err.trim(), code, signal }));
+});
+const brief = r => `${r.out || '（空）'}${r.code ? ` 退出码 ${r.code}` : ''}${r.signal ? ` 信号 ${r.signal}` : ''}${r.err ? ` 报错：${r.err.split('\n')[0]}` : ''}`;
+
 const quiet = fn => {
   const log = console.log;
   const err = console.error;
@@ -411,7 +422,7 @@ test('运行目录换版本时一直有人在读（#141 审查 P1-01）：连换
   const reader = spawn('sh', ['-c', 'echo READY; n=0; while :; do n=$((n+1)); [ -x "$R/git-hooks/pre-push" ] && [ -f "$R/git-hooks/pre-push.mjs" ] && [ -f "$R/LESSONS.md" ] || echo "MISSING $n"; [ -f "$R.stop" ] && { echo "DONE $n"; exit 0; }; done'], { env: { ...process.env, R: runtime } });
   let out = '';
   reader.stdout.on('data', d => (out += d));
-  const done = new Promise(resolve => reader.on('exit', resolve));
+  const done = new Promise(resolve => reader.on('close', resolve)); // 等输出读完再查 DONE（#230）
   // 等读的一方真的跑起来再开始换；等待只看它的输出，不设和机器快慢挂钩的短时限（G-30）
   while (!out.includes('READY')) await new Promise(r => setTimeout(r, 20));
   const kits = Array.from({ length: 30 }, (_, i) => miniKit(`v${i + 1}`));
@@ -653,34 +664,25 @@ test('安装锁的范围（#141 审查 P1-04）：同一 home 换状态目录或
 test('安装锁并发（#141 审查 P1-04）：20 个进程同一 home、各用不同 XDG_STATE_HOME 抢，或 20 个进程不同 home、共用 CODEX_HOME 抢，各只有一个拿到', async () => {
   const url = new URL('../tools/install.mjs', import.meta.url).href;
   const code = `const m = await import(${JSON.stringify(url)}); const [h, e, p] = JSON.parse(process.argv[1]); const r = m.takeInstallLocks(m.installLocks(h, e, {}, p)); console.log(r.got ? 'GOT' : 'NO');`;
-  const race = args => Promise.all(args.map(a => new Promise(resolve => {
-    const c = spawn(process.execPath, ['--input-type=module', '-e', code, JSON.stringify(a)]);
-    let out = '';
-    c.stdout.on('data', d => (out += d));
-    c.on('exit', () => resolve(out.trim()));
-  })));
+  const race = args => Promise.all(args.map(a => collect(spawn(process.execPath, ['--input-type=module', '-e', code, JSON.stringify(a)]))));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
   const xdg = await race(Array.from({ length: 20 }, (_, i) => [home, { XDG_STATE_HOME: path.join(home, `xdg-${i}`) }, 'linux']));
-  assert.equal(xdg.filter(r => r === 'GOT').length, 1, xdg.join(','));
+  assert.equal(xdg.filter(r => r.out === 'GOT').length, 1, xdg.map(brief).join(' / '));
+  assert.equal(xdg.filter(r => r.out === 'NO').length, 19, xdg.map(brief).join(' / '));
   const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-codex-'));
   const homes = Array.from({ length: 20 }, () => fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-')));
   const cx = await race(homes.map(h => [h, { CODEX_HOME: shared, AGENT_KIT_STATE_DIR: path.join(h, 'state') }, 'darwin']));
-  assert.equal(cx.filter(r => r === 'GOT').length, 1, cx.join(','));
+  assert.equal(cx.filter(r => r.out === 'GOT').length, 1, cx.map(brief).join(' / '));
+  assert.equal(cx.filter(r => r.out === 'NO').length, 19, cx.map(brief).join(' / '));
 });
 
 test('安装锁并发（#141 审查 P1-04）：20 个进程同时抢一把锁，只有一个拿到', async () => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-state-'));
   const url = new URL('../tools/install.mjs', import.meta.url).href;
   const code = `const { takeInstallLock } = await import(${JSON.stringify(url)}); const r = takeInstallLock(process.argv[1]); console.log(r.token ? 'GOT' : 'NO');`;
-  const runs = Array.from({ length: 20 }, () => new Promise(resolve => {
-    const c = spawn(process.execPath, ['--input-type=module', '-e', code, state]);
-    let out = '';
-    c.stdout.on('data', d => (out += d));
-    c.on('exit', () => resolve(out.trim()));
-  }));
-  const results = await Promise.all(runs);
-  assert.equal(results.filter(r => r === 'GOT').length, 1, results.join(','));
-  assert.equal(results.filter(r => r === 'NO').length, 19);
+  const results = await Promise.all(Array.from({ length: 20 }, () => collect(spawn(process.execPath, ['--input-type=module', '-e', code, state]))));
+  assert.equal(results.filter(r => r.out === 'GOT').length, 1, results.map(brief).join(' / '));
+  assert.equal(results.filter(r => r.out === 'NO').length, 19, results.map(brief).join(' / '));
 });
 
 test('安装前核对版本（#141 审查 P1-03）：本地 main 和 GitHub 上的一致才装；有没推送的提交、落后、连不上、安装器有改动、git status 失败都拒绝', () => {
@@ -721,4 +723,15 @@ test('安装前核对版本（#141 审查 P1-03）：本地 main 和 GitHub 上�
 
   const failStatus = args => (args[0] === 'status' ? { status: 128, stdout: '', stderr: 'fatal: 坏了' } : spawnSync('git', ['-C', kit, ...args], { encoding: 'utf8', env }));
   assert.match(check(failStatus), /git status 跑不起来（退出码 128）/);
+});
+
+test('收子进程输出等输出流读完（#230）：进程先退出、输出后到也收得到；退出码和报错带进说明', async () => {
+  // 子进程派个孙进程：等到测试看见子进程 exit 才放行写 LATE，所以一定是子进程先退出、孙进程还拿着输出管道，不靠睡多久碰运气
+  const gate = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ak-gate-')), 'go');
+  const child = spawn('sh', ['-c', `(while [ ! -f "${gate}" ]; do sleep 0.05; done; echo LATE) & exit 0`]);
+  child.on('exit', () => fs.writeFileSync(gate, ''));
+  const late = await collect(child);
+  assert.equal(late.out, 'LATE');
+  const bad = await collect(spawn(process.execPath, ['-e', "console.error('炸了\\n第二行'); process.exit(3)"]));
+  assert.equal(brief(bad), '（空） 退出码 3 报错：炸了');
 });
