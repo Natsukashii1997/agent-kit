@@ -116,6 +116,32 @@ test('Python 并列测试布局：<父>/tests/ 与 <父>/<同级目录>/ 并列�
   for (const [text, file, from, want] of cases) assert.equal(refersTo(text, file, from), want, `${file} ← ${from}: ${text}`);
 });
 
+test('Python 并列布局：路径证据要在真实的 sys.path 调用参数里，同名模块分不清就不算（agent-kit#242 审查 AK242-P1-01）', () => {
+  const F = 'skills/foo/scripts/x.py', T = 'skills/foo/tests/test_x.py', L = 'skills/foo/lib/x.py';
+  const cases = [
+    // my-skills 里实际的写法：先赋给变量再传；变量里再引用变量；跨行的调用
+    ['from pathlib import Path\nimport sys\nSCRIPT_DIR = Path(__file__).resolve().parents[1] / "scripts"\nsys.path.insert(0, str(SCRIPT_DIR))\nimport x\n', F, T, true],
+    ['HERE = Path(__file__).resolve().parent\nSKILL = HERE.parent\nsys.path.insert(0, str(SKILL / "scripts"))\nimport x\n', F, T, true],
+    ['SCRIPT = HERE.parent / "scripts" / "x.py"\nsys.path.insert(0, str(SCRIPT.parent))\nimport x\n', F, T, true],
+    ['sys.path.insert(\n    0,\n    str(HERE.parent / "scripts"),\n)\nimport x\n', F, T, true],
+    // 伪造或指错
+    [`print("sys.path.insert(0, 'scripts')")\nimport x\n`, F, T, false], // 调用只在字符串里
+    ['flag = True  # sys.path.insert(0, "scripts")\nimport x\n', F, T, false], // 调用只在行尾注释里
+    ['sys.path.insert(0, "vendor")\nprint("scripts")\nimport x\n', F, T, false], // 加进去的是别的目录，目录名在别处
+    ['sys.path.insert(0, str(HERE.parent / "tools"))\nLIB = HERE.parent / "scripts"\nimport x\n', F, T, false], // 赋了值但没传给 sys.path
+    ['sys.path.insert(0, f"{HERE}/scripts")\nimport x\n', F, T, true], // f-string 里写着路径也是参数里的字面量
+  ];
+  for (const [text, file, from, want] of cases) assert.equal(refersTo(text, file, from), want, `${file} ← ${from}: ${text}`);
+  // 同名模块：scripts/x.py 和 lib/x.py 都加进了 sys.path，import x 到底是哪个分不清，两个都不算；只加了一个的照常算
+  const both = 'sys.path.insert(0, str(HERE.parent / "scripts"))\nsys.path.append(str(HERE.parent / "lib"))\nimport x\n';
+  const files = [F, L, T];
+  assert.equal(refersTo(both, F, T, files), false);
+  assert.equal(refersTo(both, L, T, files), false);
+  const one = 'sys.path.insert(0, str(HERE.parent / "scripts"))\nLIB_DIR = HERE.parent / "lib"\nimport x\n';
+  assert.equal(refersTo(one, F, T, files), true);
+  assert.equal(refersTo(one, L, T, files), false, 'lib 没加进 sys.path，写着目录名也不算');
+});
+
 test('认得各语言的测试文件，按文件名认被测模块', () => {
   for (const f of ['tests/a.test.mjs', 'src/a.spec.ts', 'test/helper.js', 'pkg/__tests__/x.jsx', 'hermes/tests/test_merge.py', 'a/b_test.py', 'x/y_test.go', 'AppTests.swift', 'tests/run.bats', 'src/__snapshots__/a.test.js.snap'])
     assert.ok(isTest(f), f);

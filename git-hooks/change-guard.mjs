@@ -448,6 +448,55 @@ function scanImports(text, closeIsRegex) {
 const noExt = p => p.slice(0, p.length - path.posix.extname(p).length);
 const SPAWN = /\b(?:execFile|execFileSync|spawn|spawnSync|exec|execSync|fork)\s*\(|\bsubprocess\.\w+\s*\(/;
 const suffixLen = (a, b) => { let k = 0; while (k < a.length && k < b.length && a[a.length - 1 - k] === b[b.length - 1 - k]) k++; return k; };
+// Python 并列布局（agent-kit#241、#242 审查 AK242-P1-01）：测试里真正调用 sys.path.insert / append 加进去的、和 tests/ 并列的
+// 目录名。只认真实的调用（字符串、注释里写的不算），路径证据要在调用的参数里：参数本身的字符串字面量，或参数里引用的、
+// 前面赋过值的变量（只追一层）的字面量；字面量按 / 切开，有一段等于同级目录名就算。认不出实际路径的写法一律不算。
+// 返回值：目标模块所在的同级目录在 sys.path 上，而且加进去的别的同级目录里没有同名模块（分不清 import 到的是哪个，不算）。
+const PY_STRING = /(?:[rRbBuUfF]{0,2})("|')(?:\\.|(?!\1)[^\\])*\1/g;
+function pySkeleton(line) {
+  // 字符串内容换成空白（保留引号和长度），再去掉行尾注释：剩下的才是真代码
+  const blank = line.replace(PY_STRING, m => m.replace(/[^'"]/g, ' '));
+  const hash = blank.indexOf('#');
+  return hash < 0 ? blank : blank.slice(0, hash);
+}
+function siblingDirsOnPath(code, parent, files, file) {
+  const literals = text => [...text.matchAll(PY_STRING)].map(m => m[0].replace(/^[rRbBuUfF]*(["'])|(["'])$/g, ''));
+  const assigned = new Map();
+  for (const l of code) {
+    const m = pySkeleton(l).match(/^\s*([A-Za-z_]\w*)\s*=[^=]/);
+    if (m) assigned.set(m[1], l.slice(l.indexOf('=') + 1));
+  }
+  const evidence = (text, depth) => {
+    const own = literals(text);
+    if (depth === 0) return own;
+    const idents = [...pySkeleton(text).matchAll(/\b[A-Za-z_]\w*\b/g)].map(m => m[0]).filter(n => assigned.has(n));
+    return [...own, ...idents.flatMap(n => evidence(assigned.get(n), depth - 1))];
+  };
+  const onPath = new Set();
+  code.forEach((l, i) => {
+    const skeleton = pySkeleton(l);
+    for (const call of skeleton.matchAll(/\bsys\.path\.(?:insert|append)\s*\(/g)) {
+      // 参数：从左括号到配对的右括号，跨行的接着往下读（最多 5 行）
+      let arg = '', depth = 0, done = false;
+      for (let j = i, start = call.index + call[0].length - 1; j < Math.min(code.length, i + 5) && !done; j++, start = 0) {
+        const raw = code[j], sk = pySkeleton(raw);
+        for (let k = start; k < sk.length; k++) {
+          if (sk[k] === '(') depth++;
+          else if (sk[k] === ')' && --depth === 0) { arg += raw.slice(start, k + 1); done = true; break; }
+        }
+        if (!done) arg += sk.length >= start ? raw.slice(start, sk.length) + '\n' : '';
+      }
+      if (!done) continue;
+      for (const lit of evidence(arg, 1)) for (const seg of lit.split('/')) if (seg && seg !== '.' && seg !== '..') onPath.add(seg);
+    }
+  });
+  const sibling = path.posix.basename(path.posix.dirname(file));
+  if (!onPath.has(sibling)) return false;
+  const base = path.posix.basename(file);
+  const at = d => (parent === '.' ? `${d}/${base}` : `${parent}/${d}/${base}`);
+  return ![...onPath].some(d => d !== sibling && d !== 'tests' && files.includes(at(d)));
+}
+
 export function refersTo(text, file, from, files = [file], aliases = []) {
   const ext = path.extname(file);
   const lines = text.split('\n').filter(l => !COMMENT.test(l));
@@ -499,10 +548,8 @@ export function refersTo(text, file, from, files = [file], aliases = []) {
       // 写着那个同级目录名（my-skills 的 skills/<名字>/tests/ 与 scripts/ 就是这样）
       return parts.length >= 2 || dir === '.' || fromDir === dir || fromDir.startsWith(`${dir}/`) || siblingOnPath;
     };
-    const sibling = path.posix.basename(dir);
     const siblingOnPath = path.posix.basename(fromDir) === 'tests' && path.posix.dirname(fromDir) === path.posix.dirname(dir)
-      && code.some(l => /\bsys\.path\.(?:insert|append)\s*\(/.test(l))
-      && code.some(l => l.includes(`"${sibling}"`) || l.includes(`'${sibling}'`));
+      && siblingDirsOnPath(code, path.posix.dirname(fromDir), files, file);
     return code.some(l => {
       const m = l.match(/^\s*from\s+([\w.]+)\s+import\s+(.+)$/);
       if (m) return hit(m[1]) || m[2].split(',').some(n => hit(`${m[1]}${m[1].endsWith('.') ? '' : '.'}${n.trim().split(/\s+/)[0].replace(/[()]/g, '')}`));
