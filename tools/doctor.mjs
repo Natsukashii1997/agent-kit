@@ -519,6 +519,17 @@ function worktrees(repo, run) {
   return list.length ? list : [{ path: repo, branch: '' }];
 }
 
+// 路径确实没了（被删掉）才算；没权限、读不出（EACCES、EPERM、EIO 等）不算，那是还在、只是有问题
+const PATH_GONE = new Set(['ENOENT', 'ENOTDIR']);
+function pathGone(p) {
+  try {
+    fs.statSync(p);
+    return false;
+  } catch (e) {
+    return PATH_GONE.has(e.code);
+  }
+}
+
 // 两个入口分别查：缺 pre-push 推送前不查，缺 commit-msg 修复提交不查「同类：」，哪个缺都是 ✗（#141 审查 P1-02）。
 // wanted：这个仓库要装的入口，默认两个都要，HOOK_EXCEPTIONS 里登记过的按登记的；可执行位、旧副本也只看要装的（#141 审查 P2-07）
 export function inspectGitHooks(hooksDir, wanted = GIT_HOOKS) {
@@ -559,7 +570,29 @@ function checkRepoHooks({ config, env, home, run, dir }) {
     const oldCopies = [];
     const list = worktrees(repo, run);
     if (!list) warn.push(`${path.basename(repo)}：git worktree list 跑不起来，只查了主检出，别的 worktree 没查（查不全）`);
+    // 别的会话随时在建、删自己的 worktree：列出来时还在、查到一半没了的，这处的结果整个不算（它已经不存在，没有钩子要查），
+    // 不能让一处的 ENOENT 把整个体检和每周汇总带崩，也不能把「读不出」「目录不在」「没有钩子」误报成钩子问题。
+    // 每处先记在 out 里，查完再确认目录还在才并进总账；只认 ENOENT、ENOTDIR 是「没了」（没权限读不算），
+    // 吞掉的异常也只限这两种，别的错照旧抛。主检出（i === 0）不走这条。
     (list || [{ path: repo, branch: '' }]).forEach((wt, i) => {
+      const out = { warn: [], fail: [], noDir: [], oldCopies: [], checked: 0, forwarders: 0 };
+      let err = null;
+      try {
+        checkOne(wt, i, out);
+      } catch (e) {
+        err = e;
+      }
+      if (i > 0 && (!err || PATH_GONE.has(err.code)) && pathGone(wt.path)) return;
+      if (err) throw err;
+      warn.push(...out.warn);
+      fail.push(...out.fail);
+      noDir.push(...out.noDir);
+      oldCopies.push(...out.oldCopies);
+      checked += out.checked;
+      forwarders += out.forwarders;
+    });
+    function checkOne(wt, i, out) {
+      const { warn, fail, noDir, oldCopies } = out;
       const rel = path.relative(fs.realpathSync(repo), fs.realpathSync(wt.path));
       const label = i === 0 ? path.basename(repo) : `${path.basename(repo)} 的 worktree ${rel.startsWith('..') ? wt.path : rel}（${wt.branch}）`;
       // --path：和 git 自己一样展开 ~/（#141 审查）
@@ -573,7 +606,7 @@ function checkRepoHooks({ config, env, home, run, dir }) {
           warn.push(`${label}：带了 scripts/hooks 却没设 core.hooksPath，推送前、提交前检查不跑（有意停用时可忽略）。装：git -C "${wt.path}" config core.hooksPath scripts/hooks`);
         return;
       }
-      checked += 1;
+      out.checked += 1;
       const hooksDir = path.resolve(wt.path, hp);
       if (hp === '/dev/null') return warn.push(`${label}：core.hooksPath 指向 /dev/null，钩子停用了（有意停用时可忽略）`);
       if (!fs.existsSync(hooksDir) || !fs.statSync(hooksDir).isDirectory()) return noDir.push(i === 0 ? '主检出' : label.slice(path.basename(repo).length + ' 的 worktree '.length));
@@ -581,12 +614,12 @@ function checkRepoHooks({ config, env, home, run, dir }) {
       if (!h.hooks.length) return fail.push(`${label}：core.hooksPath=${hp}，目录里没有 pre-push 和 commit-msg，钩子不跑`);
       if (h.missing.length) fail.push(`${label}：core.hooksPath=${hp}，目录里缺 ${h.missing.join('、')}，${h.missing.includes('pre-push') ? '推送前不查规则、不跑测试' : '修复提交不查「同类：」'}`);
       if (h.notExec.length) fail.push(`${label}：${h.notExec.join('、')} 没有可执行位，git 会跳过它（chmod +x "${hooksDir}/${h.notExec[0]}"）`);
-      forwarders += h.forward.length;
+      out.forwarders += h.forward.length;
       // 旧副本：主检出单列一行；别的 worktree 按仓库合成一行（从那里推送、提交跑的还是旧版，#141 审查 P2-07）
       if (i > 0 && !isFrozen && h.copies.length) oldCopies.push(label.slice(path.basename(repo).length + ' 的 worktree '.length));
       if (i === 0 && !isFrozen && (h.copies.length || fs.existsSync(path.join(wt.path, 'scripts', 'check-rules.mjs'))))
         warn.push(`${label}：${[...h.copies, ...(fs.existsSync(path.join(wt.path, 'scripts', 'check-rules.mjs')) ? ['scripts/check-rules.mjs'] : [])].join('、')} 还是仓库自己的副本，没换成转发到 agent-kit 共用实现（#133）`);
-    });
+    }
     if (oldCopies.length)
       warn.push(`${path.basename(repo)}：${oldCopies.length} 处 worktree 的钩子还是仓库自己的旧副本，从那里推送、提交跑的是旧版：${oldCopies.slice(0, 3).join('、')}${oldCopies.length > 3 ? ` 等 ${oldCopies.length} 处` : ''}（用完的可以清掉，还要用的先变基到 main）`);
     // 同一仓库里设了 core.hooksPath、检出里却没有那个目录的，合成一行：多是钩子进 main 之前开的旧 worktree，从那里推送、提交都不查
