@@ -1151,3 +1151,31 @@ test('设置文件有没提交的改动：直接拦，不按那份设置查（#2
   write('scripts/hooks.json', JSON.stringify({ checkRules: { off: ['admission'] } }));
   assert.match(configDrift(root), /有没提交的改动（M）/);
 });
+
+// #176 改成白名单保守判定（2026-12-07）：认不出的写法一律当没赋过、照报。下面是 ChatGPT 审查各轮列出的漏报写法，
+// 每段之后的引用都必须报出来；先于重写单独提交，重写前在旧判定上验红。
+test('G-08 白名单反例：审查列出的漏报写法全部要报（#176 改判定方式）', t => {
+  const { root, write } = tempRoot(t);
+  const cases = [
+    ['P1-05 参数里的 read', ['echo read X', '[ -n "$X" ]']],
+    ['P1-05 重定向目标叫 read', ['> read read X </dev/null', '[ -n "$read" ]']],
+    ['P1-08 命令组进管道', ['{ X=1; } | cat', '[ -n "$X" ]']],
+    ['P1-08 命令组带重定向进管道', ['{ X=1; } 2>/dev/null | cat', '[ -n "$X" ]']],
+    ['P1-08 命令组放后台', ['{ X=1; } &', '[ -n "$X" ]']],
+    ['P1-10 if 分支里的条件赋值', ['if true; then true || X=1; else X=1; fi', '[ -n "$X" ]']],
+    ['P1-11 条件赋值后调用函数', ['check() { [ -n "$X" ]; }', 'false && X=1', 'check']],
+    ['P1-11 case 里调用、之后才赋值', ['check() { [ -n "$X" ]; }', 'case "$m" in fast) check ;; esac', 'X=1']],
+    ['P1-11 ! 前缀调用', ['check() { [ -n "$X" ]; }', '! check', 'X=1']],
+    ['P1-11 重定向前缀调用', ['check() { [ -n "$X" ]; }', '> /dev/null check', 'X=1']],
+    ['P1-11 赋值前缀调用', ['check() { [ -n "$X" ]; }', 'Y=1 check', 'X=1']],
+    ['P1-12 命令组作 and-or 首段', ['{ :; } || X=1', '[ -n "$X" ]']],
+    ['and-or 后的命令组', ['false && { X=1; }', '[ -n "$X" ]']],
+    ['管道里的赋值', ['X=1 | cat', '[ -n "$X" ]']],
+    ['后台赋值', ['X=1 &', '[ -n "$X" ]']],
+  ];
+  for (const [name, lines] of cases) {
+    write('scripts/a.sh', ['set -u', ...lines].join('\n') + '\n');
+    const refLine = lines.findIndex(l => /\[ -n "\$/.test(l)) + 2;
+    assert.ok(kinds(root).includes(`scripts/a.sh:${refLine} optvar`), `${name}：第 ${refLine} 行应报 G-08，实际 ${JSON.stringify(kinds(root))}`);
+  }
+});
