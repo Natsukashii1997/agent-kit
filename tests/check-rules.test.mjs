@@ -365,22 +365,91 @@ test('AGK193-P1-08：管道节点保留外层块路径，并隔离管道赋值',
   assert.deepEqual(kinds(root), ['scripts/a.sh:11 optvar']);
 });
 
-test('G-08 已知不支持：管道某一段本身是判断时外层赋值不算、命令组放进管道时赋值外溢（#176 审查 P1-08）', t => {
-  // 真实情况：第 4 行不该报（管道子 shell 继承函数里的 DEBUG）；第 8 行该报（{ …; } 在管道里是子 shell）。
-  // 2026-12-07 统计各项目真实脚本 0 次，钉住当前结果；改扫描器时同步改这条。
+test('G-08 已知不支持：管道某一段本身是判断时外层赋值不算（#176 审查 P1-08）', t => {
+  // 真实情况：第 4 行不该报（管道子 shell 继承函数里的 DEBUG）。2026-12-07 统计真实脚本未出现，改扫描器时同步改这条。
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u', 'f() {', '  DEBUG=0', '  printf x | [ -n "$DEBUG" ]', '}', 'f',
-    '{ X=1; } | cat', '[ -n "$X" ]',
   ].join('\n') + '\n');
   assert.deepEqual(kinds(root), ['scripts/a.sh:4 optvar']);
 });
 
-test('G-08 已知不支持：参数里的 read 当前会被误认为赋值', t => {
+test('AGK193-P1-05：只有命令名是 read 才算赋值', t => {
   const { root, write } = tempRoot(t);
-  write('scripts/a.sh', 'set -u\necho read X\n[ -n "$X" ]\n');
-  // 真实情况应为第 3 行报 optvar，改扫描器时同步改这条。
-  assert.deepEqual(kinds(root), []);
+  write('scripts/a.sh', [
+    'set -u',
+    'echo read X', '[ -n "$X" ]',
+    'while echo read X; do [ -n "$X" ]; done',
+    'IFS= read -r X', '[ -n "$X" ]',
+    'while IFS= read -r L; do [ -n "$L" ]; done',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:4 optvar']);
+});
+
+test('AGK193-P1-08：命令组放进管道或后台时赋值不外溢', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    '{ X=1; } | cat', '[ -n "$X" ]',
+    'printf x | { read -r Y; }', '[ -n "$Y" ]',
+    '{ Z=1; } &', '[ -n "$Z" ]',
+    '{ W=1; }', '[ -n "$W" ]',
+    '{ V=1; [ -n "$V" ]; } | cat',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:7 optvar']);
+});
+
+test('AGK193-P1-11：接在 && / || 后面的命令组、没有调用的函数，不一定执行的赋值都不算', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'false && { X=1; }', '[ -n "$X" ]',
+    'true || { Y=1; [ -n "$Y" ]; }', '[ -n "$Y" ]',
+    'Z=$(c) || { echo no; exit 1; }', '[ -n "$Z" ]',
+    'lib() { [ -n "$W" ]; }', 'false && W=1',
+    // 函数里、if 条件里的组照样认外层赋值（数字分身 dt_accounts_setup.sh 第 169 行的写法）
+    'f() {', '  local out rc', '  out=$(ps) && rc=0 || rc=$?', '  if [ "$rc" != 0 ] && { [ "$rc" != 1 ] || [ -n "$out" ]; }; then return 1; fi', '}', 'f',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:8 optvar']);
+});
+
+test('AGK193-P1-11：函数继承的顶层赋值要一定执行、块里的调用也算', t => {
+  const run = (source, expected) => {
+    const { root, write } = tempRoot(t);
+    write('scripts/a.sh', source);
+    assert.deepEqual(kinds(root), expected);
+  };
+  run('set -u\ncheck() { [ -n "$X" ]; }\nfalse && X=1\ncheck\n', ['scripts/a.sh:2 optvar']);
+  run('set -u\ncheck() { [ -n "$X" ]; }\ncase "$mode" in fast) if true; then check; fi ;; esac\nX=1\n', ['scripts/a.sh:2 optvar']);
+  run('set -u\ncheck() { [ -n "$X" ]; }\nX=1\nif true; then check; fi\n', []);
+  run('set -u\ncheck() { [ -n "$X" ]; }\nX=$(cmd) || exit 1\ncheck\n', []);
+});
+
+test('AGK193-P1-07：case 里嵌 if 再嵌 case，内外分支互不外溢', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'case "$outer" in',
+    '  a)',
+    '    if true; then',
+    '      case "$inner" in',
+    '        x)',
+    '          X=1',
+    '          [ -n "$X" ]',
+    '          ;;',
+    '        *)',
+    '          :',
+    '          ;;',
+    '      esac',
+    '    fi',
+    '',
+    '    [ -n "$X" ]',
+    '    ;;',
+    'esac',
+    '',
+    '[ -n "$X" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:16 optvar', 'scripts/a.sh:20 optvar']);
 });
 
 test('G-08 已知不支持：单引号值赋值当前会误报', t => {

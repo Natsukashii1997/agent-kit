@@ -44,11 +44,11 @@ const NAME = /^[A-Za-z_]\w*$/;
 // 命令替换 $(…) 和反引号里的、子 shell ( … ) 里的、here-doc 正文（#141 审查第 1、2 轮 P2-01）。
 // 管道任一段、& 放后台的命令里的赋值和 read 也不算（在子 shell 里，#176 审查 P1-03）；管道里的 while read 只对它自己的循环体有效。
 // 已知不支持（真实脚本里没出现过，2026-12-07 统计；测试钉住当前结果，真实情况应为所述行为，改扫描器时同步改测试）：
-// - echo read X 后引用：当前不报（漏报）；DEBUG='0' 后引用：当前报（多报，写 ${DEBUG:-} 可绕开）。
+// - DEBUG='0' 后引用：当前报（多报，写 ${DEBUG:-} 可绕开）。
 // - $(# ) comment 中的 )：当前不报（漏报）；Y=1 check 不记为顶层调用：当前不报（漏报）。
 // - X=1 >/dev/null 后引用：当前报（多报）。
-// - 管道某一段本身是判断（f() { DEBUG=0; printf x | [ -n "$DEBUG" ]; }）：当前报（多报，#176 审查 P1-08）；
-//   { X=1; } | cat 后引用：当前不报（漏报）。管道前缀只加在管道开始时那一段的赋值上，引用一侧带前缀、外层赋值不带。
+// - 管道某一段本身是判断（f() { DEBUG=0; printf x | [ -n "$DEBUG" ]; }）：当前报（多报，#176 审查 P1-08）。
+//   管道前缀只加在管道开始时那一段的赋值上，引用一侧带前缀、外层赋值不带。
 const ASSIGN = /^([A-Za-z_]\w*)=/;
 // shell 保留字：出现在命令位置时不是命令名（记录函数的顶层调用时排除）
 const RESERVED = new Set(['if', 'then', 'elif', 'else', 'fi', 'case', 'esac', 'while', 'until', 'for', 'select', 'do', 'done', 'function', '!', '{', '}']);
@@ -147,6 +147,8 @@ function shellAssignments(src) {
   const stack = [root];
   const scopeAt = Array(src.length).fill('');
   const assignments = [], references = [], commandGroups = [];
+  const ordinaryGroups = [];
+  let pendingClosedGroup = null;
   let pipeline = null;
   const path = () => stack.slice(1).map(b => b.id).join('/');
   const scopeFor = () => [pipeline?.id, path()].filter(Boolean).join('/');
@@ -159,6 +161,36 @@ function shellAssignments(src) {
   const push = (type, token, label = '') => stack.push(makeBlock(type, token, label));
   const pop = type => { const at = stack.map(x => x.type).lastIndexOf(type); if (at > 0) stack.splice(at); };
   const assignmentTokens = words => words.filter(t => t.type === 'word' && !t.hasSingle && ASSIGN.test(t.value));
+  const commandName = words => {
+    const redirect = /^(?:<<-?|>>?|>&|<&|>\|)$/;
+    for (let i = 0; i < words.length; i += 1) {
+      const token = words[i], value = token.value;
+      if (token.type === 'op' && redirect.test(value)) { i += 1; continue; }
+      if (token.type !== 'word') continue;
+      if (value === '!' || ASSIGN.test(value)) continue;
+      if (/^\d+$/.test(value) && redirect.test(words[i + 1]?.value || '')) continue;
+      if (/^(?:\d+)?(?:>>?|<|<>|>&|<&|>\||&>)\S/.test(value)) continue;
+      if (/^(?:\d+)?(?:>>?|<|<>|>&|<&|>\||&>)$/.test(value)) { i += 1; continue; }
+      return value;
+    }
+    return '';
+  };
+  const isolateGroup = group => {
+    if (!group || group.isolated) return;
+    group.isolated = true;
+    // 组节点插在它真实的词法位置：组外路径（{ 所在的作用域）之后，组内更深的路径之前。
+    // 放在整条路径最前面的话，函数、if 里的组会连外层的赋值也认不出（#176 审查 P1-08 指出的同类问题）
+    const node = `group@${group.start}`;
+    const base = scopeAt[group.start] === '@root' ? '' : scopeAt[group.start];
+    const insert = scope => {
+      if (!base) return [node, scope].filter(Boolean).join('/');
+      if (scope === base) return `${base}/${node}`;
+      if (scope.startsWith(`${base}/`)) return `${base}/${node}/${scope.slice(base.length + 1)}`;
+      return [node, scope].filter(Boolean).join('/');
+    };
+    for (let p = group.start + 1; p < group.end; p += 1) scopeAt[p] = insert(scopeAt[p] === '@root' ? '' : scopeAt[p]);
+    for (const a of assignments) if (a.pos > group.start && a.pos < group.end) a.scope = insert(a.scope);
+  };
   const recordCommand = (terminator, background = false) => {
     if (!command.length) {
       // 运算符后的换行是续行，保留同一条 and-or / 管道串的编号与段序。
@@ -169,7 +201,7 @@ function shellAssignments(src) {
     const effectiveWords = words.filter(t => !(t.type === 'word' && t.value === '!' && t.commandPosition));
     const names = assignmentTokens(effectiveWords);
     const first = effectiveWords.find(t => t.type === 'word');
-    const readAt = words.findIndex(t => t.value === 'read' && !t.hasSingle);
+    const readAt = commandName(words) === 'read' ? words.findIndex(t => t.type === 'word' && t.value === 'read' && !t.hasSingle) : -1;
     const allAssignments = names.length > 0 && effectiveWords.every(t => t.type !== 'word' || names.includes(t));
     const localCommand = first && /^(?:local|export|readonly|declare|typeset)$/.test(first.value);
     const scope = scopeFor();
@@ -219,12 +251,13 @@ function shellAssignments(src) {
   }
   for (let ti = 0; ti < tokens.length; ti += 1) {
     const t = tokens[ti], w = t.value;
+    if (pendingClosedGroup && t.type !== 'newline' && !(t.type === 'op' && ['|', '|&', '&'].includes(w))) pendingClosedGroup = null;
     t.scope = scopeFor();
     t.commandPosition = commandPosition;
     for (let p = t.start; p < t.end; p += 1) scopeAt[p] = t.scope || '@root';
     if (t.type === 'word') {
       const kw = (commandPosition || (pending === 'loop-header' && w === 'do')) && plainWord(t) ? w : '';
-      if (commandPosition && !RESERVED.has(w) && !definitionNames.has(t.start) && t.scope === '' && /^[A-Za-z_]\w*$/.test(w)) {
+      if (commandPosition && !RESERVED.has(w) && !definitionNames.has(t.start) && !t.scope.split('/').some(part => part.startsWith('function:')) && /^[A-Za-z_]\w*$/.test(w)) {
         if (!topLevelCalls.has(w)) topLevelCalls.set(w, []);
         topLevelCalls.get(w).push(t.start);
       }
@@ -253,12 +286,31 @@ function shellAssignments(src) {
       continue;
     }
     if (t.type === 'brace' && w === '{') {
+      const activePipeline = pipeline;
+      // 接在 && / || 后面（串的第 2 段起）的命令组不一定执行：组内赋值只对组内有效（#176 审查 P1-10 同一口径）
+      const conditional = !command.length && Boolean(andor && andor.segment >= 1);
       recordCommand(';');
+      if (activePipeline) pipeline = activePipeline;
       const fnName = functionDefinitions.get(t.start);
       if (fnName) { push('function', t, fnName); command = []; }
+      else ordinaryGroups.push({ start: t.start, end: 0, pipelineAtOpen: Boolean(activePipeline), conditional, isolated: false });
       commandPosition = true; continue;
     }
-    if (t.type === 'brace' && w === '}') { recordCommand(';'); if (stack.at(-1)?.type === 'function') pop('function'); commandPosition = true; continue; }
+    if (t.type === 'brace' && w === '}') {
+      const activePipeline = pipeline;
+      recordCommand(';');
+      if (activePipeline) pipeline = activePipeline;
+      if (stack.at(-1)?.type === 'function') pop('function');
+      else {
+        const group = ordinaryGroups.pop();
+        if (group) {
+          group.end = t.end;
+          if (group.pipelineAtOpen || group.conditional) isolateGroup(group);
+          pendingClosedGroup = group;
+        }
+      }
+      commandPosition = true; continue;
+    }
     if (t.type === 'paren') {
       if (skippedFunctionParens.has(t.start)) continue;
       if (w === '(' && pending === 'case') { command.push(t); commandPosition = false; continue; }
@@ -270,11 +322,22 @@ function shellAssignments(src) {
     if (t.type === 'newline') { recordCommand('newline'); commandPosition = true; continue; }
     if (t.type === 'op') {
       if (w === '|' && pending === 'case') { command.push(t); commandPosition = false; continue; }
-      if (w === '|') { recordCommand('|'); commandPosition = true; continue; }
-      if (w === '|&') { recordCommand('|&'); commandPosition = true; continue; }
+      if (w === '|' || w === '|&') {
+        if (pendingClosedGroup) {
+          isolateGroup(pendingClosedGroup);
+          pipeline = { id: `pipeline@${pendingClosedGroup.start}` };
+          pendingClosedGroup = null;
+        } else recordCommand(w);
+        commandPosition = true; continue;
+      }
       if (w === '&&' || w === '||') { recordCommand(w); commandPosition = true; continue; }
-      if (w === '&') { recordCommand('&', true); commandPosition = true; continue; }
+      if (w === '&') {
+        if (pendingClosedGroup) { isolateGroup(pendingClosedGroup); pendingClosedGroup = null; recordCommand('&', true); }
+        else recordCommand('&', true);
+        commandPosition = true; continue;
+      }
       if (w === ';' || w === ';;' || w === ';&' || w === ';;&') {
+        pendingClosedGroup = null;
         recordCommand(w);
         if ((w === ';;' || w === ';&' || w === ';;&') && stack.at(-1)?.type === 'casebranch') { pop('casebranch'); pending = 'case'; }
         commandPosition = true; continue;
@@ -290,9 +353,9 @@ function shellAssignments(src) {
       if (c.mode === 'elif') for (const a of assignments) if (a.pos >= c.start && a.pos < c.end) a.scope = c.scope;
     } else if (c.mode === 'loop') {
       // while/until 的 read 只保证在循环体开始时发生，循环之后不算已赋值。
-      const readCommands = commandGroups.filter(g => g.words[0]?.start >= c.start && g.words.at(-1)?.end <= c.end && g.words.some(t => t.value === 'read'));
+      const readCommands = commandGroups.filter(g => g.words[0]?.start >= c.start && g.words.at(-1)?.end <= c.end && commandName(g.words) === 'read');
       for (const group of readCommands) {
-        const at = group.words.findIndex(t => t.value === 'read');
+        const at = group.words.findIndex(t => t.type === 'word' && t.value === 'read' && !t.hasSingle);
         for (const t of group.words.slice(at + 1)) {
           if (t.value.startsWith('-')) continue;
           if (t.type === 'word' && NAME.test(t.value)) assignments.push({ name: t.value, pos: t.start, scope: c.scope ?? '', andor: null });
@@ -320,10 +383,11 @@ function shellAssignments(src) {
     if (refPath.some(part => part.startsWith('function:'))) {
       const fn = refPath.find(part => part.startsWith('function:'));
       const name = fn.slice(fn.indexOf(':') + 1, fn.lastIndexOf('@'));
-      // 顶层调用：顶层命令位置上出现的函数名（echo check 里的 check 不算），取定义之后的第一次
+      // 顶层调用：不在任何函数体内、命令位置上出现的函数名（echo check 里的 check 不算），取定义之后的第一次。
       const firstCall = topLevelCalls.get(name)?.find(pos => pos > Number(fn.slice(fn.lastIndexOf('@') + 1)));
       if (assignPath.length === 0) {
         // 找不到文件顶层调用时按库脚本回退到全文件顶层赋值；无法推断外部 source 后的调用顺序，可能把调用前赋值视为已执行。
+        if (a.andor && a.andor.segment !== 0) return false; // 不一定执行的顶层赋值不算（#176 审查 P1-11）
         return firstCall !== undefined ? a.pos < firstCall : true;
       }
     }
