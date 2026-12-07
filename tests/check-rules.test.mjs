@@ -48,7 +48,7 @@ test('G-07：测试文件里临时起的服务不查 listen、origin，别的规
   assert.deepEqual(kinds(root), ['src/latest.js:1 listen', 'src/latest.js:1 origin', 'server/src/index.ts:1 origin', 'server/src/tests/helper.ts:2 time']);
 });
 
-test('G-08：同一文件里赋过值的变量是脚本自己的，不当可选开关报（agent-autoloop 带回）', t => {
+test('G-08 白名单判定：条件里的赋值不算赋过，现在照报（agent-autoloop 带回）', t => {
   const { root, write } = tempRoot(t);
   // agent-autoloop scripts/install-smoke.sh 的写法：骨架 0.5.2 会把这两行都报出来
   write('scripts/smoke.sh', 'set -eu\nup_pid=""\nif [ -n "$up_pid" ]; then kill "$up_pid"; fi\nif ! files=$(git diff) || [ -z "$files" ]; then echo none; fi\nlocal_x() { local mode=a; [ -n "$mode" ]; }\n[ -z "$OPT" ] && echo opt\n');
@@ -94,7 +94,7 @@ test('G-08：引号里的 && ; # 不切、不当注释（#141 审查 P2-01）：
   assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:9 optvar', 'scripts/a.sh:13 optvar']);
 });
 
-test('G-08：只给一条命令设的 X=1 cmd、命令替换和子 shell 里的、here-doc 正文都不算赋过值（#141 审查第 2 轮 P2-01）', t => {
+test('G-08 白名单：替换内部不认，包含替换值的独立赋值仍认（#141 审查第 2 轮 P2-01）', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u',
@@ -146,7 +146,7 @@ test('G-08：块内先赋后用有效，&& 右侧赋值无效（#176）', t => {
   assert.deepEqual(kinds(root), ['scripts/a.sh:5 optvar', 'scripts/a.sh:10 optvar', 'scripts/a.sh:12 optvar']);
 });
 
-test('G-08：if 每个分支赋值才对块后有效；if 条件赋值有效（#176）', t => {
+test('G-08 白名单判定：分支退出和 if 条件赋值现在照报（#176）', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u',
@@ -157,10 +157,10 @@ test('G-08：if 每个分支赋值才对块后有效；if 条件赋值有效（#
     'if ! C=$(cmd); then echo failed; fi',
     '[ -n "$C" ]',
   ].join('\n') + '\n');
-  assert.deepEqual(kinds(root), ['scripts/a.sh:5 optvar']);
+  assert.deepEqual(kinds(root), ['scripts/a.sh:5 optvar', 'scripts/a.sh:7 optvar']);
 });
 
-test('G-08：函数体引用允许整个文件的顶层赋值；先于引用的顶层赋值有效（#176）', t => {
+test('G-08 白名单判定：函数只继承定义前的顶层赋值，定义后的赋值现在照报（#176）', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u',
@@ -169,7 +169,7 @@ test('G-08：函数体引用允许整个文件的顶层赋值；先于引用的�
     'DEBUG=0',
     '[ -n "$DEBUG" ]',
   ].join('\n') + '\n');
-  assert.deepEqual(kinds(root), []);
+  assert.deepEqual(kinds(root), ['scripts/a.sh:2 optvar']);
 });
 
 test('G-08：屏蔽命令替换与 here-doc 中的嵌套赋值；保留外层赋值（#176 返修）', t => {
@@ -182,7 +182,7 @@ test('G-08：屏蔽命令替换与 here-doc 中的嵌套赋值；保留外层赋
   assert.deepEqual(kinds(root), ['scripts/a.sh:5 optvar', 'scripts/a.sh:9 optvar']);
 });
 
-test('G-08：参数展开花括号不是块；同类 and-or 链保证赋值已执行（#176 返修）', t => {
+test('G-08 白名单判定：if 条件赋值和 and-or 后续段现在照报（#176 返修）', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u',
@@ -191,7 +191,7 @@ test('G-08：参数展开花括号不是块；同类 and-or 链保证赋值已�
     '  ! files=$(git diff) || [ -z "$files" ]; then echo skip; fi',
     'false || true && X=1 || [ -n "$X" ]',
   ].join('\n') + '\n');
-  assert.deepEqual(kinds(root), ['scripts/a.sh:6 optvar']);
+  assert.deepEqual(kinds(root), []);
 });
 
 test('G-08：and-or 串第一段赋值对串外有效，后续段赋值无效（#176 返修第 2 次）', t => {
@@ -205,17 +205,17 @@ test('G-08：and-or 串第一段赋值对串外有效，后续段赋值无效（
   assert.deepEqual(kinds(root), ['scripts/a.sh:7 optvar']);
 });
 
-test('G-08：elif 条件赋值只在该 elif 分支有效（#176 返修第 2 次）', t => {
+test('G-08 白名单判定：elif 条件赋值和分支外引用现在照报（#176 返修第 2 次）', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u',
     'if a; then :; elif X=$(cmd); then [ -n "$X" ]; fi',
     '[ -n "$X" ]',
   ].join('\n') + '\n');
-  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar']);
+  assert.deepEqual(kinds(root), ['scripts/a.sh:2 optvar', 'scripts/a.sh:3 optvar']);
 });
 
-test('G-08：跨行 if 条件扫描到 then，串内可用但第 2 段赋值不外溢（#176 返修第 2 次）', t => {
+test('G-08 白名单判定：跨行 if 条件里的赋值和之后引用都照报（#176 返修第 2 次）', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u',
@@ -247,7 +247,7 @@ test('AGK193-P1-02：条件命令的临时环境赋值不算当前 shell 赋值'
   assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:4 optvar']);
 });
 
-test('AGK193-P1-03：管道和后台赋值/read 不外溢，管道 while 体内仍有效', t => {
+test('G-08 白名单判定：管道循环体的 read 不记为赋值，普通循环体仍有效', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u', 'X=1 | cat', '[ -n "$X" ]',
@@ -259,13 +259,47 @@ test('AGK193-P1-03：管道和后台赋值/read 不外溢，管道 while 体内�
   assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:7 optvar', 'scripts/a.sh:9 optvar']);
 });
 
-test('AGK193-P1-04：普通花括号命令组不创建函数作用域', t => {
+test('G-08 白名单：and-or 串里紧挨前一段的赋值', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'if [ "${GITHUB_EVENT_NAME:-}" != pull_request ] ||',
+    '  ! files=$(git diff --no-renames --name-only HEAD^1 HEAD 2>/dev/null) || [ -z "$files" ]; then :; fi',
+    'P=$(cmd) || [ -z "$P" ]',
+    'false || X=1 || true && [ -n "$X" ]',
+    'if ! C=$(cmd) || [ -z "$C" ]; then :; fi',
+    '[ -n "$C" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:5 optvar', 'scripts/a.sh:7 optvar']);
+});
+
+test('G-08 白名单：if/else 每个分支都赋值', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'if true; then',
+    '  BUILD_ORIGIN=$(bundle_source "$NEW") || { :; exit 1; }',
+    'else',
+    '  BUILD_ORIGIN=',
+    'fi',
+    '[ -n "$BUILD_ORIGIN" ]',
+    'if true; then X=1; fi',
+    '[ -n "$X" ]',
+    'if true; then true || Y=1; else Y=1; fi',
+    '[ -n "$Y" ]',
+    'if a; then A=1; elif b; then A=2; else A=3; fi',
+    '[ -n "$A" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:9 optvar', 'scripts/a.sh:11 optvar']);
+});
+
+test('G-08 白名单判定：普通命令组内的赋值不认，组内外引用现在照报', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u', '{ [ -n "$X" ]; }', 'X=1', '[ -n "$X" ]',
     '{ Y=1; }', '[ -n "$Y" ]',
   ].join('\n') + '\n');
-  assert.deepEqual(kinds(root), ['scripts/a.sh:2 optvar']);
+  assert.deepEqual(kinds(root), ['scripts/a.sh:2 optvar', 'scripts/a.sh:6 optvar']);
 });
 
 test('AGK193-P2-01：賦值位置取記號起點，不取行內首次同名文本', t => {
@@ -294,7 +328,7 @@ test('AGK193-P2-03：命令替换括号深度尊重注释和引号', t => {
   assert.deepEqual(kinds(root), ['scripts/a.sh:6 optvar', 'scripts/a.sh:8 optvar']);
 });
 
-test('AGK193-P2-04：函数体只继承首次顶层调用前的赋值；未调用时采用文件级回退', t => {
+test('G-08 白名单判定：函数定义后的顶层赋值不继承，现在照报', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u',
@@ -302,16 +336,16 @@ test('AGK193-P2-04：函数体只继承首次顶层调用前的赋值；未调�
     'late() { [ -n "$Y" ]; }', 'Y=1', 'late',
     'unused() { [ -n "$Z" ]; }', 'Z=1',
   ].join('\n') + '\n');
-  assert.deepEqual(kinds(root), ['scripts/a.sh:2 optvar']);
+  assert.deepEqual(kinds(root), ['scripts/a.sh:2 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:8 optvar']);
 });
 
-test('AGK193-P2-04：参数里出现的函数名不算调用，取顶层命令位置上的第一次', t => {
+test('G-08 白名单判定：不分析函数调用位置，函数定义后的赋值现在照报', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u',
     'check() { [ -n "$X" ]; }', 'echo check', 'X=1', 'check',
   ].join('\n') + '\n');
-  assert.deepEqual(kinds(root), []);
+  assert.deepEqual(kinds(root), ['scripts/a.sh:2 optvar']);
 });
 
 test('AGK193-P1-07：case 每个模式重新建立分支作用域', t => {
@@ -335,7 +369,7 @@ test('AGK193-P1-07：esac 之后回到普通命令，管道照常识别', t => {
   assert.deepEqual(kinds(root), ['scripts/a.sh:6 optvar']);
 });
 
-test('AGK193-P1-10：if 分支合并忽略 and-or 后续段里的条件赋值', t => {
+test('G-08 白名单判定：分支内非首段赋值不提升，fi 后全分支赋值有效', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u', 'if true; then true || X=1; else X=1; fi', '[ -n "$X" ]',
@@ -365,13 +399,12 @@ test('AGK193-P1-08：管道节点保留外层块路径，并隔离管道赋值',
   assert.deepEqual(kinds(root), ['scripts/a.sh:11 optvar']);
 });
 
-test('G-08 已知不支持：管道某一段本身是判断时外层赋值不算（#176 审查 P1-08）', t => {
-  // 真实情况：第 4 行不该报（管道子 shell 继承函数里的 DEBUG）。2026-12-07 统计真实脚本未出现，改扫描器时同步改这条。
+test('G-08 白名单：管道段引用继承同块中此前的赋值', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u', 'f() {', '  DEBUG=0', '  printf x | [ -n "$DEBUG" ]', '}', 'f',
   ].join('\n') + '\n');
-  assert.deepEqual(kinds(root), ['scripts/a.sh:4 optvar']);
+  assert.deepEqual(kinds(root), []);
 });
 
 test('AGK193-P1-05：只有命令名是 read 才算赋值', t => {
@@ -386,7 +419,7 @@ test('AGK193-P1-05：只有命令名是 read 才算赋值', t => {
   assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:4 optvar']);
 });
 
-test('AGK193-P1-08：命令组放进管道或后台时赋值不外溢', t => {
+test('G-08 白名单判定：命令组不作为块，组内赋值一律不认', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u',
@@ -396,7 +429,7 @@ test('AGK193-P1-08：命令组放进管道或后台时赋值不外溢', t => {
     '{ W=1; }', '[ -n "$W" ]',
     '{ V=1; [ -n "$V" ]; } | cat',
   ].join('\n') + '\n');
-  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:7 optvar']);
+  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:7 optvar', 'scripts/a.sh:9 optvar', 'scripts/a.sh:10 optvar']);
 });
 
 test('AGK193-P1-04：函数里的普通命令组结束时不结束函数', t => {
@@ -408,7 +441,7 @@ test('AGK193-P1-04：函数里的普通命令组结束时不结束函数', t => 
   assert.deepEqual(kinds(root), ['scripts/a.sh:12 optvar']);
 });
 
-test('AGK193-P1-11：接在 && / || 后面的命令组、没有调用的函数，不一定执行的赋值都不算', t => {
+test('G-08 白名单判定：命令组赋值不认，and-or 首段赋值和组内引用照规则判断', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u',
@@ -416,13 +449,13 @@ test('AGK193-P1-11：接在 && / || 后面的命令组、没有调用的函数�
     'true || { Y=1; [ -n "$Y" ]; }', '[ -n "$Y" ]',
     'Z=$(c) || { echo no; exit 1; }', '[ -n "$Z" ]',
     'lib() { [ -n "$W" ]; }', 'false && W=1',
-    // 函数里、if 条件里的组照样认外层赋值（数字分身 dt_accounts_setup.sh 第 169 行的写法）
+    // 条件和命令组里的赋值都不加入白名单。
     'f() {', '  local out rc', '  out=$(ps) && rc=0 || rc=$?', '  if [ "$rc" != 0 ] && { [ "$rc" != 1 ] || [ -n "$out" ]; }; then return 1; fi', '  { [ -n "$out" ]; } | cat', '}', 'f',
   ].join('\n') + '\n');
-  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:8 optvar']);
+  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:4 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:8 optvar']);
 });
 
-test('AGK193-P1-11：函数继承的顶层赋值要一定执行、块里的调用也算', t => {
+test('G-08 白名单判定：函数只继承定义前的无条件顶层赋值，现在照报', t => {
   const run = (source, expected) => {
     const { root, write } = tempRoot(t);
     write('scripts/a.sh', source);
@@ -430,8 +463,8 @@ test('AGK193-P1-11：函数继承的顶层赋值要一定执行、块里的调�
   };
   run('set -u\ncheck() { [ -n "$X" ]; }\nfalse && X=1\ncheck\n', ['scripts/a.sh:2 optvar']);
   run('set -u\ncheck() { [ -n "$X" ]; }\ncase "$mode" in fast) if true; then check; fi ;; esac\nX=1\n', ['scripts/a.sh:2 optvar']);
-  run('set -u\ncheck() { [ -n "$X" ]; }\nX=1\nif true; then check; fi\n', []);
-  run('set -u\ncheck() { [ -n "$X" ]; }\nX=$(cmd) || exit 1\ncheck\n', []);
+  run('set -u\ncheck() { [ -n "$X" ]; }\nX=1\nif true; then check; fi\n', ['scripts/a.sh:2 optvar']);
+  run('set -u\ncheck() { [ -n "$X" ]; }\nX=$(cmd) || exit 1\ncheck\n', ['scripts/a.sh:2 optvar']);
 });
 
 test('AGK193-P1-07：case 里嵌 if 再嵌 case，内外分支互不外溢', t => {
@@ -461,13 +494,12 @@ test('AGK193-P1-07：case 里嵌 if 再嵌 case，内外分支互不外溢', t =
   assert.deepEqual(kinds(root), ['scripts/a.sh:16 optvar', 'scripts/a.sh:20 optvar']);
 });
 
-test('G-08 已知不支持：单引号值赋值当前会误报', t => {
+test('G-08 白名单：单引号赋值认作已赋值，字符串里的赋值不认', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
     'set -u', "DEBUG='0'", '[ -n "$DEBUG" ]', "X='a b'", '[ -n "$X" ]', "echo 'Y=1'", '[ -n "$Y" ]',
   ].join('\n') + '\n');
-  // 真实情况应不报前两次赋值后的判断、并报第 7 行；改扫描器时同步改这条。
-  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:7 optvar']);
+  assert.deepEqual(kinds(root), ['scripts/a.sh:7 optvar']);
 });
 
 test('G-08 已知不支持：命令替换紧邻 # 的注释括号当前会漏报', t => {
@@ -477,18 +509,37 @@ test('G-08 已知不支持：命令替换紧邻 # 的注释括号当前会漏报
   assert.deepEqual(kinds(root), []);
 });
 
-test('G-08 已知不支持：赋值前缀的函数调用当前会按未调用回退', t => {
+test('G-08 白名单判定：函数不继承定义后的顶层赋值，现在照报', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', 'set -u\ncheck() { [ -n "$X" ]; }\nY=1 check\nX=1\n');
-  // 真实情况应第 2 行报 optvar；改扫描器时同步改这条。
-  assert.deepEqual(kinds(root), []);
+  assert.deepEqual(kinds(root), ['scripts/a.sh:2 optvar']);
 });
 
-test('G-08 已知不支持：赋值后的重定向当前导致漏认赋值', t => {
+test('G-08 白名单判定：赋值后跟重定向不认作赋值，现在照报', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', 'set -u\nX=1 >/dev/null\n[ -n "$X" ]\n');
-  // 真实情况应不报；改扫描器时同步改这条。
   assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar']);
+});
+
+test('G-08 白名单：认的写法不报', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'X=1',
+    'if true; then [ -n "$X" ]; fi',
+    'case x in x) [ -n "$X" ] ;; esac',
+    'while false; do [ -n "$X" ]; done',
+    'for arg in a b; do [ -n "$X" ]; done',
+    'X=$(cmd) || exit 1', '[ -n "$X" ]',
+    'X=$(cmd) || { echo no; exit 1; }', '[ -n "$X" ]',
+    'work() {', '  local X="$1"', '  [ -n "$X" ]', '}',
+    'read -r X', '[ -n "$X" ]',
+    'while IFS= read -r L; do [ -n "$L" ]; done',
+    'for f in a b; do [ -n "$f" ]; done',
+    'if true; then Y=1; [ -n "$Y" ]; fi',
+    'Z=1', 'check() { [ -n "$Z" ]; }',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), []);
 });
 
 test('各仓库的差异写在 scripts/hooks.json：扫哪些目录、扩展名、跳过的目录、依赖白名单、关掉的规则', t => {
@@ -1168,6 +1219,7 @@ test('G-08 白名单反例：审查列出的漏报写法全部要报（#176 改�
     ['P1-11 ! 前缀调用', ['check() { [ -n "$X" ]; }', '! check', 'X=1']],
     ['P1-11 重定向前缀调用', ['check() { [ -n "$X" ]; }', '> /dev/null check', 'X=1']],
     ['P1-11 赋值前缀调用', ['check() { [ -n "$X" ]; }', 'Y=1 check', 'X=1']],
+    ['函数不继承 if 块里的赋值', ['if true; then X=1; check() { [ -n "$X" ]; }; fi']],
     ['P1-12 命令组作 and-or 首段', ['{ :; } || X=1', '[ -n "$X" ]']],
     ['and-or 后的命令组', ['false && { X=1; }', '[ -n "$X" ]']],
     ['管道里的赋值', ['X=1 | cat', '[ -n "$X" ]']],

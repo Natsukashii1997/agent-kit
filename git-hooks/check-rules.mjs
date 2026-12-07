@@ -36,19 +36,14 @@ const SET_U = /^\s*set\s+-[a-z]*u[a-z]*\b/m;
 const OPTVAR = /\[\[?\s+-[nz]\s+"?\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))"?/g;
 const NAME = /^[A-Za-z_]\w*$/;
 
-// 脚本自己赋过值的变量（不是可选开关，G-08 不报；agent-autoloop 带回，#141 审查后收紧）。只认能确定落在当前 shell、
-// 而且会留下来的赋值（宁可多报，不漏报）：
-// - 一段命令全是 X=… 的（X=1、A=1 B=2、X=$(cmd)；含 if ! X=$(…)、then / do 之后）；
-// - local / export / readonly / declare / typeset 后的每个 X=…；for X in；read 读进的变量。
-// 不算：注释、引号里的字符串（echo "x && DEBUG=1"）、只给一条命令设的 X=1 cmd 和 env X=1 cmd、
-// 命令替换 $(…) 和反引号里的、子 shell ( … ) 里的、here-doc 正文（#141 审查第 1、2 轮 P2-01）。
-// 管道任一段、& 放后台的命令里的赋值和 read 也不算（在子 shell 里，#176 审查 P1-03）；管道里的 while read 只对它自己的循环体有效。
-// 已知不支持（真实脚本里没出现过，2026-12-07 统计；测试钉住当前结果，真实情况应为所述行为，改扫描器时同步改测试）：
-// - DEBUG='0' 后引用：当前报（多报，写 ${DEBUG:-} 可绕开）。
-// - $(# ) comment 中的 )：当前不报（漏报）；Y=1 check 不记为顶层调用：当前不报（漏报）。
-// - X=1 >/dev/null 后引用：当前报（多报）。
-// - 管道某一段本身是判断（f() { DEBUG=0; printf x | [ -n "$DEBUG" ]; }）：当前报（多报，#176 审查 P1-08）。
-//   管道前缀只加在管道开始时那一段的赋值上，引用一侧带前缀、外层赋值不带。
+// G-08 白名单判定：只把能从命令边界直接确认的赋值当作已设置，其他写法都按未设置处理，宁可多报。
+// 认可：独立的 NAME=值 命令（包括引号值、命令替换值，及其后接 &&/||）；local/export/readonly/declare/typeset 后的 NAME=值；
+// 命令名为 read 时读入的变量；for NAME in / for NAME 的循环变量；while/until 条件首命令为 read 时读入的变量。
+// 赋值只在同一块和其内层生效；函数体另认可函数定义之前的文件顶层赋值。
+// 不认：if/while 条件里的普通赋值、and-or 后续段、管道/后台命令、普通命令组和子 shell 内的赋值、重定向后的赋值、
+// 临时环境变量、命令替换/反引号内部、here-doc 正文、注释和字符串中的内容。块退出不提升赋值，不合并 if 分支。
+// 这是有意的保守取舍：不完整识别的写法会照报，通常改成 ${X:-} 即可避免 set -u 下退出。
+// 切词层仍有已知局限：$( 后紧跟 # 的注释若含 )，scanShell 可能提前结束替换；对应测试保留当前漏报。
 const ASSIGN = /^([A-Za-z_]\w*)=/;
 // shell 保留字：出现在命令位置时不是命令名（记录函数的顶层调用时排除）
 const RESERVED = new Set(['if', 'then', 'elif', 'else', 'fi', 'case', 'esac', 'while', 'until', 'for', 'select', 'do', 'done', 'function', '!', '{', '}']);
@@ -143,273 +138,299 @@ function scanShell(src) {
 // 不处理 eval/source、别名、算术 (( )) 和 [[ ]] 内的特殊语法；这是保守的静态扫描器。
 function shellAssignments(src) {
   const tokens = scanShell(src);
-  const root = { id: '', type: 'root', parent: null };
-  const stack = [root];
-  const scopeAt = Array(src.length).fill('');
+  const blocks = [{ id: '', type: 'root' }];
+  const scopeAt = Array(src.length).fill('@root');
   const assignments = [], references = [], commandGroups = [];
-  const ordinaryGroups = [];
-  // 每个 { 是函数体还是普通命令组，} 按它弹：普通组不进块栈，只看栈顶会把函数里的组的 } 当成函数结尾
-  const braces = [];
-  let pendingClosedGroup = null;
-  let pipeline = null;
-  const path = () => stack.slice(1).map(b => b.id).join('/');
-  const scopeFor = () => [pipeline?.id, path()].filter(Boolean).join('/');
-  let command = [], commandPosition = true, pending = null, pendingCondition = null;
-  let ifFrames = [], control = [], andor = null;
-  const makeBlock = (type, token, label = '') => {
-    const id = `${type}${label ? `:${label}` : ''}@${token.start}`;
-    return { id, idPath: [path(), id].filter(Boolean).join('/'), type, parent: path(), label };
-  };
-  const push = (type, token, label = '') => stack.push(makeBlock(type, token, label));
-  const pop = type => { const at = stack.map(x => x.type).lastIndexOf(type); if (at > 0) stack.splice(at); };
-  const assignmentTokens = words => words.filter(t => t.type === 'word' && !t.hasSingle && ASSIGN.test(t.value));
+  const path = () => blocks.slice(1).map(block => block.id).join('/');
+  const push = (type, token, label = '') => blocks.push({ id: `${type}${label ? `:${label}` : ''}@${token.start}`, type, start: token.start });
+  const pop = type => { if (blocks.at(-1)?.type === type) blocks.pop(); };
+  const isAssignment = token => token?.type === 'word' && ASSIGN.test(token.value);
+  const hasRedirect = words => words.some(token => token.type === 'op' && /^(?:<<-?|>>?|>&|<&|>\|)$/.test(token.value)
+    || token.type === 'word' && /^(?:\d*)?(?:>>?|<|<>|>&|<&|>\||&>)/.test(token.value));
   const commandName = words => {
-    const redirect = /^(?:<<-?|>>?|>&|<&|>\|)$/;
-    for (let i = 0; i < words.length; i += 1) {
-      const token = words[i], value = token.value;
-      if (token.type === 'op' && redirect.test(value)) { i += 1; continue; }
-      if (token.type !== 'word') continue;
-      if (value === '!' || ASSIGN.test(value)) continue;
-      if (/^\d+$/.test(value) && redirect.test(words[i + 1]?.value || '')) continue;
-      if (/^(?:\d+)?(?:>>?|<|<>|>&|<&|>\||&>)\S/.test(value)) continue;
-      if (/^(?:\d+)?(?:>>?|<|<>|>&|<&|>\||&>)$/.test(value)) { i += 1; continue; }
-      return value;
+    for (const token of words) {
+      if (token.type !== 'word' || token.value === '!' || isAssignment(token)) continue;
+      if (/^(?:\d*)?(?:>>?|<|<>|>&|<&|>\||&>)/.test(token.value)) continue;
+      return token.value;
     }
     return '';
   };
-  const isolateGroup = group => {
-    if (!group || group.isolated) return;
-    group.isolated = true;
-    // 组节点插在它真实的词法位置：组外路径（{ 所在的作用域）之后，组内更深的路径之前。
-    // 放在整条路径最前面的话，函数、if 里的组会连外层的赋值也认不出（#176 审查 P1-08 指出的同类问题）
-    const node = `group@${group.start}`;
-    const base = scopeAt[group.start] === '@root' ? '' : scopeAt[group.start];
-    const insert = scope => {
-      if (!base) return [node, scope].filter(Boolean).join('/');
-      if (scope === base) return `${base}/${node}`;
-      if (scope.startsWith(`${base}/`)) return `${base}/${node}/${scope.slice(base.length + 1)}`;
-      return [node, scope].filter(Boolean).join('/');
-    };
-    for (let p = group.start + 1; p < group.end; p += 1) scopeAt[p] = insert(scopeAt[p] === '@root' ? '' : scopeAt[p]);
-    for (const a of assignments) if (a.pos > group.start && a.pos < group.end) a.scope = insert(a.scope);
-  };
-  const recordCommand = (terminator, background = false) => {
-    if (!command.length) {
-      // 运算符后的换行是续行，保留同一条 and-or / 管道串的编号与段序。
-      if (terminator === ';' || terminator === '&' || (terminator === 'newline' && !andor && !pipeline)) { andor = null; pipeline = null; }
-      return;
-    }
-    const words = command;
-    const effectiveWords = words.filter(t => !(t.type === 'word' && t.value === '!' && t.commandPosition));
-    const names = assignmentTokens(effectiveWords);
-    const first = effectiveWords.find(t => t.type === 'word');
-    const readAt = commandName(words) === 'read' ? words.findIndex(t => t.type === 'word' && t.value === 'read' && !t.hasSingle) : -1;
-    const allAssignments = names.length > 0 && effectiveWords.every(t => t.type !== 'word' || names.includes(t));
-    const localCommand = first && /^(?:local|export|readonly|declare|typeset)$/.test(first.value);
-    const scope = scopeFor();
-    const inLoopCondition = pendingCondition?.mode === 'loop';
-    if (!background) {
-      if (localCommand) for (const t of names) assignments.push({ name: t.value.match(ASSIGN)[1], pos: t.start, scope, andor: andor ? { id: andor.id, ops: andor.ops, segment: andor.segment } : null });
-      else if (allAssignments) for (const t of names) assignments.push({ name: t.value.match(ASSIGN)[1], pos: t.start, scope, andor: andor ? { id: andor.id, ops: andor.ops, segment: andor.segment } : null });
-      else if (readAt >= 0 && !inLoopCondition) {
-        const flags = words.slice(readAt + 1);
-        for (let j = 0; j < flags.length; j += 1) {
-          const t = flags[j];
-          if (t.value.startsWith('-')) { if (/^-[adinNptu]$/.test(t.value)) { j += 1; if (t.value === '-a' && flags[j]?.type === 'word') assignments.push({ name: flags[j].value, pos: flags[j].start, scope, andor: andor ? { id: andor.id, ops: andor.ops, segment: andor.segment } : null }); } continue; }
-          if (t.type !== 'word' || !NAME.test(t.value)) break;
-          assignments.push({ name: t.value, pos: t.start, scope, andor: andor ? { id: andor.id, ops: andor.ops, segment: andor.segment } : null });
+  const readNames = words => {
+    const nameIndex = words.findIndex(token => token.type === 'word' && token.value === 'read');
+    if (nameIndex < 0 || words.slice(0, nameIndex).some(token => token.type !== 'word' || !isAssignment(token) || !/^IFS=/.test(token.value))) return [];
+    const result = [];
+    const args = words.slice(nameIndex + 1).filter(token => token.type === 'word');
+    for (let i = 0; i < args.length; i += 1) {
+      const value = args[i].value;
+      if (value.startsWith('-')) {
+        if (/^-[adinNptu]$/.test(value)) {
+          i += 1;
+          if (value === '-a' && NAME.test(args[i]?.value ?? '')) result.push(args[i]);
         }
+        continue;
       }
+      if (!NAME.test(value)) break;
+      result.push(args[i]);
     }
-    commandGroups.push({ words, background, andor: andor ? { id: andor.id, ops: [...andor.ops], segment: andor.segment } : null, terminator });
-    command = []; commandPosition = true;
-    if (terminator === '&&' || terminator === '||') {
-      if (!andor) andor = { id: words[0]?.start ?? 0, ops: [], segment: 0 };
-      andor.ops.push(terminator); andor.segment += 1; pipeline = null;
-    } else if (terminator === '|' || terminator === '|&') {
-      if (!pipeline) {
-        pipeline = { id: `pipeline@${words[0]?.start ?? 0}` };
-        for (const a of assignments) if (a.pos >= (words[0]?.start ?? 0) && a.pos <= (words.at(-1)?.end ?? 0)) a.scope = [pipeline.id, a.scope].filter(Boolean).join('/');
-      }
-    } else if (terminator === ';' || terminator === 'newline' || terminator === '&' || terminator === ';;' || terminator === ';&' || terminator === ';;&') { andor = null; pipeline = null; }
-    if (background) { andor = null; pipeline = null; }
+    return result;
   };
-  const plainWord = token => token.type === 'word' && !token.hasSingle && !token.hasQuote && token.value;
-  const functionDefinitions = new Map(), definitionNames = new Set(), skippedFunctionParens = new Set();
-  const topLevelCalls = new Map();
-  for (let k = 0; k < tokens.length; k += 1) {
-    if (tokens[k].type === 'word' && tokens[k + 1]?.value === '(' && tokens[k + 2]?.value === ')' && tokens[k + 3]?.value === '{') {
-      functionDefinitions.set(tokens[k + 3].start, tokens[k].value); definitionNames.add(tokens[k].start);
-      skippedFunctionParens.add(tokens[k + 1].start); skippedFunctionParens.add(tokens[k + 2].start);
+  const functions = new Map(), definitionNames = new Set(), skippedFunctionParens = new Set();
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].type === 'word' && tokens[i + 1]?.value === '(' && tokens[i + 2]?.value === ')' && tokens[i + 3]?.value === '{') {
+      functions.set(tokens[i + 3].start, { name: tokens[i].value, start: tokens[i + 3].start });
+      definitionNames.add(tokens[i].start);
+      skippedFunctionParens.add(tokens[i + 1].start); skippedFunctionParens.add(tokens[i + 2].start);
     }
-    if (tokens[k].value === 'function' && tokens[k + 1]?.type === 'word') {
-      const nameToken = tokens[k + 1];
-      const brace = tokens[k + 2]?.value === '(' ? tokens[k + 4] : tokens[k + 2];
+    if (tokens[i].value === 'function' && tokens[i + 1]?.type === 'word') {
+      const name = tokens[i + 1], brace = tokens[i + 2]?.value === '(' ? tokens[i + 4] : tokens[i + 2];
       if (brace?.value === '{') {
-        functionDefinitions.set(brace.start, nameToken.value); definitionNames.add(nameToken.start);
-        if (tokens[k + 2]?.value === '(') { skippedFunctionParens.add(tokens[k + 2].start); skippedFunctionParens.add(tokens[k + 3].start); }
+        functions.set(brace.start, { name: name.value, start: brace.start });
+        definitionNames.add(name.start);
+        if (tokens[i + 2]?.value === '(') { skippedFunctionParens.add(tokens[i + 2].start); skippedFunctionParens.add(tokens[i + 3].start); }
       }
     }
   }
-  for (let ti = 0; ti < tokens.length; ti += 1) {
-    const t = tokens[ti], w = t.value;
-    if (pendingClosedGroup && t.type !== 'newline' && !(t.type === 'op' && ['|', '|&', '&'].includes(w))) pendingClosedGroup = null;
-    t.scope = scopeFor();
-    t.commandPosition = commandPosition;
-    for (let p = t.start; p < t.end; p += 1) scopeAt[p] = t.scope || '@root';
-    if (t.type === 'word') {
-      const kw = (commandPosition || (pending === 'loop-header' && w === 'do')) && plainWord(t) ? w : '';
-      if (commandPosition && !RESERVED.has(w) && !definitionNames.has(t.start) && !t.scope.split('/').some(part => part.startsWith('function:')) && /^[A-Za-z_]\w*$/.test(w)) {
-        if (!topLevelCalls.has(w)) topLevelCalls.set(w, []);
-        topLevelCalls.get(w).push(t.start);
+
+  let command = [], commandPosition = true;
+  let pending = '', condition = null, casePattern = false;
+  let loopVariable = null, loopConditionRead = [];
+  let groupDepth = 0, subshellDepth = 0, pipeline = false, pipelineHolds = 0;
+  let andOrContinuation = false, andOrOpen = false, andOrChain = null;
+  const ifFrames = [], caseFrames = [], loopFrames = [];
+  const braceKinds = [];
+
+  const commit = (nameToken, scope, pos = nameToken.start) => assignments.push({ name: nameToken.value.match(ASSIGN)?.[1] ?? nameToken.value, pos, scope });
+  const flush = (separator, options = {}) => {
+    const words = command;
+    if (words.length) {
+      const visible = words.filter(token => token.type === 'word');
+      const currentScope = path();
+      const isolated = groupDepth > 0 || subshellDepth > 0 || pipeline || separator === '|' || separator === '|&' || separator === '&';
+      const inCondition = Boolean(condition);
+      const first = visible[0];
+      const assignmentWords = visible.filter(isAssignment);
+      const allAssignments = assignmentWords.length > 0 && visible.every(isAssignment);
+      const maybeNegatedAssignments = visible[0]?.value === '!' ? visible.slice(1) : visible;
+      const andOrNames = maybeNegatedAssignments.length > 0 && maybeNegatedAssignments.every(isAssignment) && !isolated && !hasRedirect(words)
+        ? maybeNegatedAssignments.map(token => token.value.match(ASSIGN)[1]) : [];
+      const commandAndOr = andOrChain ?? ((separator === '&&' || separator === '||') ? { id: words[0]?.start ?? 0, segment: 0 } : null);
+      commandGroups.push({ words, scope: currentScope, andOr: commandAndOr, andOrNames });
+      const local = /^(?:local|export|readonly|declare|typeset)$/.test(first?.value ?? '');
+      const localAssignments = local ? visible.slice(1).filter(isAssignment) : [];
+      const readCommand = commandName(words) === 'read';
+      const readPrefix = readCommand && visible.slice(0, visible.findIndex(token => token.value === 'read')).every(token => isAssignment(token) && /^IFS=/.test(token.value));
+      const simpleAllowed = !isolated && !inCondition && !andOrContinuation && !hasRedirect(words) && !options.forceDeny;
+
+      if (simpleAllowed) {
+        if (allAssignments) for (const token of assignmentWords) commit(token, currentScope);
+        else if (local) for (const token of localAssignments) commit(token, currentScope);
       }
-      if (kw === 'if') { recordCommand(';'); pending = 'if'; ifFrames.push({ parent: path(), branches: [], hasElse: false, end: 0 }); pendingCondition = { mode: 'if', start: t.end, scope: path() }; continue; }
-      if (kw === 'elif') { recordCommand(';'); if (stack.at(-1)?.type === 'if') pop('if'); pending = 'elif'; pendingCondition = { mode: 'elif', start: t.end, frame: ifFrames.at(-1) }; continue; }
-      if (kw === 'then') {
-        recordCommand(';'); push('if', t); const frame = ifFrames.at(-1); frame?.branches.push(stack.at(-1));
-        if (pendingCondition) { control.push({ start: pendingCondition.start, end: t.start, mode: pendingCondition.mode, scope: pendingCondition.mode === 'elif' ? stack.at(-1).idPath : pendingCondition.scope }); }
-        pendingCondition = null; pending = null; continue;
+      if (readCommand && readPrefix && !isolated && !inCondition && !andOrContinuation && !options.forceDeny) {
+        for (const token of readNames(words)) assignments.push({ name: token.value, pos: token.start, scope: currentScope });
       }
-      if (kw === 'else') { recordCommand(';'); if (stack.at(-1)?.type === 'if') pop('if'); push('if', t); ifFrames.at(-1)?.branches.push(stack.at(-1)); ifFrames.at(-1).hasElse = true; continue; }
-      if (kw === 'fi') { recordCommand(';'); if (stack.at(-1)?.type === 'if') pop('if'); const frame = ifFrames.pop(); if (frame) { frame.end = t.end; control.push({ mode: 'fi', frame }); } continue; }
-      if (kw === 'case') { recordCommand(';'); push('case', t); pending = 'case'; continue; }
-      if (kw === 'esac') { recordCommand(';'); if (stack.at(-1)?.type === 'casebranch') pop('casebranch'); pop('case'); pending = null; continue; }
-      if (kw === 'while' || kw === 'until') { const activePipeline = pipeline; recordCommand(';'); pipeline = activePipeline; pending = kw; pendingCondition = { mode: 'loop', start: t.end }; continue; }
-      if (kw === 'for' || kw === 'select') { recordCommand(';'); pending = kw; continue; }
-      if (kw === 'do') { const activePipeline = pipeline; recordCommand(';'); pipeline = activePipeline; push('loop', t); const loopScope = scopeFor(); if (pendingCondition?.mode === 'loop') control.push({ start: pendingCondition.start, end: t.start, mode: 'loop', scope: loopScope }); for (const item of control) if (item.mode === 'forvar' && item.scope === undefined && item.pos < t.start) item.scope = loopScope; pendingCondition = null; pending = null; commandPosition = true; continue; }
-      if (kw === 'done') { recordCommand(';'); pop('loop'); continue; }
-      if (pending === 'case' && w.endsWith(')')) { push('casebranch', t); pending = null; }
-      else if (pending === 'for' || pending === 'select') {
-        const next = tokens[ti + 1];
-        if (NAME.test(w) && (next?.value === 'in' || next?.value === ';' || next?.value === 'do')) control.push({ mode: 'forvar', name: w, pos: t.start, pending: true });
-        pending = 'loop-header';
+      if (condition?.mode === 'loop' && condition.first && readCommand && readPrefix && groupDepth === 0 && subshellDepth === 0 && !andOrContinuation) {
+        loopConditionRead = readNames(words).map(token => token.value);
       }
-      command.push(t); commandPosition = false;
-      continue;
+      if (condition) condition.first = false;
     }
-    if (t.type === 'brace' && w === '{') {
-      const activePipeline = pipeline;
-      // 接在 && / || 后面（串的第 2 段起）的命令组不一定执行：组内赋值只对组内有效（#176 审查 P1-10 同一口径）
-      const conditional = !command.length && Boolean(andor && andor.segment >= 1);
-      recordCommand(';');
-      if (activePipeline) pipeline = activePipeline;
-      const fnName = functionDefinitions.get(t.start);
-      braces.push(fnName ? 'function' : 'group');
-      if (fnName) { push('function', t, fnName); command = []; }
-      else ordinaryGroups.push({ start: t.start, end: 0, pipelineAtOpen: Boolean(activePipeline), conditional, isolated: false });
-      commandPosition = true; continue;
+    command = [];
+    commandPosition = true;
+    if (separator === '&&' || separator === '||') {
+      const chain = andOrChain ?? { id: words[0]?.start ?? 0, segment: 0 };
+      andOrChain = { id: chain.id, segment: chain.segment + 1 };
+      andOrContinuation = true; andOrOpen = true; if (!pipelineHolds) pipeline = false;
     }
-    if (t.type === 'brace' && w === '}') {
-      const activePipeline = pipeline;
-      recordCommand(';');
-      if (activePipeline) pipeline = activePipeline;
-      if (braces.pop() === 'function') pop('function');
-      else {
-        const group = ordinaryGroups.pop();
-        if (group) {
-          group.end = t.end;
-          if (group.pipelineAtOpen || group.conditional) isolateGroup(group);
-          pendingClosedGroup = group;
-        }
-      }
-      commandPosition = true; continue;
+    else if (separator === '|' || separator === '|&') pipeline = true;
+    else if (separator === '&' || separator === ';' || separator === ';;' || separator === ';&' || separator === ';;&') {
+      if (!pipelineHolds) pipeline = false;
+      andOrContinuation = false; andOrOpen = false; andOrChain = null;
+    } else if (separator === 'newline' && (words.length || (!andOrOpen && !pipeline))) {
+      if (!pipelineHolds) pipeline = false;
+      andOrContinuation = false; andOrOpen = false; andOrChain = null;
     }
-    if (t.type === 'paren') {
-      if (skippedFunctionParens.has(t.start)) continue;
-      if (w === '(' && pending === 'case') { command.push(t); commandPosition = false; continue; }
-      if (w === ')' && pending === 'case' && stack.some(b => b.type === 'case')) { recordCommand(';'); push('casebranch', t); pending = null; commandPosition = true; continue; }
-      if (w === '(') { recordCommand(';'); push('subshell', t); commandPosition = true; }
-      else { recordCommand(';'); pop('subshell'); commandPosition = false; }
-      continue;
-    }
-    if (t.type === 'newline') { recordCommand('newline'); commandPosition = true; continue; }
-    if (t.type === 'op') {
-      if (w === '|' && pending === 'case') { command.push(t); commandPosition = false; continue; }
-      if (w === '|' || w === '|&') {
-        if (pendingClosedGroup) {
-          isolateGroup(pendingClosedGroup);
-          pipeline = { id: `pipeline@${pendingClosedGroup.start}` };
-          pendingClosedGroup = null;
-        } else recordCommand(w);
-        commandPosition = true; continue;
-      }
-      if (w === '&&' || w === '||') { recordCommand(w); commandPosition = true; continue; }
-      if (w === '&') {
-        if (pendingClosedGroup) { isolateGroup(pendingClosedGroup); pendingClosedGroup = null; recordCommand('&', true); }
-        else recordCommand('&', true);
-        commandPosition = true; continue;
-      }
-      if (w === ';' || w === ';;' || w === ';&' || w === ';;&') {
-        pendingClosedGroup = null;
-        recordCommand(w);
-        if ((w === ';;' || w === ';&' || w === ';;&') && stack.at(-1)?.type === 'casebranch') { pop('casebranch'); pending = 'case'; }
-        commandPosition = true; continue;
-      }
-      if (w === '<<' || w === '<<-') { command.push(t); commandPosition = false; continue; }
-      command.push(t); commandPosition = false;
-    }
-  }
-  recordCommand(';');
-  for (const c of control) {
-    if (c.mode === 'if' || c.mode === 'elif') {
-      // if 的首个条件无条件执行；elif 条件仅在对应分支执行，因此把该条件的简单赋值留在 then 分支。
-      if (c.mode === 'elif') for (const a of assignments) if (a.pos >= c.start && a.pos < c.end) a.scope = c.scope;
-    } else if (c.mode === 'loop') {
-      // while/until 的 read 只保证在循环体开始时发生，循环之后不算已赋值。
-      const readCommands = commandGroups.filter(g => g.words[0]?.start >= c.start && g.words.at(-1)?.end <= c.end && commandName(g.words) === 'read');
-      for (const group of readCommands) {
-        const at = group.words.findIndex(t => t.type === 'word' && t.value === 'read' && !t.hasSingle);
-        for (const t of group.words.slice(at + 1)) {
-          if (t.value.startsWith('-')) continue;
-          if (t.type === 'word' && NAME.test(t.value)) assignments.push({ name: t.value, pos: t.start, scope: c.scope ?? '', andor: null });
-        }
-      }
-    } else if (c.mode === 'forvar') {
-      const loop = tokens.find(t => t.type === 'word' && t.value === 'do' && t.start > c.pos);
-      const bodyToken = tokens.find(t => t.start >= (loop?.end ?? c.pos));
-      assignments.push({ name: c.name, pos: c.pos, scope: c.scope ?? bodyToken?.scope ?? '', andor: null });
-    } else if (c.mode === 'fi' && c.frame.hasElse) {
-      const directSets = c.frame.branches.map(b => new Set(assignments.filter(a => a.scope === b.idPath && (!a.andor || a.andor.segment === 0)).map(a => a.name)));
-      for (const name of directSets[0] || []) if (directSets.every(set => set.has(name))) assignments.push({ name, pos: c.frame.end, scope: c.frame.parent, andor: null });
-    }
-  }
-  const chainFor = pos => {
-    const group = commandGroups.find(g => g.words[0]?.start <= pos && g.words.at(-1)?.end >= pos);
-    return group?.andor ?? null;
   };
-  const isAssigned = (name, ref, refScope) => assignments.some(a => {
-    if (a.name !== name) return false;
-    const refPath = refScope.split('/').filter(Boolean);
-    const assignPath = a.scope.split('/').filter(Boolean);
-    const isAncestor = assignPath.every((part, i) => refPath[i] === part);
-    if (!isAncestor) return false;
-    if (refPath.some(part => part.startsWith('function:'))) {
-      const fn = refPath.find(part => part.startsWith('function:'));
-      const name = fn.slice(fn.indexOf(':') + 1, fn.lastIndexOf('@'));
-      // 顶层调用：不在任何函数体内、命令位置上出现的函数名（echo check 里的 check 不算），取定义之后的第一次。
-      const firstCall = topLevelCalls.get(name)?.find(pos => pos > Number(fn.slice(fn.lastIndexOf('@') + 1)));
-      if (assignPath.length === 0) {
-        // 找不到文件顶层调用时按库脚本回退到全文件顶层赋值；无法推断外部 source 后的调用顺序，可能把调用前赋值视为已执行。
-        if (a.andor && a.andor.segment !== 0) return false; // 不一定执行的顶层赋值不算（#176 审查 P1-11）
-        return firstCall !== undefined ? a.pos < firstCall : true;
+  const addScope = token => { for (let p = token.start; p < token.end; p += 1) scopeAt[p] = path() || '@root'; };
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i], value = token.value;
+    addScope(token);
+    if (token.type === 'word') {
+      const isPlain = !token.hasQuote && !token.hasSingle;
+      const expectedControl = isPlain && ((condition?.mode === 'if' && value === 'then')
+        || (condition?.mode === 'loop' && value === 'do')
+        || (pending === 'for-header' && value === 'do')
+        || (pending === 'case-header' && value === 'in'));
+      const keyword = (commandPosition || expectedControl) && isPlain ? value : '';
+      if (keyword === 'if') {
+        const inPipeline = pipeline;
+        const frame = { pipeline: inPipeline, parent: path(), branches: [], hasElse: false };
+        if (inPipeline) pipelineHolds += 1;
+        flush(';'); if (inPipeline) pipeline = true;
+        ifFrames.push(frame); condition = { mode: 'if', first: false }; pending = 'if'; continue;
+      }
+      if (keyword === 'elif') {
+        flush(';', { forceDeny: true }); pop('ifbranch'); condition = { mode: 'if', first: false }; pending = 'elif'; continue;
+      }
+      if (keyword === 'then') {
+        flush(';', { forceDeny: true });
+        if (pending === 'if' || pending === 'elif') {
+          push('ifbranch', token);
+          ifFrames.at(-1)?.branches.push(path());
+        }
+        condition = null; pending = ''; commandPosition = true;
+        continue;
+      }
+      if (keyword === 'else') {
+        flush(';', { forceDeny: true }); pop('ifbranch'); push('ifbranch', token);
+        ifFrames.at(-1).hasElse = true;
+        ifFrames.at(-1).branches.push(path());
+        commandPosition = true; continue;
+      }
+      if (keyword === 'fi') {
+        flush(';', { forceDeny: true }); pop('ifbranch');
+        const frame = ifFrames.pop();
+        if (frame?.hasElse && frame.branches.length >= 2) {
+          const guaranteed = frame.branches.map(scope => new Set(assignments
+            .filter(assignment => assignment.scope === scope && assignment.pos < token.start)
+            .map(assignment => assignment.name)));
+          for (const name of guaranteed[0] ?? []) {
+            if (guaranteed.every(names => names.has(name))) assignments.push({ name, pos: token.end, scope: frame.parent });
+          }
+        }
+        if (frame?.pipeline) pipelineHolds = Math.max(0, pipelineHolds - 1);
+        condition = null; commandPosition = true; continue;
+      }
+      if (keyword === 'case') {
+        const inPipeline = pipeline;
+        if (inPipeline) pipelineHolds += 1;
+        flush(';'); if (inPipeline) pipeline = true;
+        caseFrames.push(inPipeline); push('case', token); pending = 'case-header'; casePattern = false; continue;
+      }
+      if (pending === 'case-header' && keyword === 'in') { pending = 'case-pattern'; casePattern = true; commandPosition = true; continue; }
+      if (keyword === 'esac') {
+        flush(';', { forceDeny: true }); pop('casebranch'); pop('case');
+        if (caseFrames.pop()) pipelineHolds = Math.max(0, pipelineHolds - 1);
+        pending = ''; casePattern = false; continue;
+      }
+      if (keyword === 'while' || keyword === 'until') {
+        const inPipeline = pipeline;
+        if (inPipeline) pipelineHolds += 1;
+        flush(';'); if (inPipeline) pipeline = true;
+        loopFrames.push(inPipeline); condition = { mode: 'loop', first: true }; pending = keyword; loopConditionRead = []; continue;
+      }
+      if (keyword === 'for' || keyword === 'select') {
+        const inPipeline = pipeline;
+        if (inPipeline) pipelineHolds += 1;
+        flush(';'); if (inPipeline) pipeline = true;
+        loopFrames.push(inPipeline); pending = 'for-header'; loopVariable = null; continue;
+      }
+      if (keyword === 'do') {
+        const isLoop = pending === 'for-header' || pending === 'while' || pending === 'until';
+        const forName = loopVariable;
+        flush(';', { forceDeny: true });
+        const loopRead = condition?.mode === 'loop' ? loopConditionRead : [];
+        if (isLoop) {
+          push('loop', token);
+          if (forName) assignments.push({ name: forName.name, pos: token.end, scope: path() });
+          for (const name of loopRead) assignments.push({ name, pos: token.end, scope: path() });
+        }
+        condition = null; pending = ''; loopVariable = null; loopConditionRead = []; commandPosition = true; continue;
+      }
+      if (keyword === 'done') {
+        flush(';', { forceDeny: true }); pop('loop');
+        if (loopFrames.pop()) pipelineHolds = Math.max(0, pipelineHolds - 1);
+        pending = ''; commandPosition = true; continue;
+      }
+
+      if (pending === 'case-header') {
+        if (value === 'in') { pending = 'case-pattern'; commandPosition = true; }
+        else commandPosition = false;
+        continue;
+      }
+      if (pending === 'for-header') {
+        if (!loopVariable && NAME.test(value) && value !== 'in') loopVariable = { name: value, pos: token.start };
+        commandPosition = false; continue;
+      }
+      if (pending === 'case-pattern') {
+        if (value.endsWith(')')) { push('casebranch', token); pending = ''; casePattern = false; commandPosition = true; }
+        continue;
+      }
+      if (commandPosition && !RESERVED.has(value) && !definitionNames.has(token.start)) {
+        if (keyword === 'function') { commandPosition = false; continue; }
+      }
+      command.push(token); commandPosition = false; continue;
+    }
+
+    if (token.type === 'brace' && value === '{') {
+      const fn = functions.get(token.start);
+      flush(';', { forceDeny: true });
+      braceKinds.push(fn ? 'function' : 'group');
+      if (fn) push('function', token, fn.name); else groupDepth += 1;
+      commandPosition = true; continue;
+    }
+    if (token.type === 'brace' && value === '}') {
+      flush(';', { forceDeny: true });
+      if (braceKinds.pop() === 'function') pop('function'); else groupDepth = Math.max(0, groupDepth - 1);
+      commandPosition = true; continue;
+    }
+    if (token.type === 'paren') {
+      if (skippedFunctionParens.has(token.start)) continue;
+      if (pending === 'case-header' || pending === 'case-pattern') { if (value === ')') { push('casebranch', token); pending = ''; casePattern = false; commandPosition = true; } continue; }
+      if (value === '(') { flush(';', { forceDeny: true }); subshellDepth += 1; commandPosition = true; }
+      else { flush(';', { forceDeny: true }); subshellDepth = Math.max(0, subshellDepth - 1); commandPosition = false; }
+      continue;
+    }
+    if (token.type === 'newline') { flush('newline'); commandPosition = true; continue; }
+    if (token.type === 'op') {
+      if (pending === 'for-header' && value === ';') { commandPosition = true; continue; }
+      if ((pending === 'case-header' || pending === 'case-pattern') && (value === '|' || value === ';&' || value === ';;' || value === ';;&')) {
+        if (value !== '|') { pop('casebranch'); pending = 'case-pattern'; casePattern = true; }
+        continue;
+      }
+      if (value === '|' || value === '|&') { flush(value); commandPosition = true; continue; }
+      if (value === '&&' || value === '||') { flush(value); commandPosition = true; continue; }
+      if (value === '&') { flush('&', { forceDeny: true }); commandPosition = true; continue; }
+      if (value === ';' || value === ';;' || value === ';&' || value === ';;&') {
+        flush(value, { forceDeny: value !== ';' });
+        if (value !== ';' && blocks.at(-1)?.type === 'casebranch') { pop('casebranch'); pending = 'case-pattern'; casePattern = true; }
+        commandPosition = true; continue;
       }
     }
-    const ac = a.andor, rc = chainFor(ref);
-    if (ac && rc && ac.id === rc.id) {
-      if (ac.segment === rc.segment) return a.pos < ref;
-      if (ac.segment > rc.segment) return false;
-      if (ac.segment === 0) return true;
-      const ops = ac.ops.slice(ac.segment - 1, rc.segment);
-      return ops.length > 0 && ops.every(op => op === ops[0]);
+    command.push(token); commandPosition = false;
+  }
+  flush(';');
+
+  const isAssigned = (name, ref, refScope) => {
+    const referenceGroup = commandGroups.find(group => (group.words[0]?.start ?? Infinity) <= ref && (group.words.at(-1)?.end ?? -Infinity) >= ref);
+    if (referenceGroup?.andOr?.segment > 0) {
+      const previous = commandGroups.find(group => group.andOr?.id === referenceGroup.andOr.id
+        && group.andOr.segment === referenceGroup.andOr.segment - 1);
+      if (previous?.andOrNames.includes(name) && previous.scope === referenceGroup.scope) return true;
     }
-    return a.pos < ref && (!ac || ac.segment === 0);
-  });
+    return assignments.some(assignment => {
+    if (assignment.name !== name || assignment.pos >= ref) return false;
+    const assignPath = assignment.scope.split('/').filter(Boolean);
+    const referencePath = refScope.split('/').filter(Boolean);
+    const functionIndex = referencePath.findIndex(part => part.startsWith('function:'));
+    if (functionIndex >= 0) {
+      const functionBlock = referencePath[functionIndex];
+      const isInsideFunction = assignPath[functionIndex] === functionBlock
+        && assignPath.slice(0, functionIndex + 1).every((part, index) => referencePath[index] === part);
+      if (isInsideFunction) return assignPath.every((part, index) => referencePath[index] === part);
+      if (assignPath.length === 0) {
+        const definitionPos = Number(functionBlock.slice(functionBlock.lastIndexOf('@') + 1));
+        return assignment.pos < definitionPos;
+      }
+      return false;
+    }
+    return assignPath.every((part, index) => referencePath[index] === part);
+    });
+  };
   for (const group of commandGroups) {
-    const words = group.words.filter(t => t.type === 'word');
-    if (!words.some(t => t.value === '[' || t.value === '[[')) continue;
+    const words = group.words.filter(token => token.type === 'word');
+    if (!words.some(token => token.value === '[' || token.value === '[[')) continue;
     const first = words[0]?.start ?? 0, last = words.at(-1)?.end ?? first;
-    const text = src.slice(first, last);
-    for (const m of text.matchAll(OPTVAR)) references.push({ name: m[1] ?? m[2], pos: first + m.index });
+    for (const match of src.slice(first, last).matchAll(OPTVAR)) references.push({ name: match[1] ?? match[2], pos: first + match.index });
   }
   return { tokens, assignments, references, isAssigned, scopeAt };
 }
