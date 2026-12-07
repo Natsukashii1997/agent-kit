@@ -189,9 +189,10 @@ test('G-08 白名单判定：if 条件赋值和 and-or 后续段现在照报（#
     'echo ${A:-x}; B=1', '[ -n "$B" ]',
     'if [ "${GITHUB_EVENT_NAME:-}" != pull_request ] ||',
     '  ! files=$(git diff) || [ -z "$files" ]; then echo skip; fi',
+    // 赋值前是 &&、引用前是 ||：前面为假时 X=1 被跳过、引用照样执行，要报（#176 审查 P1-13）
     'false || true && X=1 || [ -n "$X" ]',
   ].join('\n') + '\n');
-  assert.deepEqual(kinds(root), []);
+  assert.deepEqual(kinds(root), ['scripts/a.sh:6 optvar']);
 });
 
 test('G-08：and-or 串第一段赋值对串外有效，后续段赋值无效（#176 返修第 2 次）', t => {
@@ -1230,4 +1231,32 @@ test('G-08 白名单反例：审查列出的漏报写法全部要报（#176 改�
     const refLine = lines.findIndex(l => /\[ -n "\$/.test(l)) + 2;
     assert.ok(kinds(root).includes(`scripts/a.sh:${refLine} optvar`), `${name}：第 ${refLine} 行应报 G-08，实际 ${JSON.stringify(kinds(root))}`);
   }
+});
+
+test('AGK193-P1-13：and-or 串里紧挨前一段的赋值，只有运算符相同（或它是串首）才算一定执行', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'true || X=1 && [ -n "$X" ]',
+    'false && Y=1 || [ -n "$Y" ]',
+    'A=$(c) || [ -z "$A" ]',
+    'true || ! B=$(c) || [ -z "$B" ]',
+    'true && C=1 && [ -n "$C" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:2 optvar', 'scripts/a.sh:3 optvar']);
+});
+
+test('AGK193-P1-14：if/else 全分支合并只在整个 if 命令一定在当前 shell 执行时', t => {
+  const { root, write } = tempRoot(t);
+  const cases = [
+    ['and-or 后段的 if', ['false && if true; then', '  X=1', 'else', '  X=2', 'fi', '[ -n "$X" ]'], 7],
+    ['进管道的 if', ['if true; then', '  X=1', 'else', '  X=2', 'fi | cat', '[ -n "$X" ]'], 7],
+    ['放后台的 if', ['if true; then', '  X=1', 'else', '  X=2', 'fi &', 'wait', '[ -n "$X" ]'], 8],
+  ];
+  for (const [name, lines, line] of cases) {
+    write('scripts/a.sh', ['set -u', ...lines].join('\n') + '\n');
+    assert.deepEqual(kinds(root), [`scripts/a.sh:${line} optvar`], name);
+  }
+  write('scripts/a.sh', ['set -u', 'if true; then', '  X=1', 'else', '  X=2', 'fi', '[ -n "$X" ]', 'if a; then Y=1; else Y=2; fi; [ -n "$Y" ]'].join('\n') + '\n');
+  assert.deepEqual(kinds(root), [], '独立的 if/else 仍合并');
 });

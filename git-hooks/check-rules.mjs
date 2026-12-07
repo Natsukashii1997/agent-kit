@@ -215,7 +215,7 @@ function shellAssignments(src) {
       const maybeNegatedAssignments = visible[0]?.value === '!' ? visible.slice(1) : visible;
       const andOrNames = maybeNegatedAssignments.length > 0 && maybeNegatedAssignments.every(isAssignment) && !isolated && !hasRedirect(words)
         ? maybeNegatedAssignments.map(token => token.value.match(ASSIGN)[1]) : [];
-      const commandAndOr = andOrChain ?? ((separator === '&&' || separator === '||') ? { id: words[0]?.start ?? 0, segment: 0 } : null);
+      const commandAndOr = andOrChain ? { ...andOrChain, ops: [...andOrChain.ops] } : ((separator === '&&' || separator === '||') ? { id: words[0]?.start ?? 0, segment: 0, ops: [] } : null);
       commandGroups.push({ words, scope: currentScope, andOr: commandAndOr, andOrNames });
       const local = /^(?:local|export|readonly|declare|typeset)$/.test(first?.value ?? '');
       const localAssignments = local ? visible.slice(1).filter(isAssignment) : [];
@@ -238,8 +238,8 @@ function shellAssignments(src) {
     command = [];
     commandPosition = true;
     if (separator === '&&' || separator === '||') {
-      const chain = andOrChain ?? { id: words[0]?.start ?? 0, segment: 0 };
-      andOrChain = { id: chain.id, segment: chain.segment + 1 };
+      const chain = andOrChain ?? { id: words[0]?.start ?? 0, segment: 0, ops: [] };
+      andOrChain = { id: chain.id, segment: chain.segment + 1, ops: [...chain.ops, separator] };
       andOrContinuation = true; andOrOpen = true; if (!pipelineHolds) pipeline = false;
     }
     else if (separator === '|' || separator === '|&') pipeline = true;
@@ -251,10 +251,23 @@ function shellAssignments(src) {
       andOrContinuation = false; andOrOpen = false; andOrChain = null;
     }
   };
+  let pendingIfMerge = null;
+  const applyIfMerge = ({ frame, start, end }) => {
+    const guaranteed = frame.branches.map(scope => new Set(assignments
+      .filter(assignment => assignment.scope === scope && assignment.pos < start)
+      .map(assignment => assignment.name)));
+    for (const name of guaranteed[0] ?? []) {
+      if (guaranteed.every(names => names.has(name))) assignments.push({ name, pos: end, scope: frame.parent });
+    }
+  };
   const addScope = token => { for (let p = token.start; p < token.end; p += 1) scopeAt[p] = path() || '@root'; };
 
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i], value = token.value;
+    if (pendingIfMerge) {
+      if (token.type === 'newline' || (token.type === 'op' && value === ';')) applyIfMerge(pendingIfMerge);
+      pendingIfMerge = null;
+    }
     addScope(token);
     if (token.type === 'word') {
       const isPlain = !token.hasQuote && !token.hasSingle;
@@ -265,7 +278,9 @@ function shellAssignments(src) {
       const keyword = (commandPosition || expectedControl) && isPlain ? value : '';
       if (keyword === 'if') {
         const inPipeline = pipeline;
-        const frame = { pipeline: inPipeline, parent: path(), branches: [], hasElse: false };
+        // if 命令本身要在当前 shell 一定执行：是一条语句的开头，不在 and-or 后段、管道、命令组、子 shell 里（#176 审查 P1-14）
+        const standalone = !inPipeline && !andOrContinuation && !command.length && groupDepth === 0 && subshellDepth === 0;
+        const frame = { pipeline: inPipeline, standalone, parent: path(), branches: [], hasElse: false };
         if (inPipeline) pipelineHolds += 1;
         flush(';'); if (inPipeline) pipeline = true;
         ifFrames.push(frame); condition = { mode: 'if', first: false }; pending = 'if'; continue;
@@ -291,14 +306,9 @@ function shellAssignments(src) {
       if (keyword === 'fi') {
         flush(';', { forceDeny: true }); pop('ifbranch');
         const frame = ifFrames.pop();
-        if (frame?.hasElse && frame.branches.length >= 2) {
-          const guaranteed = frame.branches.map(scope => new Set(assignments
-            .filter(assignment => assignment.scope === scope && assignment.pos < token.start)
-            .map(assignment => assignment.name)));
-          for (const name of guaranteed[0] ?? []) {
-            if (guaranteed.every(names => names.has(name))) assignments.push({ name, pos: token.end, scope: frame.parent });
-          }
-        }
+        // 全分支合并要等 fi 之后确认整个 if 命令就此结束（下一个记号是换行、; 或文件结尾），
+        // fi 后面跟 | & && || 重定向等都不合并（#176 审查 P1-14）
+        if (frame?.standalone && frame.hasElse && frame.branches.length >= 2) pendingIfMerge = { frame, start: token.start, end: token.end };
         if (frame?.pipeline) pipelineHolds = Math.max(0, pipelineHolds - 1);
         condition = null; commandPosition = true; continue;
       }
@@ -400,6 +410,7 @@ function shellAssignments(src) {
     }
     command.push(token); commandPosition = false;
   }
+  if (pendingIfMerge) applyIfMerge(pendingIfMerge);
   flush(';');
 
   const isAssigned = (name, ref, refScope) => {
@@ -407,7 +418,11 @@ function shellAssignments(src) {
     if (referenceGroup?.andOr?.segment > 0) {
       const previous = commandGroups.find(group => group.andOr?.id === referenceGroup.andOr.id
         && group.andOr.segment === referenceGroup.andOr.segment - 1);
-      if (previous?.andOrNames.includes(name) && previous.scope === referenceGroup.scope) return true;
+      // 前一段（第 i 段）在引用这一段开始时一定执行过：它是串首（i = 0），或它前面的运算符和引用前面的运算符相同
+      // （A && X=1 && 引用、A || X=1 || 引用）；不同时（true || X=1 && 引用）X=1 可能被跳过（#176 审查 P1-13）
+      const i = referenceGroup.andOr.segment - 1, ops = referenceGroup.andOr.ops;
+      const executed = i === 0 || ops[i - 1] === ops[i];
+      if (executed && previous?.andOrNames.includes(name) && previous.scope === referenceGroup.scope) return true;
     }
     return assignments.some(assignment => {
     if (assignment.name !== name || assignment.pos >= ref) return false;
