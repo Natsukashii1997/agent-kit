@@ -148,6 +148,8 @@ function shellAssignments(src) {
   const scopeAt = Array(src.length).fill('');
   const assignments = [], references = [], commandGroups = [];
   const ordinaryGroups = [];
+  // 每个 { 是函数体还是普通命令组，} 按它弹：普通组不进块栈，只看栈顶会把函数里的组的 } 当成函数结尾
+  const braces = [];
   let pendingClosedGroup = null;
   let pipeline = null;
   const path = () => stack.slice(1).map(b => b.id).join('/');
@@ -292,6 +294,7 @@ function shellAssignments(src) {
       recordCommand(';');
       if (activePipeline) pipeline = activePipeline;
       const fnName = functionDefinitions.get(t.start);
+      braces.push(fnName ? 'function' : 'group');
       if (fnName) { push('function', t, fnName); command = []; }
       else ordinaryGroups.push({ start: t.start, end: 0, pipelineAtOpen: Boolean(activePipeline), conditional, isolated: false });
       commandPosition = true; continue;
@@ -300,7 +303,7 @@ function shellAssignments(src) {
       const activePipeline = pipeline;
       recordCommand(';');
       if (activePipeline) pipeline = activePipeline;
-      if (stack.at(-1)?.type === 'function') pop('function');
+      if (braces.pop() === 'function') pop('function');
       else {
         const group = ordinaryGroups.pop();
         if (group) {

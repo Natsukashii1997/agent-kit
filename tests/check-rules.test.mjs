@@ -399,6 +399,15 @@ test('AGK193-P1-08：命令组放进管道或后台时赋值不外溢', t => {
   assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:7 optvar']);
 });
 
+test('AGK193-P1-04：函数里的普通命令组结束时不结束函数', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u', 'f() {', '  X=1', '  { :; }', '  [ -n "$X" ]', '}', 'f',
+    'g() {', '  { :; }', '  Y=1', '}', '[ -n "$Y" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:12 optvar']);
+});
+
 test('AGK193-P1-11：接在 && / || 后面的命令组、没有调用的函数，不一定执行的赋值都不算', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', [
@@ -408,7 +417,7 @@ test('AGK193-P1-11：接在 && / || 后面的命令组、没有调用的函数�
     'Z=$(c) || { echo no; exit 1; }', '[ -n "$Z" ]',
     'lib() { [ -n "$W" ]; }', 'false && W=1',
     // 函数里、if 条件里的组照样认外层赋值（数字分身 dt_accounts_setup.sh 第 169 行的写法）
-    'f() {', '  local out rc', '  out=$(ps) && rc=0 || rc=$?', '  if [ "$rc" != 0 ] && { [ "$rc" != 1 ] || [ -n "$out" ]; }; then return 1; fi', '}', 'f',
+    'f() {', '  local out rc', '  out=$(ps) && rc=0 || rc=$?', '  if [ "$rc" != 0 ] && { [ "$rc" != 1 ] || [ -n "$out" ]; }; then return 1; fi', '  { [ -n "$out" ]; } | cat', '}', 'f',
   ].join('\n') + '\n');
   assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:8 optvar']);
 });
