@@ -47,6 +47,8 @@ const NAME = /^[A-Za-z_]\w*$/;
 // - echo read X 后引用：当前不报（漏报）；DEBUG='0' 后引用：当前报（多报，写 ${DEBUG:-} 可绕开）。
 // - $(# ) comment 中的 )：当前不报（漏报）；Y=1 check 不记为顶层调用：当前不报（漏报）。
 // - X=1 >/dev/null 后引用：当前报（多报）。
+// - 管道某一段本身是判断（f() { DEBUG=0; printf x | [ -n "$DEBUG" ]; }）：当前报（多报，#176 审查 P1-08）；
+//   { X=1; } | cat 后引用：当前不报（漏报）。管道前缀只加在管道开始时那一段的赋值上，引用一侧带前缀、外层赋值不带。
 const ASSIGN = /^([A-Za-z_]\w*)=/;
 // shell 保留字：出现在命令位置时不是命令名（记录函数的顶层调用时排除）
 const RESERVED = new Set(['if', 'then', 'elif', 'else', 'fi', 'case', 'esac', 'while', 'until', 'for', 'select', 'do', 'done', 'function', '!', '{', '}']);

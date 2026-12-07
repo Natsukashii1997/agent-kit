@@ -365,6 +365,17 @@ test('AGK193-P1-08：管道节点保留外层块路径，并隔离管道赋值',
   assert.deepEqual(kinds(root), ['scripts/a.sh:11 optvar']);
 });
 
+test('G-08 已知不支持：管道某一段本身是判断时外层赋值不算、命令组放进管道时赋值外溢（#176 审查 P1-08）', t => {
+  // 真实情况：第 4 行不该报（管道子 shell 继承函数里的 DEBUG）；第 8 行该报（{ …; } 在管道里是子 shell）。
+  // 2026-12-07 统计各项目真实脚本 0 次，钉住当前结果；改扫描器时同步改这条。
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u', 'f() {', '  DEBUG=0', '  printf x | [ -n "$DEBUG" ]', '}', 'f',
+    '{ X=1; } | cat', '[ -n "$X" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:4 optvar']);
+});
+
 test('G-08 已知不支持：参数里的 read 当前会被误认为赋值', t => {
   const { root, write } = tempRoot(t);
   write('scripts/a.sh', 'set -u\necho read X\n[ -n "$X" ]\n');
