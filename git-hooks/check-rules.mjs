@@ -210,7 +210,7 @@ function shellAssignments(src) {
       const visible = words.filter(token => token.type === 'word');
       const currentScope = path();
       const isolated = groupDepth > 0 || subshellDepth > 0 || pipeline || separator === '|' || separator === '|&' || separator === '&';
-      const inCondition = Boolean(condition);
+      const inCondition = Boolean(condition) || openCondition();
       const first = visible[0];
       const assignmentWords = visible.filter(isAssignment);
       const allAssignments = assignmentWords.length > 0 && visible.every(isAssignment);
@@ -254,6 +254,8 @@ function shellAssignments(src) {
     }
   };
   let pendingIfMerge = null;
+  // 每个 if、每个 while/until 各自记「自己的条件列表还开着没有」，嵌套时内层的 then / fi / do 不会抹掉外层的状态（#176 审查 P1-14 第 3 轮）
+  const openCondition = () => ifFrames.some(frame => frame.inCondition) || loopFrames.some(frame => frame.inCondition);
   const applyIfMerge = ({ frame, start, end }) => {
     const guaranteed = frame.branches.map(scope => new Set(assignments
       .filter(assignment => assignment.scope === scope && assignment.pos < start)
@@ -282,20 +284,25 @@ function shellAssignments(src) {
         const inPipeline = pipeline;
         // if 命令本身要在当前 shell 一定执行：是一条语句的开头，不在 and-or 后段、管道、命令组、子 shell 里（#176 审查 P1-14）
         // 也不能在别的条件列表里（if / elif / while 的条件可能整段不执行，#176 审查 P1-14 第 2 轮）
-        const standalone = !inPipeline && !andOrContinuation && !command.length && groupDepth === 0 && subshellDepth === 0 && !condition && !pending;
-        const frame = { pipeline: inPipeline, standalone, parent: path(), branches: [], hasElse: false };
+        const standalone = !inPipeline && !andOrContinuation && !command.length && groupDepth === 0 && subshellDepth === 0 && !condition && !pending && !openCondition();
+        const frame = { pipeline: inPipeline, standalone, parent: path(), branches: [], hasElse: false, inCondition: true };
         if (inPipeline) pipelineHolds += 1;
         flush(';'); if (inPipeline) pipeline = true;
         ifFrames.push(frame); condition = { mode: 'if', first: false }; pending = 'if'; continue;
       }
       if (keyword === 'elif') {
-        flush(';', { forceDeny: true }); pop('ifbranch'); condition = { mode: 'if', first: false }; pending = 'elif'; continue;
+        flush(';', { forceDeny: true }); pop('ifbranch'); condition = { mode: 'if', first: false }; pending = 'elif';
+        if (ifFrames.at(-1)) ifFrames.at(-1).inCondition = true;
+        continue;
       }
       if (keyword === 'then') {
         flush(';', { forceDeny: true });
-        if (pending === 'if' || pending === 'elif') {
+        // 按最内层 if 自己的状态认 then，不看会被内层抹掉的 pending
+        const frame = ifFrames.at(-1);
+        if (frame?.inCondition) {
           push('ifbranch', token);
-          ifFrames.at(-1)?.branches.push(path());
+          frame.branches.push(path());
+          frame.inCondition = false;
         }
         condition = null; pending = ''; commandPosition = true;
         continue;
@@ -331,16 +338,18 @@ function shellAssignments(src) {
         const inPipeline = pipeline;
         if (inPipeline) pipelineHolds += 1;
         flush(';'); if (inPipeline) pipeline = true;
-        loopFrames.push(inPipeline); condition = { mode: 'loop', first: true }; pending = keyword; loopConditionRead = []; continue;
+        loopFrames.push({ pipeline: inPipeline, inCondition: true }); condition = { mode: 'loop', first: true }; pending = keyword; loopConditionRead = []; continue;
       }
       if (keyword === 'for' || keyword === 'select') {
         const inPipeline = pipeline;
         if (inPipeline) pipelineHolds += 1;
         flush(';'); if (inPipeline) pipeline = true;
-        loopFrames.push(inPipeline); pending = 'for-header'; loopVariable = null; continue;
+        loopFrames.push({ pipeline: inPipeline, inCondition: false }); pending = 'for-header'; loopVariable = null; continue;
       }
       if (keyword === 'do') {
-        const isLoop = pending === 'for-header' || pending === 'while' || pending === 'until';
+        const loopFrame = loopFrames.at(-1);
+        const isLoop = pending === 'for-header' || pending === 'while' || pending === 'until' || Boolean(loopFrame?.inCondition);
+        if (loopFrame?.inCondition) loopFrame.inCondition = false;
         const forName = loopVariable;
         flush(';', { forceDeny: true });
         const loopRead = condition?.mode === 'loop' ? loopConditionRead : [];
@@ -353,7 +362,7 @@ function shellAssignments(src) {
       }
       if (keyword === 'done') {
         flush(';', { forceDeny: true }); pop('loop');
-        if (loopFrames.pop()) pipelineHolds = Math.max(0, pipelineHolds - 1);
+        if (loopFrames.pop()?.pipeline) pipelineHolds = Math.max(0, pipelineHolds - 1);
         pending = ''; commandPosition = true; continue;
       }
 

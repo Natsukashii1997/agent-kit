@@ -1279,3 +1279,20 @@ test('AGK193-P1-15：不同 and-or 串不得共享编号', t => {
   ].join('\n') + '\n');
   assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar']);
 });
+
+test('AGK193-P1-14：每层 if / 循环各自记条件状态，内层结束不抹掉外层（连续嵌套、then / do 识别）', t => {
+  const { root, write } = tempRoot(t);
+  const cases = [
+    ['elif 条件里连续两个内层 if', ['', 'if true; then', '  :', 'elif if true; then :; else :; fi; if true; then', '  X=1', 'else', '  X=2', 'fi; false; then', '  :', 'fi', '', '[ -n "$X" ]'], 13],
+    ['条件里嵌 if 之后外层 then 仍建分支', ['if if true; then :; fi; false; then X=1; fi; [ -n "$X" ]'], 2],
+    ['while 条件里嵌 if 之后 do 仍建循环体', ['while if true; then :; fi; false; do X=1; done', '[ -n "$X" ]'], 3],
+    ['elif 条件里嵌套 if 之后的赋值不认', ['if true; then :; elif if a; then :; fi; X=1; then :; fi; [ -n "$X" ]'], 2],
+    ['until 条件里连续嵌套 if', ['until if a; then :; fi; if b; then Y=1; else Y=2; fi; true; do :; done; [ -n "$Y" ]'], 2],
+  ];
+  for (const [name, lines, line] of cases) {
+    write('scripts/a.sh', ['set -u', ...lines].join('\n') + '\n');
+    assert.deepEqual(kinds(root), [`scripts/a.sh:${line} optvar`], name);
+  }
+  write('scripts/a.sh', ['set -u', 'if a; then', '  X=1', 'else', '  X=2', 'fi', '[ -n "$X" ]', 'while read -r L; do if a; then Z=1; else Z=2; fi; [ -n "$Z" ]; done < f'].join('\n') + '\n');
+  assert.deepEqual(kinds(root), [], '独立 if/else、循环体里的独立 if/else 仍合并');
+});
