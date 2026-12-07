@@ -43,6 +43,10 @@ const NAME = /^[A-Za-z_]\w*$/;
 // 不算：注释、引号里的字符串（echo "x && DEBUG=1"）、只给一条命令设的 X=1 cmd 和 env X=1 cmd、
 // 命令替换 $(…) 和反引号里的、子 shell ( … ) 里的、here-doc 正文（#141 审查第 1、2 轮 P2-01）。
 // 管道任一段、& 放后台的命令里的赋值和 read 也不算（在子 shell 里，#176 审查 P1-03）；管道里的 while read 只对它自己的循环体有效。
+// 已知不支持（真实脚本里没出现过，2026-12-07 统计；测试钉住当前结果，真实情况应为所述行为，改扫描器时同步改测试）：
+// - echo read X 后引用：当前不报（漏报）；DEBUG='0' 后引用：当前报（多报，写 ${DEBUG:-} 可绕开）。
+// - $(# ) comment 中的 )：当前不报（漏报）；Y=1 check 不记为顶层调用：当前不报（漏报）。
+// - X=1 >/dev/null 后引用：当前报（多报）。
 const ASSIGN = /^([A-Za-z_]\w*)=/;
 // shell 保留字：出现在命令位置时不是命令名（记录函数的顶层调用时排除）
 const RESERVED = new Set(['if', 'then', 'elif', 'else', 'fi', 'case', 'esac', 'while', 'until', 'for', 'select', 'do', 'done', 'function', '!', '{', '}']);
@@ -96,10 +100,10 @@ function scanShell(src) {
     if (c === '#' && (i === 0 || /\s|[;&|]/.test(src[i - 1]))) {
       const end = src.indexOf('\n', i); i = end < 0 ? src.length : end; continue;
     }
-    const op = ['&&', '||', '|&', ';;', ';&', '>>', '<<', '>&', '<&', '>|'].find(x => src.startsWith(x, i));
+    const op = ['&&', '||', '|&', ';;&', ';;', ';&', '<<-', '>>', '<<', '>&', '<&', '>|'].find(x => src.startsWith(x, i));
     if (op) {
       addToken('op', op, i, i + op.length); i += op.length;
-      if (op === '<<') {
+      if (op === '<<' || op === '<<-') {
         while (/\s/.test(src[i] || '') && src[i] !== '\n') i += 1;
         const m = src.slice(i).match(/^(['"]?)([A-Za-z_]\w*)\1/);
         if (m) { pendingHere = m[2]; i += m[0].length; }
@@ -191,7 +195,7 @@ function shellAssignments(src) {
         pipeline = { id: `pipeline@${words[0]?.start ?? 0}` };
         for (const a of assignments) if (a.pos >= (words[0]?.start ?? 0) && a.pos <= (words.at(-1)?.end ?? 0)) a.scope = [pipeline.id, a.scope].filter(Boolean).join('/');
       }
-    } else if (terminator === ';' || terminator === 'newline' || terminator === '&') { andor = null; pipeline = null; }
+    } else if (terminator === ';' || terminator === 'newline' || terminator === '&' || terminator === ';;' || terminator === ';&' || terminator === ';;&') { andor = null; pipeline = null; }
     if (background) { andor = null; pipeline = null; }
   };
   const plainWord = token => token.type === 'word' && !token.hasSingle && !token.hasQuote && token.value;
@@ -232,7 +236,7 @@ function shellAssignments(src) {
       if (kw === 'else') { recordCommand(';'); if (stack.at(-1)?.type === 'if') pop('if'); push('if', t); ifFrames.at(-1)?.branches.push(stack.at(-1)); ifFrames.at(-1).hasElse = true; continue; }
       if (kw === 'fi') { recordCommand(';'); if (stack.at(-1)?.type === 'if') pop('if'); const frame = ifFrames.pop(); if (frame) { frame.end = t.end; control.push({ mode: 'fi', frame }); } continue; }
       if (kw === 'case') { recordCommand(';'); push('case', t); pending = 'case'; continue; }
-      if (kw === 'esac') { recordCommand(';'); if (stack.at(-1)?.type === 'casebranch') pop('casebranch'); pop('case'); continue; }
+      if (kw === 'esac') { recordCommand(';'); if (stack.at(-1)?.type === 'casebranch') pop('casebranch'); pop('case'); pending = null; continue; }
       if (kw === 'while' || kw === 'until') { const activePipeline = pipeline; recordCommand(';'); pipeline = activePipeline; pending = kw; pendingCondition = { mode: 'loop', start: t.end }; continue; }
       if (kw === 'for' || kw === 'select') { recordCommand(';'); pending = kw; continue; }
       if (kw === 'do') { const activePipeline = pipeline; recordCommand(';'); pipeline = activePipeline; push('loop', t); const loopScope = scopeFor(); if (pendingCondition?.mode === 'loop') control.push({ start: pendingCondition.start, end: t.start, mode: 'loop', scope: loopScope }); for (const item of control) if (item.mode === 'forvar' && item.scope === undefined && item.pos < t.start) item.scope = loopScope; pendingCondition = null; pending = null; commandPosition = true; continue; }
@@ -255,6 +259,7 @@ function shellAssignments(src) {
     if (t.type === 'brace' && w === '}') { recordCommand(';'); if (stack.at(-1)?.type === 'function') pop('function'); commandPosition = true; continue; }
     if (t.type === 'paren') {
       if (skippedFunctionParens.has(t.start)) continue;
+      if (w === '(' && pending === 'case') { command.push(t); commandPosition = false; continue; }
       if (w === ')' && pending === 'case' && stack.some(b => b.type === 'case')) { recordCommand(';'); push('casebranch', t); pending = null; commandPosition = true; continue; }
       if (w === '(') { recordCommand(';'); push('subshell', t); commandPosition = true; }
       else { recordCommand(';'); pop('subshell'); commandPosition = false; }
@@ -262,12 +267,17 @@ function shellAssignments(src) {
     }
     if (t.type === 'newline') { recordCommand('newline'); commandPosition = true; continue; }
     if (t.type === 'op') {
+      if (w === '|' && pending === 'case') { command.push(t); commandPosition = false; continue; }
       if (w === '|') { recordCommand('|'); commandPosition = true; continue; }
       if (w === '|&') { recordCommand('|&'); commandPosition = true; continue; }
       if (w === '&&' || w === '||') { recordCommand(w); commandPosition = true; continue; }
       if (w === '&') { recordCommand('&', true); commandPosition = true; continue; }
-      if (w === ';' || w === ';;' || w === ';&') { recordCommand(w); if (w === ';;' && stack.at(-1)?.type === 'casebranch') pop('casebranch'); commandPosition = true; continue; }
-      if (w === '<<') { command.push(t); commandPosition = false; continue; }
+      if (w === ';' || w === ';;' || w === ';&' || w === ';;&') {
+        recordCommand(w);
+        if ((w === ';;' || w === ';&' || w === ';;&') && stack.at(-1)?.type === 'casebranch') { pop('casebranch'); pending = 'case'; }
+        commandPosition = true; continue;
+      }
+      if (w === '<<' || w === '<<-') { command.push(t); commandPosition = false; continue; }
       command.push(t); commandPosition = false;
     }
   }
@@ -291,7 +301,7 @@ function shellAssignments(src) {
       const bodyToken = tokens.find(t => t.start >= (loop?.end ?? c.pos));
       assignments.push({ name: c.name, pos: c.pos, scope: c.scope ?? bodyToken?.scope ?? '', andor: null });
     } else if (c.mode === 'fi' && c.frame.hasElse) {
-      const directSets = c.frame.branches.map(b => new Set(assignments.filter(a => a.scope === b.idPath).map(a => a.name)));
+      const directSets = c.frame.branches.map(b => new Set(assignments.filter(a => a.scope === b.idPath && (!a.andor || a.andor.segment === 0)).map(a => a.name)));
       for (const name of directSets[0] || []) if (directSets.every(set => set.has(name))) assignments.push({ name, pos: c.frame.end, scope: c.frame.parent, andor: null });
     }
   }

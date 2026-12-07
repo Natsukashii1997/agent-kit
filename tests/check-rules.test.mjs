@@ -314,6 +314,94 @@ test('AGK193-P2-04：参数里出现的函数名不算调用，取顶层命令�
   assert.deepEqual(kinds(root), []);
 });
 
+test('AGK193-P1-07：case 每个模式重新建立分支作用域', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u', 'case value in',
+    'a) : ;;',
+    'b) X=1; [ -n "$X" ] ;&',
+    'c|d) [ -n "$X" ] ;;&',
+    '(e) [ -n "$X" ] ;;',
+    'esac', '[ -n "$X" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:5 optvar', 'scripts/a.sh:6 optvar', 'scripts/a.sh:8 optvar']);
+});
+
+test('AGK193-P1-07：esac 之后回到普通命令，管道照常识别', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u', 'case "$m" in', '  a) : ;;', 'esac', 'printf x | read X', '[ -n "$X" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:6 optvar']);
+});
+
+test('AGK193-P1-10：if 分支合并忽略 and-or 后续段里的条件赋值', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u', 'if true; then true || X=1; else X=1; fi', '[ -n "$X" ]',
+    'if true; then Y=1; else Y=1; fi', '[ -n "$Y" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar']);
+});
+
+test('AGK193-P1-06：跳过 <<- 的 here-doc 正文及带引号的终止词', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u', 'cat <<-EOF', '\tA=1', '\tEOF', '[ -n "$A" ]',
+    "cat <<- 'EOF2'", '\tB=1', '\tEOF2', '[ -n "$B" ]',
+    'cat <<-"EOF3"', '\tC=1', '\tEOF3', '[ -n "$C" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:5 optvar', 'scripts/a.sh:9 optvar', 'scripts/a.sh:13 optvar']);
+});
+
+test('AGK193-P1-08：管道节点保留外层块路径，并隔离管道赋值', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'check() {', '  DEBUG=0', '  printf x | while read -r line; do [ -n "$DEBUG" ]; done', '}', 'check',
+    'if true; then', '  IF_DEBUG=0', '  printf x | while read -r line; do [ -n "$IF_DEBUG" ]; done', 'fi',
+    'run() { X=1 | cat; [ -n "$X" ]; }', 'run',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:11 optvar']);
+});
+
+test('G-08 已知不支持：参数里的 read 当前会被误认为赋值', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', 'set -u\necho read X\n[ -n "$X" ]\n');
+  // 真实情况应为第 3 行报 optvar，改扫描器时同步改这条。
+  assert.deepEqual(kinds(root), []);
+});
+
+test('G-08 已知不支持：单引号值赋值当前会误报', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u', "DEBUG='0'", '[ -n "$DEBUG" ]', "X='a b'", '[ -n "$X" ]', "echo 'Y=1'", '[ -n "$Y" ]',
+  ].join('\n') + '\n');
+  // 真实情况应不报前两次赋值后的判断、并报第 7 行；改扫描器时同步改这条。
+  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar', 'scripts/a.sh:5 optvar', 'scripts/a.sh:7 optvar']);
+});
+
+test('G-08 已知不支持：命令替换紧邻 # 的注释括号当前会漏报', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', 'set -u\nOUT=$(# ) comment\nDEBUG=1\n)\n[ -n "$DEBUG" ]\n');
+  // 真实情况应第 5 行报 optvar；改扫描器时同步改这条。
+  assert.deepEqual(kinds(root), []);
+});
+
+test('G-08 已知不支持：赋值前缀的函数调用当前会按未调用回退', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', 'set -u\ncheck() { [ -n "$X" ]; }\nY=1 check\nX=1\n');
+  // 真实情况应第 2 行报 optvar；改扫描器时同步改这条。
+  assert.deepEqual(kinds(root), []);
+});
+
+test('G-08 已知不支持：赋值后的重定向当前导致漏认赋值', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', 'set -u\nX=1 >/dev/null\n[ -n "$X" ]\n');
+  // 真实情况应不报；改扫描器时同步改这条。
+  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar']);
+});
+
 test('各仓库的差异写在 scripts/hooks.json：扫哪些目录、扩展名、跳过的目录、依赖白名单、关掉的规则', t => {
   const { root, write } = tempRoot(t);
   write('host/a.ts', 'show(item.createdAt.slice(0, 16));\n');
