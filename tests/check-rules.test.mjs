@@ -1260,3 +1260,22 @@ test('AGK193-P1-14：if/else 全分支合并只在整个 if 命令一定在当�
   write('scripts/a.sh', ['set -u', 'if true; then', '  X=1', 'else', '  X=2', 'fi', '[ -n "$X" ]', 'if a; then Y=1; else Y=2; fi; [ -n "$Y" ]'].join('\n') + '\n');
   assert.deepEqual(kinds(root), [], '独立的 if/else 仍合并');
 });
+
+test('AGK193-P1-14：elif、while 条件里嵌套的 if 不提升赋值', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', ['set -u', 'if true; then', '  :', 'elif if true; then', '  X=1', 'else', '  X=2', 'fi; then', '  :', 'fi', '[ -n "$X" ]'].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:11 optvar'], 'elif 条件里的 if');
+  write('scripts/a.sh', ['set -u', 'while if true; then Y=1; else Y=2; fi; false; do :; done', '[ -n "$Y" ]'].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar'], 'while 条件里的 if');
+});
+
+test('AGK193-P1-15：不同 and-or 串不得共享编号', t => {
+  const { root, write } = tempRoot(t);
+  write('scripts/a.sh', [
+    'set -u',
+    'if true; then :; fi || X=1',
+    'if true; then :; fi && Y=1 && [ -n "$X" ]',
+    'for i in a; do :; done && Z=1 && [ -n "$Z" ]',
+  ].join('\n') + '\n');
+  assert.deepEqual(kinds(root), ['scripts/a.sh:3 optvar']);
+});

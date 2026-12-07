@@ -198,6 +198,8 @@ function shellAssignments(src) {
   let loopVariable = null, loopConditionRead = [];
   let groupDepth = 0, subshellDepth = 0, pipeline = false, pipelineHolds = 0;
   let andOrContinuation = false, andOrOpen = false, andOrChain = null;
+  // 每条 and-or 串一个唯一编号：用串首命令位置当编号时，紧跟在 fi / done 后的串首命令为空，几条串会撞成同一编号（#176 审查 P1-15）
+  let chainSeq = 0;
   const ifFrames = [], caseFrames = [], loopFrames = [];
   const braceKinds = [];
 
@@ -215,7 +217,7 @@ function shellAssignments(src) {
       const maybeNegatedAssignments = visible[0]?.value === '!' ? visible.slice(1) : visible;
       const andOrNames = maybeNegatedAssignments.length > 0 && maybeNegatedAssignments.every(isAssignment) && !isolated && !hasRedirect(words)
         ? maybeNegatedAssignments.map(token => token.value.match(ASSIGN)[1]) : [];
-      const commandAndOr = andOrChain ? { ...andOrChain, ops: [...andOrChain.ops] } : ((separator === '&&' || separator === '||') ? { id: words[0]?.start ?? 0, segment: 0, ops: [] } : null);
+      const commandAndOr = andOrChain ? { ...andOrChain, ops: [...andOrChain.ops] } : ((separator === '&&' || separator === '||') ? { id: chainSeq + 1, segment: 0, ops: [] } : null);
       commandGroups.push({ words, scope: currentScope, andOr: commandAndOr, andOrNames });
       const local = /^(?:local|export|readonly|declare|typeset)$/.test(first?.value ?? '');
       const localAssignments = local ? visible.slice(1).filter(isAssignment) : [];
@@ -238,7 +240,7 @@ function shellAssignments(src) {
     command = [];
     commandPosition = true;
     if (separator === '&&' || separator === '||') {
-      const chain = andOrChain ?? { id: words[0]?.start ?? 0, segment: 0, ops: [] };
+      const chain = andOrChain ?? { id: ++chainSeq, segment: 0, ops: [] };
       andOrChain = { id: chain.id, segment: chain.segment + 1, ops: [...chain.ops, separator] };
       andOrContinuation = true; andOrOpen = true; if (!pipelineHolds) pipeline = false;
     }
@@ -279,7 +281,8 @@ function shellAssignments(src) {
       if (keyword === 'if') {
         const inPipeline = pipeline;
         // if 命令本身要在当前 shell 一定执行：是一条语句的开头，不在 and-or 后段、管道、命令组、子 shell 里（#176 审查 P1-14）
-        const standalone = !inPipeline && !andOrContinuation && !command.length && groupDepth === 0 && subshellDepth === 0;
+        // 也不能在别的条件列表里（if / elif / while 的条件可能整段不执行，#176 审查 P1-14 第 2 轮）
+        const standalone = !inPipeline && !andOrContinuation && !command.length && groupDepth === 0 && subshellDepth === 0 && !condition && !pending;
         const frame = { pipeline: inPipeline, standalone, parent: path(), branches: [], hasElse: false };
         if (inPipeline) pipelineHolds += 1;
         flush(';'); if (inPipeline) pipeline = true;
