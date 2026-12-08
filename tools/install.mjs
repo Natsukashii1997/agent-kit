@@ -128,18 +128,18 @@ export function ourHookGroups(tool, node = stableNode(), base = KIT) {
     ...(tool === 'claude' ? [{ matcher: 'Bash', hooks: [{ type: 'command', command: cmd('bash-precheck.mjs'), timeout: TIMEOUT_SEC }] }] : []),
     // 连败刹车（#254）：本轮同一调用连续 3 次同样报错、其间没改过东西，第 4 次拒绝。所有工具都要过，不设 matcher
     ...(tool === 'claude' ? [{ hooks: [{ type: 'command', command: cmd('retry-brake.mjs'), timeout: TIMEOUT_SEC }] }] : []),
-    // 先复述再动手（#261）：常浩亲手发的一轮里还没写「我的理解」「三问」就调工具，拒绝。所有工具都要过，不设 matcher
-    ...(tool === 'claude' ? [{ hooks: [{ type: 'command', command: cmd('restate-guard.mjs'), timeout: TIMEOUT_SEC }] }] : []),
   ];
 }
 
-// 用户发消息时的 hook（UserPromptSubmit）：只有 Claude 的 thinking-review 准入提醒（#35）、首轮整理（#65）和上下文提醒（#105）
+// 用户发消息时的 hook（UserPromptSubmit）：只有 Claude 的 thinking-review 准入提醒（#35）、首轮整理（#65）、上下文提醒（#105）
+// 和先复述再动手的开工提醒（#261，只提醒不拦）
 export function ourPromptGroups(tool, node = stableNode(), base = KIT, python = stablePython()) {
   if (tool !== 'claude') return [];
   return [
     { hooks: [{ type: 'command', command: `"${node}" "${path.join(base, 'hooks', 'thinking-review-nudge.mjs')}"`, timeout: TIMEOUT_SEC }] },
     { hooks: [organizeHook(python, base)] },
     { hooks: [handoffHook(python, base, '检查上下文用量')] },
+    { hooks: [{ type: 'command', command: `"${node}" "${path.join(base, 'hooks', 'restate-guard.mjs')}"`, timeout: TIMEOUT_SEC }] },
   ];
 }
 
@@ -153,19 +153,12 @@ export function ourPostGroups(tool, node = stableNode(), base = KIT, python = st
   ];
 }
 
-// 一轮结束时的 hook（Stop）：只有 Claude 的收尾按钮框兜底（#150）。Codex 没有 wrap_up 按钮框
-// 助手文字显示时的 hook（MessageDisplay）：只有 Claude 的先复述再动手（#261），按 prompt_id 记下这条消息的文字，
-// 给同一轮的 PreToolUse 和 Stop 判断用（会话记录异步写，可能还没跟上）。MessageDisplay 不支持 matcher、不能拦
-export function ourDisplayGroups(tool, node = stableNode(), base = KIT) {
-  if (tool !== 'claude') return [];
-  return [{ hooks: [{ type: 'command', command: `"${node}" "${path.join(base, 'hooks', 'restate-guard.mjs')}"`, timeout: TIMEOUT_SEC }] }];
-}
-
+// 一轮结束时的 hook（Stop）：只有 Claude 的收尾按钮框兜底（#150）和先复述再动手的收尾补查（#261）。Codex 没有 wrap_up 按钮框
 export function ourStopGroups(tool, node = stableNode(), base = KIT) {
   if (tool !== 'claude') return [];
   return [
     { hooks: [{ type: 'command', command: `"${node}" "${path.join(base, 'hooks', 'wrapup-guard.mjs')}"`, timeout: TIMEOUT_SEC }] },
-    // 先复述再动手（#261）：整轮没写「我的理解」「三问」，拦一次
+    // 先复述再动手（#261）：常浩亲手发的一轮整轮没写「我的理解」「三问」，拦一次
     { hooks: [{ type: 'command', command: `"${node}" "${path.join(base, 'hooks', 'restate-guard.mjs')}"`, timeout: TIMEOUT_SEC }] },
   ];
 }
@@ -243,21 +236,24 @@ export function selfTest(base = KIT, node = process.execPath, python = stablePyt
   });
   fs.rmSync(rb, { recursive: true, force: true });
   if (k.status !== 0 || !String(k.stdout).includes('"deny"')) problems.push(`retry-brake 没拦下连续 3 次同样报错后的第 4 次（退出码 ${k.status}，${k.stderr || k.stdout}）`);
-  // 先复述再动手（#261）：常浩亲手发的一轮里没写复述就调工具，应拒绝
+  // 先复述再动手（#261）：发消息时注入开工提醒；常浩亲手发的一轮整轮没写复述，收尾拦一次
   const rs = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-restate-'));
   const rsFile = path.join(rs, 't.jsonl');
   fs.writeFileSync(rsFile, [
-    { type: 'user', origin: { kind: 'human' }, message: { content: '自检' } },
-    { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'selftest-use', name: 'Bash', input: {} }] } },
+    { type: 'user', promptId: 'selftest-p', origin: { kind: 'human' }, message: { content: '自检' } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: '好的' }] } },
   ].map(x => JSON.stringify(x)).join('\n'));
-  const q = spawnSync(node, [path.join(base, 'hooks', 'restate-guard.mjs')], {
-    input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'selftest', transcript_path: rsFile, tool_name: 'Bash', tool_input: {}, tool_use_id: 'selftest-use' }),
+  const restate = input => spawnSync(node, [path.join(base, 'hooks', 'restate-guard.mjs')], {
+    input: JSON.stringify({ session_id: 'selftest', prompt_id: 'selftest-p', ...input }),
     encoding: 'utf8',
     env: { ...process.env, AGENT_KIT_NO_LOG: '1', AGENT_KIT_STATE_DIR: rs },
     timeout: 10000,
   });
+  const q = restate({ hook_event_name: 'Stop', transcript_path: rsFile, last_assistant_message: '好的' });
+  const q2 = restate({ hook_event_name: 'UserPromptSubmit', prompt: '自检' });
   fs.rmSync(rs, { recursive: true, force: true });
-  if (q.status !== 0 || !String(q.stdout).includes('"deny"')) problems.push(`restate-guard 没拦下没复述就调工具（退出码 ${q.status}，${q.stderr || q.stdout}）`);
+  if (q.status !== 0 || !String(q.stdout).includes('"block"')) problems.push(`restate-guard 没在收尾拦下没写复述的一轮（退出码 ${q.status}，${q.stderr || q.stdout}）`);
+  if (q2.status !== 0 || !String(q2.stdout).includes('additionalContext')) problems.push(`restate-guard 发消息时没注入开工提醒（退出码 ${q2.status}，${q2.stderr || q2.stdout}）`);
   // 收尾按钮框兜底（#150）：〔等你决定〕却没带 ask 的 wrap_up，应拦下让模型补
   const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-wrapup-'));
   const wtFile = path.join(wt, 't.jsonl');
@@ -608,7 +604,7 @@ function install(argv, home, env) {
       console.error(`自检没通过，什么都没改：\n- ${problems.join('\n- ')}`);
       return 1;
     }
-    plan.push('自检通过：guard-git 拦下了强推 main，lessons-remind 对写 plist 给出了 G-05 提醒，skill-usage 能跑，thinking-review-nudge 对「思维评审」给出了提醒，bash-precheck 拦下了 rm 变量加通配符，retry-brake 拦下了连续 3 次同样报错后的第 4 次，restate-guard 拦下了没复述就调工具，首轮整理钩子用 Python 跑通，上下文提醒钩子对 60% 的会话给出了提醒，共用 git 钩子拦下了没写「同类：」的修复提交、规则检查抓到了截取 ISO 时间。');
+    plan.push('自检通过：guard-git 拦下了强推 main，lessons-remind 对写 plist 给出了 G-05 提醒，skill-usage 能跑，thinking-review-nudge 对「思维评审」给出了提醒，bash-precheck 拦下了 rm 变量加通配符，retry-brake 拦下了连续 3 次同样报错后的第 4 次，restate-guard 发消息时注入了开工提醒、收尾拦下了没写复述的一轮，首轮整理钩子用 Python 跑通，上下文提醒钩子对 60% 的会话给出了提醒，共用 git 钩子拦下了没写「同类：」的修复提交、规则检查抓到了截取 ISO 时间。');
     plan.push(`hook 脚本、钩子读的 .md 和 LESSONS.md 复制到 ${runtime}，设置里指向那里；共用 git 钩子复制到 ${path.join(runtime, 'git-hooks')}，各仓库 scripts/hooks/ 的转发找的是这里。`);
   }
 
@@ -636,16 +632,17 @@ function install(argv, home, env) {
     after = mergeHooks(after, ourPromptGroups('claude', stableNode(), runtime), { remove, event: 'UserPromptSubmit' });
     after = mergeHooks(after, ourStartGroups('claude', stablePython(), runtime), { remove, event: 'SessionStart' });
     after = mergeHooks(after, ourStopGroups('claude', stableNode(), runtime), { remove, event: 'Stop' });
-    after = mergeHooks(after, ourDisplayGroups('claude', stableNode(), runtime), { remove, event: 'MessageDisplay' });
+    // 第一版 restate-guard 挂过 MessageDisplay，改设计后不再挂：重装时把旧的清掉（只清不加）
+    after = mergeHooks(after, [], { remove: true, event: 'MessageDisplay' });
     plan.push(`Claude Code：${file}`);
     if (!remove) plan.push(`  ${ensureOrganizeConfig(sd, home)}`, `  ${ensureHandoffConfig(sd, home)}`);
     if (remove) {
-      plan.push(manifest.claude ? `  去掉安装时加的 ${(manifest.claude.deny || []).length} 条 deny、${(manifest.claude.ask || []).length} 条 ask 规则和 15 组 hook；你原有的同名规则不动；首轮整理、上下文提醒的配置和记录，wrapup-guard 的记录和 wrapup-guard.off 开关留在状态目录` : '  找不到安装记录，权限规则不动（只去掉 15 组 hook）');
+      plan.push(manifest.claude ? `  去掉安装时加的 ${(manifest.claude.deny || []).length} 条 deny、${(manifest.claude.ask || []).length} 条 ask 规则和 14 组 hook；你原有的同名规则不动；首轮整理、上下文提醒的配置和记录，wrapup-guard 的记录和 wrapup-guard.off 开关留在状态目录` : '  找不到安装记录，权限规则不动（只去掉 14 组 hook）');
       delete nextManifest.claude;
     } else {
       const n = key => nextManifest.claude[key].filter(r => !(before.permissions?.[key] || []).includes(r)).length;
       const gone = key => (before.permissions?.[key] || []).filter(r => !(after.permissions?.[key] || []).includes(r)).length;
-      plan.push(`  permissions.deny 新增 ${n('deny')} 条、去掉 ${gone('deny')} 条，permissions.ask 新增 ${n('ask')} 条、去掉 ${gone('ask')} 条（已有的不重复加；去掉的是以前装进去、配置里已删的）；hooks.PreToolUse 放入 guard-git、lessons-remind、thinking-review-nudge、bash-precheck、retry-brake、restate-guard，hooks.PostToolUse 放入 skill-usage 和上下文提醒，hooks.UserPromptSubmit 放入 thinking-review-nudge、首轮整理和上下文提醒，hooks.SessionStart 放入首轮整理，hooks.Stop 放入 wrapup-guard 和 restate-guard，hooks.MessageDisplay 放入 restate-guard（旧的 agent-kit hook 和 ~/.claude/hooks 下的旧首轮整理、旧上下文提醒先去掉）`);
+      plan.push(`  permissions.deny 新增 ${n('deny')} 条、去掉 ${gone('deny')} 条，permissions.ask 新增 ${n('ask')} 条、去掉 ${gone('ask')} 条（已有的不重复加；去掉的是以前装进去、配置里已删的）；hooks.PreToolUse 放入 guard-git、lessons-remind、thinking-review-nudge、bash-precheck、retry-brake，hooks.PostToolUse 放入 skill-usage 和上下文提醒，hooks.UserPromptSubmit 放入 thinking-review-nudge、首轮整理、上下文提醒和 restate-guard，hooks.SessionStart 放入首轮整理，hooks.Stop 放入 wrapup-guard 和 restate-guard（旧的 agent-kit hook 和 ~/.claude/hooks 下的旧首轮整理、旧上下文提醒先去掉）`);
     }
     if (JSON.stringify(before) !== JSON.stringify(after)) writes.push([file, `${JSON.stringify(after, null, 2)}\n`]);
     else plan.push('  没有变化');
