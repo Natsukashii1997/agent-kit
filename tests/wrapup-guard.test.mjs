@@ -363,6 +363,13 @@ test('〔已结束〕却在「本次完成」里自认没做完：拦一次（#2
   assert.equal(unfinishedClaim(`**本次完成**：x 未验证\n**当前状态**：〔等你操作〕请你验收\n**下一步**：回复「验收」`), null, '状态词如实写了就不拦');
   assert.equal(unfinishedClaim(`**本次完成**：都验过\n**当前状态**：〔已结束〕x\n**下一步**：以后有空再看未验证的旧页面`), null, '只看「本次完成」那段');
   assert.match(endedReason('未验证'), /〔已结束〕= 交代的事全部做完、验证过/);
+  // 中文否定、引用、已解决的说法不拦；自然说法要认出来（#255 P2-02）
+  assert.equal(unfinishedClaim(ended('历史未验证项已经全部补验，没有未验证的内容。')), null);
+  assert.equal(unfinishedClaim(ended('已修复之前报告中标记为「未验证」的问题，并在真实页面上验过。')), null);
+  assert.equal(unfinishedClaim(ended('补齐之前没来得及做的测试，现已全部通过。')), null);
+  assert.equal(unfinishedClaim(ended('相关页面还没有验证。')), '还没有验证');
+  assert.equal(unfinishedClaim(ended('导出功能尚未修。')), '尚未修');
+  assert.equal(unfinishedClaim(ended('本地已验证，线上未验证。')), '未验证', '逗号隔开的另一句照样认');
   const { dir, transcript, env } = setup([user('改个页面'), said(ended('线上未验证。'))]);
   try {
     assert.equal(run({ session_id: 's-e', transcript_path: transcript }, { ...env, AGENT_KIT_NO_LOG: '1' })?.decision, 'block');

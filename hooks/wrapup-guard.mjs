@@ -226,11 +226,18 @@ export function basisReason(status, problem) {
 // 自己写着「未验证」「没修」「没对比」还标〔已结束〕，等于用状态词把没做完的事收掉（2026-12-07 企微数字人报告：自认三处没修、
 // 没逐屏对比就交付，被常浩整份作废）。只看最后一个「本次完成」到「当前状态」之间那段；返回命中的词，没有返回 null
 const DONE_PART = /\*\*本次完成\*\*[：:]([\s\S]*?)(?=\*\*当前状态\*\*)/g;
-const UNFINISHED = /未验证|没验证|没验过|未修|没修|没改完|没对比|没逐屏|替身通过|没来得及/;
+const UNFINISHED = /未验证|没验证|没验过|未经验证|尚未验证|还没有?验证|没有验证|未修|没修|尚未修|还没有?修|没改完|没对比|没逐屏|替身通过|没来得及/;
+// 同一句里说的是「已经解决了」：否定（没有未验证的、无未修项）、补完（已补验、已修复、现已通过）。引号里的字是在引用，不算
+const RESOLVED = /没有未|无未|不存在未|没有没|已(?:经)?(?:全部|都)?(?:补|修复|修好|修完|验证|验过|通过|处理|关闭)|现已|补齐|补上|补完|都已/;
+const QUOTED_TEXT = /「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/g;
 export function unfinishedClaim(text) {
   if (closing(text)?.status !== '已结束') return null;
   const part = [...String(text).matchAll(DONE_PART)].at(-1)?.[1] || '';
-  return part.match(UNFINISHED)?.[0] || null;
+  for (const clause of part.replace(QUOTED_TEXT, '').split(/[。；;！!？?，,\n]/)) {
+    const m = clause.match(UNFINISHED);
+    if (m && !RESOLVED.test(clause)) return m[0];
+  }
+  return null;
 }
 
 export function endedReason(word) {
