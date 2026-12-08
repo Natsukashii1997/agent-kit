@@ -18,7 +18,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isEntry, isTurnStart, parseJson, readStdin, segments, splitHeredocs, stateDir, stripWrappers, tokenize } from './lib/common.mjs';
+import { isEntry, isTurnStart, parseJson, readBackward, readStdin, segments, splitHeredocs, stateDir, stripWrappers, tokenize } from './lib/common.mjs';
 
 export const LIMIT = 3;
 export const OFF_FILE = 'retry-brake.off';
@@ -314,36 +314,16 @@ export function reasonFor(hit) {
   ].join('\n');
 }
 
-// 从末尾按块往前读，直到判得出、读到本轮开头或文件开头，最多 maxBytes。每行只解析一次：
-// 新读进来的一块和上一块开头那半行拼起来，解析后接在已有记录前面
+// 从末尾按块往前读（lib/common 的 readBackward），直到判得出、读到本轮开头或文件开头，最多 maxBytes
 export function decide(file, name, input, { chunk = CHUNK_BYTES, maxBytes = MAX_BYTES } = {}) {
-  const fd = fs.openSync(file, 'r');
-  try {
-    const size = fs.fstatSync(fd).size;
-    let pos = size;
-    let head = Buffer.alloc(0);
-    let records = [];
-    for (;;) {
-      const len = Math.min(chunk, pos);
-      const part = Buffer.alloc(len);
-      fs.readSync(fd, part, 0, len, pos - len);
-      pos -= len;
-      const buf = Buffer.concat([part, head]);
-      const cut = pos > 0 ? buf.indexOf(0x0a) : -1;
-      if (pos > 0 && cut < 0) {
-        head = buf;
-      } else {
-        head = cut >= 0 ? buf.subarray(0, cut) : Buffer.alloc(0);
-        const lines = buf.subarray(cut + 1).toString('utf8').split('\n');
-        records = [...lines.map(parseRecord), ...records];
-      }
-      const { calls, complete } = callsOf(pos === 0 && head.length ? [parseRecord(head.toString('utf8')), ...records] : records);
-      const v = judge(calls, name, input);
-      if (v.decided || complete || pos === 0 || size - pos >= maxBytes) return v.hit;
-    }
-  } finally {
-    fs.closeSync(fd);
-  }
+  let hit = null;
+  readBackward(file, parseRecord, records => {
+    const { calls, complete } = callsOf(records);
+    const v = judge(calls, name, input);
+    hit = v.hit;
+    return v.decided || complete;
+  }, { chunk, maxBytes });
+  return hit;
 }
 
 function log(dir, entry, env) {

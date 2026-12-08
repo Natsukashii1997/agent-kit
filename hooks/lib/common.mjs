@@ -202,3 +202,33 @@ export function isTurnStart(d) {
   if (typeof c === 'string') return true;
   return Array.isArray(c) && c.length > 0 && c.some(x => x?.type !== 'tool_result');
 }
+
+// 从会话记录末尾按块往前读，每行只解析一次（parse 返回 null 的行不要），新读进来的一块和上一块开头那半行拼起来。
+// 每读一块就把至今的记录（按原顺序）交给 enough(records)，返回 true 就停；读到文件开头或读满 maxBytes 也停。
+// 返回读到的记录。retry-brake、restate-guard 共用
+export function readBackward(file, parse, enough, { chunk = 4 * 1024 * 1024, maxBytes = 64 * 1024 * 1024 } = {}) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const size = fs.fstatSync(fd).size;
+    let pos = size;
+    let head = Buffer.alloc(0);
+    let records = [];
+    for (;;) {
+      const len = Math.min(chunk, pos);
+      const part = Buffer.alloc(len);
+      fs.readSync(fd, part, 0, len, pos - len);
+      pos -= len;
+      const buf = Buffer.concat([part, head]);
+      const cut = pos > 0 ? buf.indexOf(0x0a) : -1;
+      if (pos > 0 && cut < 0) {
+        head = buf;
+      } else {
+        head = cut >= 0 ? buf.subarray(0, cut) : Buffer.alloc(0);
+        records = [...buf.subarray(cut + 1).toString('utf8').split('\n').map(parse), ...records];
+      }
+      if (enough(records) || pos === 0 || size - pos >= maxBytes) return records;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
