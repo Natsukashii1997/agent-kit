@@ -18,6 +18,8 @@
 //   说不清的不做也不硬凑。这一行只决定能不能停下来问，不产生任何执行权限；缺依据也不等于可以直接做。
 // 代你定的账本（#211）：最后一条消息里每一行「代你定：…｜因为：…｜撤回：…」（可再带「｜影响：…」「｜守着：…」「｜证据：PR 或提交号」）
 //   追加进状态目录的 owner-ledger.jsonl，供每天摘要和每周抽样审计用（tools/owner-ledger.mjs）。
+// 〔已结束〕却自认没做完（#254）：最后一条消息状态是〔已结束〕，而「本次完成」里写着「未验证」「没修」「没对比」等，拦一次，
+//   让会话补完或改成实际状态词（见 unfinishedClaim）。
 // 用本机规则判断，不调模型、不外发；记录只写时间、会话、状态词、结论，不写正文。
 // 出任何错都静默放行（退出 0、不输出）。状态目录里有 wrapup-guard.off 就整个不查（卸载不删它，重装后仍生效）。
 // AGENT_KIT_NO_LOG=1 不写记录。
@@ -220,6 +222,25 @@ export function basisReason(status, problem) {
   ].join('\n');
 }
 
+// 〔已结束〕却在「本次完成」里自认没做完（agent-kit#254）：全局规则第 12 节写明〔已结束〕= 交代的事全部做完、验证过。
+// 自己写着「未验证」「没修」「没对比」还标〔已结束〕，等于用状态词把没做完的事收掉（2026-12-07 企微数字人报告：自认三处没修、
+// 没逐屏对比就交付，被常浩整份作废）。只看最后一个「本次完成」到「当前状态」之间那段；返回命中的词，没有返回 null
+const DONE_PART = /\*\*本次完成\*\*[：:]([\s\S]*?)(?=\*\*当前状态\*\*)/g;
+const UNFINISHED = /未验证|没验证|没验过|未修|没修|没改完|没对比|没逐屏|替身通过|没来得及/;
+export function unfinishedClaim(text) {
+  if (closing(text)?.status !== '已结束') return null;
+  const part = [...String(text).matchAll(DONE_PART)].at(-1)?.[1] || '';
+  return part.match(UNFINISHED)?.[0] || null;
+}
+
+export function endedReason(word) {
+  return [
+    `wrapup-guard（agent-kit#254，按规则判断，可能误判）：收尾写的是〔已结束〕，可「本次完成」里自己写着「${word}」。全局规则第 12 节：〔已结束〕= 交代的事全部做完、验证过，没有任何人还要做任何事。`,
+    '二选一：能现在补完的（验证、修好、对比），现在就做完，再如实重写收尾三项；做不完的，状态词改成实际的（要常浩验收用〔等你操作〕，卡住了用〔受阻〕写卡在哪），不要用〔已结束〕把没做完的事收掉。',
+    '如果「本次完成」里这个词说的不是本次交付的东西（钩子误判），原样重发收尾三项即可。',
+  ].join('\n');
+}
+
 export function reason(status) {
   return [
     `wrapup-guard（agent-kit#150，按规则判断，可能误判）：本轮收尾是〔${status}〕，要常浩在本会话拍板或回话，但没有带按钮框的 wrap_up。`,
@@ -286,6 +307,11 @@ export function run(input, env = process.env) {
   // 记账在「补过一次就放行」之前：被拦下后改成自己做的那一轮，代你定的行正是写在补发的这条消息里
   recordLedger(dir, input, ledgerEntries(text), turn?.id ?? null, env);
   if (input.stop_hook_active) return null;
+  const unfinished = unfinishedClaim(text);
+  if (unfinished) {
+    log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status: '已结束', verdict: 'block:ended-unfinished' }, env);
+    return { decision: 'block', reason: endedReason(unfinished) };
+  }
   const { status, verdict } = judge(turn, { lastMessage: input.last_assistant_message, capable: hasWrapTool(lines) });
   if (!status) return null;
   // 要他回话的收尾（缺按钮框的和带了按钮框的）都要有合格的「问你的依据」

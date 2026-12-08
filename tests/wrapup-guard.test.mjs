@@ -353,3 +353,21 @@ test('账本的幂等键是会话加轮次（AK215-P2-03）：同一轮被拦后
   assert.deepEqual(rows.map(r => r.turn), ['turn-1', 'turn-2']);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('〔已结束〕却在「本次完成」里自认没做完：拦一次（#254）', async () => {
+  const { unfinishedClaim, endedReason } = await import('../hooks/wrapup-guard.mjs');
+  const ended = done => `正文\n\n**本次完成**：${done}\n**当前状态**：〔已结束〕都做完了\n**下一步**：本任务已结束，下一步无需任何动作。`;
+  assert.equal(unfinishedClaim(ended('页面改好了，线上页面因要登录未验证。')), '未验证');
+  assert.equal(unfinishedClaim(ended('报告发了，三处和规范不一致没修。')), '没修');
+  assert.equal(unfinishedClaim(ended('改好并在真实页面上验过。')), null);
+  assert.equal(unfinishedClaim(`**本次完成**：x 未验证\n**当前状态**：〔等你操作〕请你验收\n**下一步**：回复「验收」`), null, '状态词如实写了就不拦');
+  assert.equal(unfinishedClaim(`**本次完成**：都验过\n**当前状态**：〔已结束〕x\n**下一步**：以后有空再看未验证的旧页面`), null, '只看「本次完成」那段');
+  assert.match(endedReason('未验证'), /〔已结束〕= 交代的事全部做完、验证过/);
+  const { dir, transcript, env } = setup([user('改个页面'), said(ended('线上未验证。'))]);
+  try {
+    assert.equal(run({ session_id: 's-e', transcript_path: transcript }, { ...env, AGENT_KIT_NO_LOG: '1' })?.decision, 'block');
+    assert.equal(run({ session_id: 's-e', transcript_path: transcript, stop_hook_active: true }, { ...env, AGENT_KIT_NO_LOG: '1' }), null, '补过一次就放行');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
