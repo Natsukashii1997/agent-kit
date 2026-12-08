@@ -239,9 +239,12 @@ export function selfTest(base = KIT, node = process.execPath, python = stablePyt
   // 先复述再动手（#261）：常浩亲手发的一轮里没写复述就调工具，应拒绝
   const rs = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-restate-'));
   const rsFile = path.join(rs, 't.jsonl');
-  fs.writeFileSync(rsFile, JSON.stringify({ type: 'user', origin: { kind: 'human' }, message: { content: '自检' } }));
+  fs.writeFileSync(rsFile, [
+    { type: 'user', origin: { kind: 'human' }, message: { content: '自检' } },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'selftest-use', name: 'Bash', input: {} }] } },
+  ].map(x => JSON.stringify(x)).join('\n'));
   const q = spawnSync(node, [path.join(base, 'hooks', 'restate-guard.mjs')], {
-    input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'selftest', transcript_path: rsFile, tool_name: 'Bash', tool_input: {} }),
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'selftest', transcript_path: rsFile, tool_name: 'Bash', tool_input: {}, tool_use_id: 'selftest-use' }),
     encoding: 'utf8',
     env: { ...process.env, AGENT_KIT_NO_LOG: '1', AGENT_KIT_STATE_DIR: rs },
     timeout: 10000,
