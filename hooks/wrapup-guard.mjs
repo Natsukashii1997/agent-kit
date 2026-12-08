@@ -23,7 +23,7 @@
 // AGENT_KIT_NO_LOG=1 不写记录。
 import fs from 'node:fs';
 import path from 'node:path';
-import { isEntry, parseJson, readStdin, stateDir } from './lib/common.mjs';
+import { isEntry, isTurnStart, parseJson, readStdin, stateDir } from './lib/common.mjs';
 
 export const LOG_FILE = 'wrapup-guard.jsonl';
 export const OFF_FILE = 'wrapup-guard.off';
@@ -53,15 +53,6 @@ const NEGATED = /(?:不要|不用|不必|无需|无须|不需要|没必要|不�
 const DOUBLE_NEGATION = /不是不|并非不|不能不|不得不|没有不/;
 const CLAUSE_END = /[，。；！？,.;!?\n]/;
 const OTHER_SESSION = /local_[0-9a-f]{8}/;
-
-// 一轮的开头：不是工具结果的 user 记录（文字、图片、附件都算）
-function isTurnStart(d) {
-  // 压缩摘要和只给人看的记录是应用合成的 user 记录，不是新一轮（和 tools/owner-wait.mjs 的 turnOpener 同一口径）
-  if (d?.type !== 'user' || d.isSidechain || d.isMeta || d.isCompactSummary || d.isVisibleInTranscriptOnly) return false;
-  const c = d.message?.content;
-  if (typeof c === 'string') return true;
-  return Array.isArray(c) && c.length > 0 && c.some(x => x?.type !== 'tool_result');
-}
 
 // 这个会话能不能用 wrap_up：提示词快照的工具列表（attachment.tools）里有它的定义，或调用过 wrap_up 本身。
 // 快照的 systemPrompt 正文里提到工具名不算
