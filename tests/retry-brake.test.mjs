@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { bashWrites, callKey, decide, errorSignature, judge, LIMIT, LOG_FILE, MARK, OFF_FILE, redirectsToFile, run, turnCalls } from '../hooks/retry-brake.mjs';
+import { bashWrites, callKey, codeOnly, decide, errorSignature, judge, LIMIT, LOG_FILE, MARK, OFF_FILE, redirectsToFile, run, turnCalls } from '../hooks/retry-brake.mjs';
 
 const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'retry-brake.mjs');
 const SHOT = 'mcp__agent-hud__get_hud_screenshot';
@@ -98,7 +98,7 @@ test('其间成功改过文件：重新计数', () => {
 });
 
 test('Bash 只读命令不重置计数（#255 P1-02）', () => {
-  for (const command of ['ls > /dev/null', 'ls 2>/dev/null', 'ls >/dev/null 2>&1', "grep -R 'git commit' docs/", 'cat x.js | grep foo', 'echo "a > b"', "python3 -c 'print(1)'", 'git status', 'git -C /x log --oneline', 'git diff > /dev/null', "node -e 'console.log(1)'", 'npm test', 'curl -s https://x.example/health', "python3 -c 'print(1 > 0)'", 'node -e "console.log([1].map(x => x))"', "python3 - <<'PY'\nprint(len([x for x in range(3) if x > 1]))\nPY", "bash -c 'ls > /dev/null'", "node -e 'const s = \"a > b\"; console.log(s)'", "python3 -c 'import sys; sys.stdout.write(\"hello\")'", "node -e 'process.stdout.write(\"hello\")'", "python3 -c 'import shutil; print(shutil.disk_usage(\".\"))'", "python3 -c 'import json,sys; json.dump({},sys.stdout)'"]) {
+  for (const command of ['ls > /dev/null', 'ls 2>/dev/null', 'ls >/dev/null 2>&1', "grep -R 'git commit' docs/", 'cat x.js | grep foo', 'echo "a > b"', "python3 -c 'print(1)'", 'git status', 'git -C /x log --oneline', 'git diff > /dev/null', "node -e 'console.log(1)'", 'npm test', 'curl -s https://x.example/health', "python3 -c 'print(1 > 0)'", 'node -e "console.log([1].map(x => x))"', "python3 - <<'PY'\nprint(len([x for x in range(3) if x > 1]))\nPY", "bash -c 'ls > /dev/null'", "node -e 'const s = \"a > b\"; console.log(s)'", "python3 -c 'import sys; sys.stdout.write(\"hello\")'", "node -e 'process.stdout.write(\"hello\")'", "python3 -c 'import shutil; print(shutil.disk_usage(\".\"))'", "python3 -c 'import json,sys; json.dump({},sys.stdout)'", "python3 -c 'print(\"write_text\")'", "node -e 'console.log(\"writeFileSync\")'", "python3 -c 'print(\"os.remove\")'", "python3 -c 'print(\"open(\'x\', \'w\')\")'", "python3 - <<'PY'\n# os.remove(x)\nprint(1)\nPY", "node -e '// fs.writeFileSync\nconsole.log(1)'"]) {
     assert.equal(bashWrites(command), false, command);
     assert.equal(hitOf([user('x'), fail(SHOT), fail(SHOT), bash(command), fail(SHOT)])?.count, 3, command);
   }
@@ -106,12 +106,19 @@ test('Bash 只读命令不重置计数（#255 P1-02）', () => {
 
 test('Bash 真的写文件、改仓库：重置计数（#255 P1-02）', () => {
   const pyWrite = "python3 - <<'PY'\nfrom pathlib import Path\nPath('config.json').write_text('{}')\nPY";
-  for (const command of ["sed -i '' 's/a/b/' x.js", 'git commit -qm fix', 'git -C /x add .', 'echo hi > out.txt', 'ls >> log.txt', 'echo x | tee a.txt', 'mkdir -p d', 'cp a b', 'npm install', pyWrite, "node -e \"require('fs').writeFileSync('a','b')\"", 'python3 tools/gen.py', 'node scripts/build.mjs', 'curl -o a.zip https://x.example/a.zip', 'cd /x && FOO=1 rm -f a', "bash -c 'echo a > f'", "bash <<'SH'\ngit commit -qm x\nSH", 'sh scripts/x.sh', "python3 -c \"import shutil; shutil.copy('a','b')\"", "python3 -c \"import json; json.dump({}, open('a.json','w'))\""]) {
+  for (const command of ["sed -i '' 's/a/b/' x.js", 'git commit -qm fix', 'git -C /x add .', 'echo hi > out.txt', 'ls >> log.txt', 'echo x | tee a.txt', 'mkdir -p d', 'cp a b', 'npm install', pyWrite, "node -e \"require('fs').writeFileSync('a','b')\"", 'python3 tools/gen.py', 'node scripts/build.mjs', 'curl -o a.zip https://x.example/a.zip', 'cd /x && FOO=1 rm -f a', "bash -c 'echo a > f'", "bash <<'SH'\ngit commit -qm x\nSH", 'sh scripts/x.sh', "python3 -c \"import shutil; shutil.copy('a','b')\"", "python3 -c \"import json; json.dump({}, open('a.json','w'))\"", "python3 - <<'PY'\ns = \"\"\"open(x, w)\"\"\"\nopen('out', 'ab').close()\nPY"]) {
     assert.equal(bashWrites(command), true, command);
     assert.equal(hitOf([user('x'), fail(SHOT), fail(SHOT), bash(command), fail(SHOT)]), null, command);
   }
   assert.equal(redirectsToFile("printf '%s' x >&2"), false);
   assert.equal(redirectsToFile('cmd &> all.log'), true);
+});
+
+test('codeOnly：字符串换成 S、注释去掉，文件打开模式这类短字符串留下（#255 审查 P1-02 第 4 轮）', () => {
+  assert.equal(codeOnly('print("write_text")  # os.remove(x)', 'python3'), 'print(S)  ');
+  assert.equal(codeOnly("open(p, 'w').write(s)", 'python3'), "open(p, 'w').write(s)");
+  assert.equal(codeOnly('console.log(`a ${b}`) /* fs.rm */ // x', 'node'), 'console.log(S)  ');
+  assert.equal(codeOnly('s = \'\'\'it\'s "w"\'\'\'\nx = 1', 'python3'), 's = S\nx = 1');
 });
 
 test('Bash 写操作失败了：不算改过', () => {

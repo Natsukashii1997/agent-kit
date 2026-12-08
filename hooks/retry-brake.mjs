@@ -40,6 +40,50 @@ const SHELLS = /^(?:bash|sh|zsh)$/;
 // 不认单独的 .write( / json.dump(（写标准输出也是这样写；真写文件时 open(..., 'w') 会被认出），shutil 只认会改东西的函数；
 // 喂给 bash、sh 的脚本按 shell 命令再判断一遍（#255 审查 P1-02 第 2 轮）
 const SCRIPT_WRITES = /write_text|write_bytes|\bopen\([^)]*['"][wax]b?\+?['"]|\bshutil\.(?:copy\w*|move|rmtree|make_archive|unpack_archive|chown)\(|\bos\.(?:rename|replace|remove|unlink|makedirs|mkdir|rmdir)|\bPath\([^)]*\)\.(?:unlink|mkdir|rename|touch)|writeFileSync|appendFileSync|\bwriteFile\(|\bappendFile\(|\bfs\.(?:rm|rmSync|unlink|unlinkSync|rename|renameSync|mkdir|mkdirSync|cp|cpSync|copyFile|copyFileSync)\b|createWriteStream/;
+const HASH_COMMENT = /^(?:python[\d.]*|ruby|perl)$/;
+const MODE = /^[rwaxbt+]{1,3}$/;
+
+// 只留真正会执行的代码，再拿 SCRIPT_WRITES 去认（#255 审查 P1-02 第 4 轮：print("write_text")、console.log("writeFileSync") 不是写文件）：
+// 字符串换成 S，注释去掉；像文件打开模式的短字符串（'w'、'ab'）原样留下，open(p, 'w') 才认得出。
+// Python、Ruby、Perl 认 # 注释，其余认 // 和 /* */；三引号字符串、反引号模板字符串、转义都按字符串处理
+export function codeOnly(src, base = '') {
+  const s = String(src || '');
+  const hash = HASH_COMMENT.test(base);
+  let out = '';
+  for (let i = 0; i < s.length; ) {
+    const ch = s[i];
+    if ((hash && ch === '#') || (!hash && ch === '/' && s[i + 1] === '/')) {
+      while (i < s.length && s[i] !== '\n') i++;
+      continue;
+    }
+    if (!hash && ch === '/' && s[i + 1] === '*') {
+      const j = s.indexOf('*/', i + 2);
+      i = j < 0 ? s.length : j + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const end = ch !== '`' && s.startsWith(ch.repeat(3), i) ? ch.repeat(3) : ch;
+      let j = i + end.length;
+      let body = '';
+      while (j < s.length && !s.startsWith(end, j)) {
+        if (s[j] === '\\') {
+          body += s.slice(j, j + 2);
+          j += 2;
+          continue;
+        }
+        if (end === ch && ch !== '`' && s[j] === '\n') break;
+        body += s[j++];
+      }
+      out += MODE.test(body) ? `${ch}${body}${ch}` : 'S';
+      i = j + end.length;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 const NULL_TARGETS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '/dev/tty']);
 
 // 这一段命令里有没有把输出写进文件的重定向（> file、>> file、&> file；2>&1、>&2、> /dev/null 不算）。引号里的 > 不算
@@ -116,11 +160,11 @@ export function bashWrites(command) {
     if (INTERP.test(base)) {
       const inline = args.findIndex(a => a === '-c' || a === '-e' || a === '--eval' || a === '-p');
       if (inline >= 0) {
-        if (SCRIPT_WRITES.test(args[inline + 1] || '')) return true;
+        if (SCRIPT_WRITES.test(codeOnly(args[inline + 1], base))) return true;
         continue;
       }
       if (/<</.test(seg)) {
-        if (SCRIPT_WRITES.test(bodyText)) return true;
+        if (SCRIPT_WRITES.test(codeOnly(bodyText, base))) return true;
         continue;
       }
       if (args.some(a => !a.startsWith('-'))) return true;
@@ -153,7 +197,7 @@ export function callKey(name, input) {
 // 同一工具换参数成功了就说明工具好了、重新计数（重放 2026-11-24～12-08：驿窗截图换 7 个参数都报「Local tools are busy」）。
 // 报别的错（找不到、参数不对）仍按完整参数算：换个查询对象是在换做法（#255 审查 P2-01 第 2 轮）
 // 只认明确的工具级故障，不认「try again」「temporarily」这类泛化词（搜索没结果也会说 try again，#255 审查 P2-01 第 3 轮）
-const TOOL_STATE = /\bbusy\b|not connected|disconnected|service unavailable|is unavailable|rate.?limit(?:ed)?|too many requests|attached screen|this turn/i;
+const TOOL_STATE = /\bbusy\b|not connected|disconnected|service unavailable|temporarily unavailable|is unavailable|rate.?limit(?:ed)?|too many requests|attached screen|this turn/i;
 const external = name => String(name).startsWith('mcp__');
 
 // 抹掉每次都变的噪声：时间、UUID、带字母的 8 位以上十六进制编号、5 位以上数字；HTTP 状态码、退出码这类短数字保留
