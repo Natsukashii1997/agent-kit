@@ -353,3 +353,35 @@ test('账本的幂等键是会话加轮次（AK215-P2-03）：同一轮被拦后
   assert.deepEqual(rows.map(r => r.turn), ['turn-1', 'turn-2']);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('〔已结束〕却在「本次完成」里自认没做完：拦一次（#254）', async () => {
+  const { unfinishedClaim, endedReason } = await import('../hooks/wrapup-guard.mjs');
+  const ended = done => `正文\n\n**本次完成**：${done}\n**当前状态**：〔已结束〕都做完了\n**下一步**：本任务已结束，下一步无需任何动作。`;
+  assert.equal(unfinishedClaim(ended('页面改好了，线上页面因要登录未验证。')), '未验证');
+  assert.equal(unfinishedClaim(ended('报告发了，三处和规范不一致没修。')), '没修');
+  assert.equal(unfinishedClaim(ended('改好并在真实页面上验过。')), null);
+  assert.equal(unfinishedClaim(`**本次完成**：x 未验证\n**当前状态**：〔等你操作〕请你验收\n**下一步**：回复「验收」`), null, '状态词如实写了就不拦');
+  assert.equal(unfinishedClaim(`**本次完成**：都验过\n**当前状态**：〔已结束〕x\n**下一步**：以后有空再看未验证的旧页面`), null, '只看「本次完成」那段');
+  assert.match(endedReason('未验证'), /〔已结束〕= 交代的事全部做完、验证过/);
+  // 中文否定、引用、已解决的说法不拦；自然说法要认出来（#255 P2-02）
+  assert.equal(unfinishedClaim(ended('历史未验证项已经全部补验，没有未验证的内容。')), null);
+  assert.equal(unfinishedClaim(ended('已修复之前报告中标记为「未验证」的问题，并在真实页面上验过。')), null);
+  assert.equal(unfinishedClaim(ended('补齐之前没来得及做的测试，现已全部通过。')), null);
+  assert.equal(unfinishedClaim(ended('相关页面还没有验证。')), '还没有验证');
+  assert.equal(unfinishedClaim(ended('导出功能尚未修。')), '尚未修');
+  assert.equal(unfinishedClaim(ended('本地已验证，线上未验证。')), '未验证', '逗号隔开的另一句照样认');
+  assert.equal(unfinishedClaim(ended('本地已验证但线上未验证。')), '未验证', '转折词隔开的照样认（#255 审查 P2-02 第 2 轮）');
+  assert.equal(unfinishedClaim(ended('现已发现线上仍未验证。')), '未验证', '「现已」不代表已解决');
+  assert.equal(unfinishedClaim(ended('页面改好了，不过导出还没有验证。')), '还没有验证');
+  // 并列：一件事做完不能替另一件事销掉「未验证」（#255 审查 P2-02 第 3 轮）
+  assert.equal(unfinishedClaim(ended('本地已验证并且线上未验证。')), '未验证');
+  assert.equal(unfinishedClaim(ended('前端已修复同时后端还没有验证。')), '还没有验证');
+  assert.equal(unfinishedClaim(ended('测试已经通过另外线上尚未验证。')), '尚未验证');
+  const { dir, transcript, env } = setup([user('改个页面'), said(ended('线上未验证。'))]);
+  try {
+    assert.equal(run({ session_id: 's-e', transcript_path: transcript }, { ...env, AGENT_KIT_NO_LOG: '1' })?.decision, 'block');
+    assert.equal(run({ session_id: 's-e', transcript_path: transcript, stop_hook_active: true }, { ...env, AGENT_KIT_NO_LOG: '1' }), null, '补过一次就放行');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

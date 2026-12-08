@@ -192,3 +192,13 @@ export function stripWrappers(tokens) {
     return t;
   }
 }
+
+// 一轮的开头：不是工具结果的 user 记录（文字、图片、附件都算）
+export function isTurnStart(d) {
+  // 压缩摘要和只给人看的记录是应用合成的 user 记录，不是新一轮（和 tools/owner-wait.mjs 的 turnOpener 同一口径）。
+  // wrapup-guard 和 retry-brake 共用这一处
+  if (d?.type !== 'user' || d.isSidechain || d.isMeta || d.isCompactSummary || d.isVisibleInTranscriptOnly) return false;
+  const c = d.message?.content;
+  if (typeof c === 'string') return true;
+  return Array.isArray(c) && c.length > 0 && c.some(x => x?.type !== 'tool_result');
+}
