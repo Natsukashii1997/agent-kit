@@ -108,6 +108,7 @@ function checkHooks({ home, run, env, dir }) {
   const promptCmds = (settings.hooks?.UserPromptSubmit || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
   const hasNudge = hookCmds.some(c => c.includes('hooks/thinking-review-nudge.mjs')) && promptCmds.some(c => c.includes('hooks/thinking-review-nudge.mjs'));
   const hasPrecheck = hookCmds.some(c => c.includes('hooks/bash-precheck.mjs'));
+  const hasBrake = hookCmds.some(c => c.includes('hooks/retry-brake.mjs'));
   // 首轮整理（#65）：启动和发消息两处都要指向 runtime 副本，真实配置要在状态目录
   const ORGANIZE = 'hooks/session-organize-once/session_organize_once.py';
   const startCmds = (settings.hooks?.SessionStart || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
@@ -127,7 +128,7 @@ function checkHooks({ home, run, env, dir }) {
   const wrapupScript = path.join(runtimeHooks, 'wrapup-guard.mjs');
   const wrapupCmd = stopCmds.find(c => /^"[^"]+" "([^"]+)"$/.exec(c)?.[1] === wrapupScript);
   const hasWrapup = Boolean(wrapupCmd);
-  if (!missing.length && hasGuard && hasRemind && hasSkill && hasNudge && hasPrecheck && hasOrganize && organizeConfig && hasHandoff && handoffConfig && hasWrapup) results.push({ name: 'Claude 权限规则与 hook', status: 'ok', detail: [`${cfg.deny.length} 条拒绝规则${cfg.ask.length ? `、${cfg.ask.length} 条先问规则` : ''}、8 个 hook 都在，首轮整理和上下文提醒的配置在状态目录`] });
+  if (!missing.length && hasGuard && hasRemind && hasSkill && hasNudge && hasPrecheck && hasBrake && hasOrganize && organizeConfig && hasHandoff && handoffConfig && hasWrapup) results.push({ name: 'Claude 权限规则与 hook', status: 'ok', detail: [`${cfg.deny.length} 条拒绝规则${cfg.ask.length ? `、${cfg.ask.length} 条先问规则` : ''}、9 个 hook 都在，首轮整理和上下文提醒的配置在状态目录`] });
   else
     results.push({
       name: 'Claude 权限规则与 hook',
@@ -139,6 +140,7 @@ function checkHooks({ home, run, env, dir }) {
         ...(!hasSkill ? ['没装 skill-usage（skill 调用日志）'] : []),
         ...(!hasNudge ? ['没装 thinking-review-nudge（思维评审准入提醒，改文件前和发消息时两处都要有）'] : []),
         ...(!hasPrecheck ? ['没装 bash-precheck（Bash 预检，防会话卡在没人点的安全检查批准上）'] : []),
+        ...(!hasBrake ? ['没装 retry-brake（连败刹车，同一调用连续 3 次同样报错后拒绝第 4 次）'] : []),
         ...(!hasWrapup ? ['没装 wrapup-guard（收尾按钮框兜底，Stop 钩子），或命令不是「"<node>" "<runtime 副本>/hooks/wrapup-guard.mjs"」'] : []),
         ...(!hasOrganize ? ['首轮整理钩子没装，或还指向 ~/.claude/hooks 下的旧位置（启动和发消息两处都要指向 runtime 副本）'] : []),
         ...(!organizeConfig ? ['状态目录里没有首轮整理配置 session-organize-once/config.json'] : []),

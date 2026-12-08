@@ -28,7 +28,7 @@ const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ORGANIZE = 'session-organize-once/session_organize_once.py';
 const HANDOFF = 'context-handoff/context_handoff.py';
 // 旧路径 ~/.claude/hooks/session-organize-once/…、~/.claude/hooks/context-handoff/… 也带「hooks/<同名>/…」，重装时会被认出来换掉
-const HOOK_FILES = ['guard-git.mjs', 'lessons-remind.mjs', 'skill-usage.mjs', 'thinking-review-nudge.mjs', 'bash-precheck.mjs', 'wrapup-guard.mjs', ORGANIZE, HANDOFF];
+const HOOK_FILES = ['guard-git.mjs', 'lessons-remind.mjs', 'skill-usage.mjs', 'thinking-review-nudge.mjs', 'bash-precheck.mjs', 'retry-brake.mjs', 'wrapup-guard.mjs', ORGANIZE, HANDOFF];
 const TIMEOUT_SEC = 10;
 // guard-git 合并前要读 PR、在本地重算改动（agent-kit#210），给足时间：超时等于放行
 const GUARD_TIMEOUT_SEC = 30;
@@ -126,6 +126,8 @@ export function ourHookGroups(tool, node = stableNode(), base = KIT) {
     ...(tool === 'claude' ? [{ matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit|ExitPlanMode', hooks: [{ type: 'command', command: cmd('thinking-review-nudge.mjs'), timeout: TIMEOUT_SEC }] }] : []),
     // Bash 预检（#49）：提前拦下会触发 Claude Code 内置危险 rm 检查的写法。Codex 没有这个检查
     ...(tool === 'claude' ? [{ matcher: 'Bash', hooks: [{ type: 'command', command: cmd('bash-precheck.mjs'), timeout: TIMEOUT_SEC }] }] : []),
+    // 连败刹车（#254）：本轮同一调用连续 3 次同样报错、其间没改过东西，第 4 次拒绝。所有工具都要过，不设 matcher
+    ...(tool === 'claude' ? [{ hooks: [{ type: 'command', command: cmd('retry-brake.mjs'), timeout: TIMEOUT_SEC }] }] : []),
   ];
 }
 
@@ -212,6 +214,22 @@ export function selfTest(base = KIT, node = process.execPath, python = stablePyt
   if (t.status !== 0 || !String(t.stdout).includes('thinking-review')) problems.push(`thinking-review-nudge 没对「思维评审」给出提醒（退出码 ${t.status}，${t.stderr || t.stdout}）`);
   const b = run('bash-precheck.mjs', { tool_name: 'Bash', tool_input: { command: 'cd /x && rm -f "$O"/*.zip' } });
   if (b.status !== 0 || !String(b.stdout).includes('"deny"')) problems.push(`bash-precheck 没拦下 rm 变量加通配符（退出码 ${b.status}，${b.stderr || b.stdout}）`);
+  // 连败刹车（#254）：同一调用连续 3 次同样报错，第 4 次应拒绝
+  const rb = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-brake-'));
+  const rbFile = path.join(rb, 't.jsonl');
+  const failed = i => [
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: `t${i}`, name: 'mcp__selftest__shot', input: {} }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `t${i}`, is_error: true, content: 'needs one attached screen' }] } },
+  ];
+  fs.writeFileSync(rbFile, [{ type: 'user', message: { content: '自检' } }, ...failed(1), ...failed(2), ...failed(3)].map(x => JSON.stringify(x)).join('\n'));
+  const k = spawnSync(node, [path.join(base, 'hooks', 'retry-brake.mjs')], {
+    input: JSON.stringify({ session_id: 'selftest', transcript_path: rbFile, tool_name: 'mcp__selftest__shot', tool_input: {} }),
+    encoding: 'utf8',
+    env: { ...process.env, AGENT_KIT_NO_LOG: '1', AGENT_KIT_STATE_DIR: rb },
+    timeout: 10000,
+  });
+  fs.rmSync(rb, { recursive: true, force: true });
+  if (k.status !== 0 || !String(k.stdout).includes('"deny"')) problems.push(`retry-brake 没拦下连续 3 次同样报错后的第 4 次（退出码 ${k.status}，${k.stderr || k.stdout}）`);
   // 收尾按钮框兜底（#150）：〔等你决定〕却没带 ask 的 wrap_up，应拦下让模型补
   const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-wrapup-'));
   const wtFile = path.join(wt, 't.jsonl');
@@ -562,7 +580,7 @@ function install(argv, home, env) {
       console.error(`自检没通过，什么都没改：\n- ${problems.join('\n- ')}`);
       return 1;
     }
-    plan.push('自检通过：guard-git 拦下了强推 main，lessons-remind 对写 plist 给出了 G-05 提醒，skill-usage 能跑，thinking-review-nudge 对「思维评审」给出了提醒，bash-precheck 拦下了 rm 变量加通配符，首轮整理钩子用 Python 跑通，上下文提醒钩子对 60% 的会话给出了提醒，共用 git 钩子拦下了没写「同类：」的修复提交、规则检查抓到了截取 ISO 时间。');
+    plan.push('自检通过：guard-git 拦下了强推 main，lessons-remind 对写 plist 给出了 G-05 提醒，skill-usage 能跑，thinking-review-nudge 对「思维评审」给出了提醒，bash-precheck 拦下了 rm 变量加通配符，retry-brake 拦下了连续 3 次同样报错后的第 4 次，首轮整理钩子用 Python 跑通，上下文提醒钩子对 60% 的会话给出了提醒，共用 git 钩子拦下了没写「同类：」的修复提交、规则检查抓到了截取 ISO 时间。');
     plan.push(`hook 脚本、钩子读的 .md 和 LESSONS.md 复制到 ${runtime}，设置里指向那里；共用 git 钩子复制到 ${path.join(runtime, 'git-hooks')}，各仓库 scripts/hooks/ 的转发找的是这里。`);
   }
 
@@ -593,12 +611,12 @@ function install(argv, home, env) {
     plan.push(`Claude Code：${file}`);
     if (!remove) plan.push(`  ${ensureOrganizeConfig(sd, home)}`, `  ${ensureHandoffConfig(sd, home)}`);
     if (remove) {
-      plan.push(manifest.claude ? `  去掉安装时加的 ${(manifest.claude.deny || []).length} 条 deny、${(manifest.claude.ask || []).length} 条 ask 规则和 11 组 hook；你原有的同名规则不动；首轮整理、上下文提醒的配置和记录，wrapup-guard 的记录和 wrapup-guard.off 开关留在状态目录` : '  找不到安装记录，权限规则不动（只去掉 11 组 hook）');
+      plan.push(manifest.claude ? `  去掉安装时加的 ${(manifest.claude.deny || []).length} 条 deny、${(manifest.claude.ask || []).length} 条 ask 规则和 12 组 hook；你原有的同名规则不动；首轮整理、上下文提醒的配置和记录，wrapup-guard 的记录和 wrapup-guard.off 开关留在状态目录` : '  找不到安装记录，权限规则不动（只去掉 12 组 hook）');
       delete nextManifest.claude;
     } else {
       const n = key => nextManifest.claude[key].filter(r => !(before.permissions?.[key] || []).includes(r)).length;
       const gone = key => (before.permissions?.[key] || []).filter(r => !(after.permissions?.[key] || []).includes(r)).length;
-      plan.push(`  permissions.deny 新增 ${n('deny')} 条、去掉 ${gone('deny')} 条，permissions.ask 新增 ${n('ask')} 条、去掉 ${gone('ask')} 条（已有的不重复加；去掉的是以前装进去、配置里已删的）；hooks.PreToolUse 放入 guard-git、lessons-remind、thinking-review-nudge、bash-precheck，hooks.PostToolUse 放入 skill-usage 和上下文提醒，hooks.UserPromptSubmit 放入 thinking-review-nudge、首轮整理和上下文提醒，hooks.SessionStart 放入首轮整理，hooks.Stop 放入 wrapup-guard（旧的 agent-kit hook 和 ~/.claude/hooks 下的旧首轮整理、旧上下文提醒先去掉）`);
+      plan.push(`  permissions.deny 新增 ${n('deny')} 条、去掉 ${gone('deny')} 条，permissions.ask 新增 ${n('ask')} 条、去掉 ${gone('ask')} 条（已有的不重复加；去掉的是以前装进去、配置里已删的）；hooks.PreToolUse 放入 guard-git、lessons-remind、thinking-review-nudge、bash-precheck、retry-brake，hooks.PostToolUse 放入 skill-usage 和上下文提醒，hooks.UserPromptSubmit 放入 thinking-review-nudge、首轮整理和上下文提醒，hooks.SessionStart 放入首轮整理，hooks.Stop 放入 wrapup-guard（旧的 agent-kit hook 和 ~/.claude/hooks 下的旧首轮整理、旧上下文提醒先去掉）`);
     }
     if (JSON.stringify(before) !== JSON.stringify(after)) writes.push([file, `${JSON.stringify(after, null, 2)}\n`]);
     else plan.push('  没有变化');
