@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { callKey, errorSignature, judge, LIMIT, LOG_FILE, MARK, OFF_FILE, run, turnCalls } from '../hooks/retry-brake.mjs';
+import { bashWrites, callKey, decide, errorSignature, judge, LIMIT, LOG_FILE, MARK, OFF_FILE, redirectsToFile, run, turnCalls } from '../hooks/retry-brake.mjs';
 
 const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'retry-brake.mjs');
 const SHOT = 'mcp__agent-hud__get_hud_screenshot';
@@ -22,81 +22,114 @@ const call = (name, input = {}, { error = false, text = 'ok' } = {}) => {
   ];
 };
 const fail = (name, input, text = NEEDS_SCREEN) => call(name, input, { error: true, text });
+const bash = command => call('Bash', { command });
 const lines = records => records.flat().map(r => JSON.stringify(r));
-const decide = (records, name = SHOT, input = {}) => judge(turnCalls(lines(records)), name, input);
+const hitOf = (records, name = SHOT, input = {}) => judge(turnCalls(lines(records)).calls, name, input).hit;
 
 test('同一调用连续 3 次同样的报错：第 4 次拦（真实案例：驿窗截图连败 9 次）', () => {
-  const hit = decide([user('截个图'), fail(SHOT), fail(SHOT), fail(SHOT)]);
+  const hit = hitOf([user('截个图'), fail(SHOT), fail(SHOT), fail(SHOT)]);
   assert.equal(LIMIT, 3);
   assert.equal(hit?.count, 3);
-  assert.equal(hit.key, SHOT);
+  assert.equal(hit.key, SHOT, '记录和提示只写工具名，不写参数');
 });
 
 test('只失败了 2 次：放行', () => {
-  assert.equal(decide([user('截个图'), fail(SHOT), fail(SHOT)]), null);
+  assert.equal(hitOf([user('截个图'), fail(SHOT), fail(SHOT)]), null);
 });
 
 test('三次报错不一样：在排查，不算撞墙', () => {
-  assert.equal(decide([user('x'), fail(SHOT, {}, '超时'), fail(SHOT, {}, '没有权限'), fail(SHOT)]), null);
+  assert.equal(hitOf([user('x'), fail(SHOT, {}, '超时'), fail(SHOT, {}, '没有权限'), fail(SHOT)]), null);
 });
 
-test('报错只差数字和编号：算一样', () => {
-  assert.equal(errorSignature('第 3 次失败 req abc123ef'), errorSignature('第 41 次失败 req 99ff00aa'));
-  const hit = decide([user('x'), fail(SHOT, {}, 'busy, retry in 3s'), fail(SHOT, {}, 'busy, retry in 12s'), fail(SHOT, {}, 'busy, retry in 7s')]);
+test('报错特征：时间、长编号、长数字算噪声；状态码、退出码这类短数字保留（#255 P2-01）', () => {
+  assert.equal(errorSignature('failed at 2026-12-08T10:15:42.123Z req 5f3a9c1e7b2d id 1733650000'), errorSignature('failed at 2026-12-09T01:02:03Z req 0a1b2c3d4e5f id 1733659999'));
+  assert.notEqual(errorSignature('HTTP status 401'), errorSignature('HTTP status 403'));
+  assert.notEqual(errorSignature('exit code 1'), errorSignature('exit code 2'));
+  const hit = hitOf([user('x'), fail(SHOT, {}, 'busy, request 9f8e7d6c5b4a'), fail(SHOT, {}, 'busy, request 1a2b3c4d5e6f'), fail(SHOT, {}, 'busy, request a1b2c3d4e5f6')]);
   assert.equal(hit?.count, 3);
 });
 
-test('其间成功改过文件：重新计数', () => {
-  const recs = [user('x'), fail(SHOT), fail(SHOT), call('Edit', { file_path: '/a/b.js', old_string: 'x', new_string: 'y' }), fail(SHOT)];
-  assert.equal(decide(recs), null);
+test('同一调用 = 工具名加完整参数（去掉 description）：参数不同不算原样重试（#255 P2-01）', () => {
+  assert.equal(callKey('Bash', { command: 'ls', description: '甲' }), callKey('Bash', { command: 'ls', description: '乙' }));
+  assert.equal(callKey('X', { a: 1, b: 2 }), callKey('X', { b: 2, a: 1 }), '参数顺序不影响');
+  assert.notEqual(callKey('Bash', { command: "curl -H 'Authorization: Bearer t' https://a.example/a" }), callKey('Bash', { command: "curl -H 'Authorization: Bearer t' https://a.example/b" }));
+  assert.notEqual(callKey('Read', { file_path: '/a/x.md' }), callKey('Read', { file_path: '/b/x.md' }), '同名文件不同路径');
+  assert.equal(callKey(SHOT, { agent: 'a' }), callKey(SHOT, { agent: 'b' }), '外部工具只看工具名');
+  const reads = [user('x'), fail('Read', { file_path: '/a/x.md' }, 'File does not exist.'), fail('Read', { file_path: '/b/x.md' }, 'File does not exist.'), fail('Read', { file_path: '/c/x.md' }, 'File does not exist.')];
+  assert.equal(hitOf(reads, 'Read', { file_path: '/d/x.md' }), null, '内置工具换参数是在换做法');
+  const same = [user('x'), fail('Read', { file_path: '/a/x.md' }, 'File does not exist.'), fail('Read', { file_path: '/a/x.md' }, 'File does not exist.'), fail('Read', { file_path: '/a/x.md' }, 'File does not exist.')];
+  assert.equal(hitOf(same, 'Read', { file_path: '/a/x.md' })?.count, 3);
 });
 
-test('其间的 Bash 在写文件或改仓库：重新计数；只是读：照样拦', () => {
-  const base = [user('x'), fail(SHOT), fail(SHOT)];
-  assert.equal(decide([...base, call('Bash', { command: "sed -i '' 's/a/b/' x.js" }), fail(SHOT)]), null);
-  assert.equal(decide([...base, call('Bash', { command: 'git commit -qm fix' }), fail(SHOT)]), null);
-  assert.equal(decide([...base, call('Bash', { command: 'echo hi > out.txt' }), fail(SHOT)]), null);
-  assert.equal(decide([...base, call('Bash', { command: 'cat x.js | grep foo' }), fail(SHOT)])?.count, 3);
-  assert.equal(decide([...base, call('Bash', { command: 'ls 2>/dev/null' }), fail(SHOT)])?.count, 3, '只是把错误输出丢掉，不算写文件');
-});
-
-test('同一调用成功过一次：重新计数', () => {
-  assert.equal(decide([user('x'), fail(SHOT), fail(SHOT), call(SHOT), fail(SHOT)]), null);
-});
-
-test('用户新发了消息：新一轮重新计数', () => {
-  assert.equal(decide([user('x'), fail(SHOT), fail(SHOT), fail(SHOT), user('再试一次')]), null);
-});
-
-test('用户拒绝、打断的不算失败', () => {
-  const rejected = "The user doesn't want to proceed with this tool use. The tool use was rejected";
-  assert.equal(decide([user('x'), fail(SHOT), fail(SHOT), fail(SHOT, {}, rejected)]), null);
-});
-
-test('本钩子自己的拒绝不计数、不打断计数：不改东西就一直拦', () => {
-  const denied = `${MARK}：「${SHOT}」本轮已经连续失败 3 次`;
-  const hit = decide([user('x'), fail(SHOT), fail(SHOT), fail(SHOT), fail(SHOT, {}, denied)]);
-  assert.equal(hit?.count, 3);
+test('外部工具（mcp__）只看工具名：换参数、同样报错照样算撞墙（真实案例：驿窗截图换 7 个参数都报忙）', () => {
+  const busy = 'Local tools are busy; try again shortly';
+  const recs = [user('x'), fail(SHOT, { agent: 'deepseek' }, busy), fail(SHOT, { agent: 'claude' }, busy), fail(SHOT, { agent: 'codex' }, busy)];
+  assert.equal(hitOf(recs, SHOT, { agent: 'chatgpt' })?.count, 3);
+  const differ = [user('x'), fail(SHOT, { agent: 'a' }, busy), fail(SHOT, { agent: 'b' }, 'HTTP status 401'), fail(SHOT, { agent: 'c' }, busy)];
+  assert.equal(hitOf(differ, SHOT, { agent: 'd' }), null, '报错不一样不算');
 });
 
 test('改文件的工具：换了要替换的原文就是换了做法；原样重试 3 次才拦', () => {
   const edit = old => ({ file_path: '/a/b.js', old_string: old, new_string: 'y' });
   const notFound = 'String to replace not found in file.';
   const tried = [user('x'), fail('Edit', edit('a'), notFound), fail('Edit', edit('b'), notFound), fail('Edit', edit('c'), notFound)];
-  assert.equal(decide(tried, 'Edit', edit('d')), null, '重放：只按文件名算时 47 次拦截里 37 次是这种');
+  assert.equal(hitOf(tried, 'Edit', edit('d')), null, '重放：只按文件名算时 47 次拦截里 37 次是这种');
   const same = [user('x'), fail('Edit', edit('a'), notFound), fail('Edit', edit('a'), notFound), fail('Edit', edit('a'), notFound)];
-  assert.equal(decide(same, 'Edit', edit('a'))?.count, 3);
+  assert.equal(hitOf(same, 'Edit', edit('a'))?.count, 3);
 });
 
-test('Bash 按第一段命令的前三个词认同一调用，跳过 cd、环境变量和选项', () => {
-  assert.equal(callKey('Bash', { command: 'cd /x && FOO=1 npm test --silent' }), callKey('Bash', { command: 'npm test' }));
-  assert.notEqual(callKey('Bash', { command: 'node tests/a.test.mjs' }), callKey('Bash', { command: 'node tests/b.test.mjs' }));
-  assert.equal(callKey('Read', { file_path: '/a/b/c.md' }), 'Read: c.md');
+test('其间成功改过文件：重新计数', () => {
+  assert.equal(hitOf([user('x'), fail(SHOT), fail(SHOT), call('Edit', { file_path: '/a/b.js', old_string: 'x', new_string: 'y' }), fail(SHOT)]), null);
+});
+
+test('Bash 只读命令不重置计数（#255 P1-02）', () => {
+  for (const command of ['ls > /dev/null', 'ls 2>/dev/null', 'ls >/dev/null 2>&1', "grep -R 'git commit' docs/", 'cat x.js | grep foo', 'echo "a > b"', "python3 -c 'print(1)'", 'git status', 'git -C /x log --oneline', 'git diff > /dev/null', "node -e 'console.log(1)'", 'npm test', 'curl -s https://x.example/health']) {
+    assert.equal(bashWrites(command), false, command);
+    assert.equal(hitOf([user('x'), fail(SHOT), fail(SHOT), bash(command), fail(SHOT)])?.count, 3, command);
+  }
+});
+
+test('Bash 真的写文件、改仓库：重置计数（#255 P1-02）', () => {
+  const pyWrite = "python3 - <<'PY'\nfrom pathlib import Path\nPath('config.json').write_text('{}')\nPY";
+  for (const command of ["sed -i '' 's/a/b/' x.js", 'git commit -qm fix', 'git -C /x add .', 'echo hi > out.txt', 'ls >> log.txt', 'echo x | tee a.txt', 'mkdir -p d', 'cp a b', 'npm install', pyWrite, "node -e \"require('fs').writeFileSync('a','b')\"", 'python3 tools/gen.py', 'node scripts/build.mjs', 'curl -o a.zip https://x.example/a.zip', 'cd /x && FOO=1 rm -f a']) {
+    assert.equal(bashWrites(command), true, command);
+    assert.equal(hitOf([user('x'), fail(SHOT), fail(SHOT), bash(command), fail(SHOT)]), null, command);
+  }
+  assert.equal(redirectsToFile("printf '%s' x >&2"), false);
+  assert.equal(redirectsToFile('cmd &> all.log'), true);
+});
+
+test('Bash 写操作失败了：不算改过', () => {
+  assert.equal(hitOf([user('x'), fail(SHOT), fail(SHOT), fail('Bash', { command: 'echo hi > /ro/out.txt' }, 'Permission denied'), fail(SHOT)])?.count, 3);
+});
+
+test('同一调用成功过一次：重新计数', () => {
+  assert.equal(hitOf([user('x'), fail(SHOT), fail(SHOT), call(SHOT), fail(SHOT)]), null);
+});
+
+test('用户新发了消息：新一轮重新计数', () => {
+  assert.equal(hitOf([user('x'), fail(SHOT), fail(SHOT), fail(SHOT), user('再试一次')]), null);
+});
+
+test('钩子注入的 isMeta 提醒、压缩摘要不算新一轮（#255 P3-01）', () => {
+  const meta = { type: 'user', isMeta: true, message: { content: 'Stop hook feedback: …' } };
+  const summary = { type: 'user', isCompactSummary: true, message: { content: '摘要' } };
+  assert.equal(hitOf([user('x'), fail(SHOT), meta, fail(SHOT), summary, fail(SHOT)])?.count, 3);
+});
+
+test('用户拒绝、打断的不算失败', () => {
+  const rejected = "The user doesn't want to proceed with this tool use. The tool use was rejected";
+  assert.equal(hitOf([user('x'), fail(SHOT), fail(SHOT), fail(SHOT, {}, rejected)]), null);
+});
+
+test('本钩子自己的拒绝不计数、不打断计数：不改东西就一直拦', () => {
+  const denied = `${MARK}：「${SHOT}」本轮已经用同样的参数连续失败 3 次`;
+  assert.equal(hitOf([user('x'), fail(SHOT), fail(SHOT), fail(SHOT), fail(SHOT, {}, denied)])?.count, 3);
 });
 
 test('子会话（sidechain）的记录不算', () => {
   const side = fail(SHOT).map(r => ({ ...r, isSidechain: true }));
-  assert.equal(decide([user('x'), fail(SHOT), fail(SHOT), side]), null);
+  assert.equal(hitOf([user('x'), fail(SHOT), fail(SHOT), side]), null);
 });
 
 const setup = records => {
@@ -106,19 +139,42 @@ const setup = records => {
   return { dir, transcript, env: { ...process.env, AGENT_KIT_STATE_DIR: dir } };
 };
 
-test('作为钩子运行：拒绝并写记录（不写报错正文）；有 off 文件不查；输入不全放行', () => {
-  const { dir, transcript, env } = setup([user('x'), fail(SHOT), fail(SHOT), fail(SHOT)]);
+test('从末尾按块往前读：超大工具结果把早先的失败挤出第一块，照样数得到（#255 P1-01）', () => {
+  const big = 'x'.repeat(50_000);
+  const { dir, transcript } = setup([user('x'), fail(SHOT), call('Read', { file_path: '/a/big.log' }, { text: big }), fail(SHOT), fail(SHOT)]);
   try {
-    const out = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ session_id: 's-1', transcript_path: transcript, tool_name: SHOT, tool_input: {} }), encoding: 'utf8', env });
+    assert.equal(decide(transcript, SHOT, {}, { chunk: 4096 })?.count, 3, '块比单条记录小也能拼出完整记录');
+    assert.equal(decide(transcript, SHOT, {}, { chunk: 4096, maxBytes: 8192 }), null, '超过上限就不再往前读：数不全就放行');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('单条失败结果本身超过一块：也数得到（#255 P1-01）', () => {
+  const huge = `${NEEDS_SCREEN}\n${'y'.repeat(20_000)}`;
+  const { dir, transcript } = setup([user('x'), fail(SHOT, {}, huge), fail(SHOT, {}, huge), fail(SHOT, {}, huge)]);
+  try {
+    assert.equal(decide(transcript, SHOT, {}, { chunk: 1024 })?.count, 3);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('作为钩子运行：拒绝并写记录（不写报错正文和参数）；有 off 文件不查；输入不全放行', () => {
+  const { dir, transcript, env } = setup([user('x'), fail(SHOT, { token: 'secret' }), fail(SHOT, { token: 'secret' }), fail(SHOT, { token: 'secret' })]);
+  try {
+    const out = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ session_id: 's-1', transcript_path: transcript, tool_name: SHOT, tool_input: { token: 'secret' } }), encoding: 'utf8', env });
     assert.equal(out.status, 0);
     const o = JSON.parse(out.stdout).hookSpecificOutput;
     assert.equal(o.permissionDecision, 'deny');
     assert.match(o.permissionDecisionReason, /连续失败 3 次/);
-    const logged = fs.readFileSync(path.join(dir, LOG_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    assert.deepEqual(Object.keys(logged[0]).sort(), ['count', 'key', 'session', 'ts']);
+    assert.doesNotMatch(o.permissionDecisionReason, /secret/);
+    const raw = fs.readFileSync(path.join(dir, LOG_FILE), 'utf8');
+    assert.doesNotMatch(raw, /secret/);
+    assert.deepEqual(Object.keys(JSON.parse(raw.trim().split('\n')[0])).sort(), ['count', 'key', 'session', 'ts']);
     assert.equal(run({ transcript_path: transcript, tool_name: 'Read', tool_input: { file_path: '/x' } }, env), null, '别的调用不拦');
     fs.writeFileSync(path.join(dir, OFF_FILE), '');
-    assert.equal(run({ transcript_path: transcript, tool_name: SHOT, tool_input: {} }, env), null, '有 off 文件不查');
+    assert.equal(run({ transcript_path: transcript, tool_name: SHOT, tool_input: { token: 'secret' } }, env), null, '有 off 文件不查');
     assert.equal(run({ tool_name: SHOT }, env), null);
     const broken = spawnSync(process.execPath, [HOOK], { input: 'not json', encoding: 'utf8', env });
     assert.equal(broken.status, 0);
