@@ -33,7 +33,12 @@ export const SHARED_DIR = path.join(KIT, 'global', 'shared');
 // 起决定作用的是 Codex 默认预算，取整得 32,000。5% 是 Claude Code 判定指令文件过大的系数。
 // 每 90 天按 docs/机器执行层.md「全局规则篇幅上限」重算一次：算出来变小直接收紧，变大交常浩批。
 // calibrated 按 UTC 日期算天数（Date.parse('YYYY-MM-DD') 是 UTC 零点）。
-export const GLOBAL_RULES_LIMIT = { bytes: 32_000, calibrated: '2026-12-05', everyDays: 90 };
+// 目标加容许范围（常浩 2026-12-08：「规则的字数上限改成一个范围，可以稍微多或者少，而不是严格的字数，不要因为这个界限导致影响正常使用」）：
+//   target 是按上面公式算出的目标，bytes 是容许范围上沿 = target × (1 + TOLERANCE)，往下取整到百字节。
+//   超过 target、没超 bytes：只提示，照常合并、装机；超过 bytes：仓库版不让合并（tests/anti-bloat.test.mjs），要加先减。
+export const GLOBAL_RULES_TOLERANCE = 0.1;
+const GLOBAL_RULES_TARGET = 32_000;
+export const GLOBAL_RULES_LIMIT = { target: GLOBAL_RULES_TARGET, bytes: Math.floor(GLOBAL_RULES_TARGET * (1 + GLOBAL_RULES_TOLERANCE) / 100) * 100, calibrated: '2026-12-05', everyDays: 90 };
 
 export function targets(home = os.homedir(), env = process.env) {
   return {
@@ -204,7 +209,9 @@ export function main(argv = process.argv.slice(2), home = os.homedir(), env = pr
       writes.push(r);
     }
     const size = r.composed === undefined ? 0 : Buffer.byteLength(r.composed);
-    if (size > GLOBAL_RULES_LIMIT.bytes) out.push(`⚠ ${r.tool}：装上后 ${size.toLocaleString('en-US')} 字节，超过篇幅上限 ${GLOBAL_RULES_LIMIT.bytes.toLocaleString('en-US')}（照常可装；要减到上限以内，见 docs/机器执行层.md「全局规则篇幅上限」）`);
+    const n = x => x.toLocaleString('en-US');
+    if (size > GLOBAL_RULES_LIMIT.bytes) out.push(`⚠ ${r.tool}：装上后 ${n(size)} 字节，超过篇幅上限 ${n(GLOBAL_RULES_LIMIT.bytes)}（目标 ${n(GLOBAL_RULES_LIMIT.target)}，容许到 ${n(GLOBAL_RULES_LIMIT.bytes)}；照常可装，要减回范围内，见 docs/机器执行层.md「全局规则篇幅上限」）`);
+    else if (size > GLOBAL_RULES_LIMIT.target) out.push(`ℹ ${r.tool}：装上后 ${n(size)} 字节，比目标 ${n(GLOBAL_RULES_LIMIT.target)} 多 ${n(size - GLOBAL_RULES_LIMIT.target)}，在容许范围（到 ${n(GLOBAL_RULES_LIMIT.bytes)}）内，不用处理`);
   }
   if (bad) {
     console.error(`${out.join('\n')}\n有问题，什么都没改。`);

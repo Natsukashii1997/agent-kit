@@ -226,6 +226,30 @@ test('装机预览：装上后超过篇幅上限的那份打 ⚠（照常可装�
   assert.match(lines.join('\n'), /⚠ codex：装上后/);
 });
 
+test('装机预览：篇幅超过目标、没超容许范围上沿时只打 ℹ（在范围内、不用处理），不打 ⚠（常浩 2026-12-08：上限改成范围）', () => {
+  assert.ok(GLOBAL_RULES_LIMIT.target < GLOBAL_RULES_LIMIT.bytes, '容许范围上沿要比目标大');
+  const { home, dir, env } = setup();
+  const pad = n => fs.writeFileSync(path.join(dir, 'personal', 'codex.md'), `<!-- personal:role -->\n${'x'.repeat(n)}\n<!-- /personal:role -->\n`);
+  pad(1);
+  const base = Buffer.byteLength(inspect({ home, env, dir, only: 'codex' })[0].composed) - 1;
+  pad(GLOBAL_RULES_LIMIT.target + 500 - base);
+  const size = Buffer.byteLength(inspect({ home, env, dir, only: 'codex' })[0].composed);
+  assert.ok(size > GLOBAL_RULES_LIMIT.target && size <= GLOBAL_RULES_LIMIT.bytes, `夹具要落在范围内：${size}`);
+  const lines = [];
+  const [log, err] = [console.log, console.error];
+  console.log = console.error = (...a) => lines.push(a.join(' '));
+  let code;
+  try {
+    code = main(['--allow-any-branch'], home, env);
+  } finally {
+    [console.log, console.error] = [log, err];
+  }
+  assert.equal(code, 0);
+  const out = lines.join('\n');
+  assert.match(out, /ℹ codex：装上后 [\d,]+ 字节，比目标 [\d,]+ 多 [\d,]+，在容许范围/);
+  assert.doesNotMatch(out, /⚠ codex：装上后/);
+});
+
 test('Codex 专有部分精简后仍留着的硬规则：交接带权限与禁止事项、合同变了要重读（#229 审查 P1）', () => {
   const text = fs.readFileSync(path.join(KIT, 'global/codex/AGENTS.md'), 'utf8');
   assert.match(text, /交接（[^）]*权限与禁止事项/);
