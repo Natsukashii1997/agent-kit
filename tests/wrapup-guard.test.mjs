@@ -373,6 +373,10 @@ test('〔已结束〕却在「本次完成」里自认没做完：拦一次（#2
   assert.equal(unfinishedClaim(ended('本地已验证但线上未验证。')), '未验证', '转折词隔开的照样认（#255 审查 P2-02 第 2 轮）');
   assert.equal(unfinishedClaim(ended('现已发现线上仍未验证。')), '未验证', '「现已」不代表已解决');
   assert.equal(unfinishedClaim(ended('页面改好了，不过导出还没有验证。')), '还没有验证');
+  // 并列：一件事做完不能替另一件事销掉「未验证」（#255 审查 P2-02 第 3 轮）
+  assert.equal(unfinishedClaim(ended('本地已验证并且线上未验证。')), '未验证');
+  assert.equal(unfinishedClaim(ended('前端已修复同时后端还没有验证。')), '还没有验证');
+  assert.equal(unfinishedClaim(ended('测试已经通过另外线上尚未验证。')), '尚未验证');
   const { dir, transcript, env } = setup([user('改个页面'), said(ended('线上未验证。'))]);
   try {
     assert.equal(run({ session_id: 's-e', transcript_path: transcript }, { ...env, AGENT_KIT_NO_LOG: '1' })?.decision, 'block');

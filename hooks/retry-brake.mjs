@@ -36,9 +36,10 @@ const PKG = new Set(['npm', 'pnpm', 'yarn', 'pip', 'pip3', 'brew', 'cargo', 'bun
 const PKG_WRITES = new Set(['i', 'install', 'add', 'ci', 'remove', 'rm', 'uninstall', 'update', 'upgrade', 'link']);
 const INTERP = /^(?:python[\d.]*|node|ruby|perl|deno|bun|osascript)$/;
 const SHELLS = /^(?:bash|sh|zsh)$/;
-// 编程语言脚本正文里看得出在写文件、删文件、改目录的调用。只认明确的文件 API，不认 >（比较、箭头函数里也有）；
+// 编程语言脚本正文里看得出在写文件、删文件、改目录的调用。只认明确的文件 API：不认 >（比较、箭头函数里也有），
+// 不认单独的 .write( / json.dump(（写标准输出也是这样写；真写文件时 open(..., 'w') 会被认出），shutil 只认会改东西的函数；
 // 喂给 bash、sh 的脚本按 shell 命令再判断一遍（#255 审查 P1-02 第 2 轮）
-const SCRIPT_WRITES = /write_text|write_bytes|\bopen\([^)]*['"][wax]b?\+?['"]|\.write\(|json\.dump\(|\bshutil\.|\bos\.(?:rename|replace|remove|unlink|makedirs|mkdir|rmdir)|\bPath\([^)]*\)\.(?:unlink|mkdir|rename|touch)|writeFileSync|appendFileSync|\bwriteFile\(|\bappendFile\(|\bfs\.(?:rm|rmSync|unlink|unlinkSync|rename|renameSync|mkdir|mkdirSync|cp|cpSync|copyFile|copyFileSync)\b|createWriteStream/;
+const SCRIPT_WRITES = /write_text|write_bytes|\bopen\([^)]*['"][wax]b?\+?['"]|\bshutil\.(?:copy\w*|move|rmtree|make_archive|unpack_archive|chown)\(|\bos\.(?:rename|replace|remove|unlink|makedirs|mkdir|rmdir)|\bPath\([^)]*\)\.(?:unlink|mkdir|rename|touch)|writeFileSync|appendFileSync|\bwriteFile\(|\bappendFile\(|\bfs\.(?:rm|rmSync|unlink|unlinkSync|rename|renameSync|mkdir|mkdirSync|cp|cpSync|copyFile|copyFileSync)\b|createWriteStream/;
 const NULL_TARGETS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '/dev/tty']);
 
 // 这一段命令里有没有把输出写进文件的重定向（> file、>> file、&> file；2>&1、>&2、> /dev/null 不算）。引号里的 > 不算
@@ -151,7 +152,8 @@ export function callKey(name, input) {
 // 外部工具（mcp__）报的是工具本身的状态（忙、没连上、这一轮不许用）时，换参数也一样：这类失败按工具名一起算，
 // 同一工具换参数成功了就说明工具好了、重新计数（重放 2026-11-24～12-08：驿窗截图换 7 个参数都报「Local tools are busy」）。
 // 报别的错（找不到、参数不对）仍按完整参数算：换个查询对象是在换做法（#255 审查 P2-01 第 2 轮）
-const TOOL_STATE = /\bbusy\b|try again|not connected|disconnected|unavailable|temporarily|rate.?limit|attached screen|this turn/i;
+// 只认明确的工具级故障，不认「try again」「temporarily」这类泛化词（搜索没结果也会说 try again，#255 审查 P2-01 第 3 轮）
+const TOOL_STATE = /\bbusy\b|not connected|disconnected|service unavailable|is unavailable|rate.?limit(?:ed)?|too many requests|attached screen|this turn/i;
 const external = name => String(name).startsWith('mcp__');
 
 // 抹掉每次都变的噪声：时间、UUID、带字母的 8 位以上十六进制编号、5 位以上数字；HTTP 状态码、退出码这类短数字保留

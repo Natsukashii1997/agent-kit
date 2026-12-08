@@ -6,12 +6,13 @@
 //     --root   会话记录根目录，默认 ~/.claude/projects（跳过 subagents 子目录）
 // 连败刹车：按记录顺序走，每遇到一次工具调用，就用它之前的本轮记录问 judge() 拦不拦，再看这次调用实际成没成：
 //   拦了而实际成功的算误拦（那次本来能成）。并行发出的几个调用按记录里出现的先后处理，结果没回来的不算在前面。
-// 收尾检查：每一轮最后一条助手文字，状态是〔已结束〕的里面数 unfinishedClaim 命中几次。
+// 收尾检查：每一轮最后一条助手文字，状态是〔已结束〕的里面数 unfinishedClaim 命中几次。真实钩子优先用 Stop 输入里的
+//   last_assistant_message，历史记录里没有它，这里用会话记录里本轮最后一段文字代替，所以是估算，不是逐次等价。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isEntry, isTurnStart, parseJson } from '../hooks/lib/common.mjs';
-import { callKey, judge } from '../hooks/retry-brake.mjs';
+import { callKey, judge, MAX_BYTES } from '../hooks/retry-brake.mjs';
 import { closing, unfinishedClaim } from '../hooks/wrapup-guard.mjs';
 
 function files(root, since) {
@@ -38,11 +39,15 @@ function files(root, since) {
   return out.sort();
 }
 
-export function replayBrake(lines) {
+// 真实钩子最多从末尾往前读 maxBytes：回放时也只把发出位置在这一范围内的调用交给 judge（#255 审查 P2-03 第 3 轮）
+export function replayBrake(lines, { maxBytes = MAX_BYTES } = {}) {
   const stats = { calls: 0, denied: 0, deniedButSucceeded: 0, byTool: {} };
   let calls = [];
   const byId = new Map();
+  let offset = 0;
   for (const line of lines) {
+    const at = offset;
+    offset += Buffer.byteLength(line) + 1;
     const d = parseJson(line);
     if (!d || d.isSidechain) continue;
     if (isTurnStart(d)) {
@@ -55,8 +60,8 @@ export function replayBrake(lines) {
     for (const x of content) {
       if (d.type === 'assistant' && x?.type === 'tool_use' && x.id && !byId.has(x.id)) {
         stats.calls += 1;
-        const hit = judge(calls.filter(c => c.done), x.name, x.input || {}).hit;
-        const c = { name: x.name, input: x.input || {}, key: callKey(x.name, x.input), done: false, isError: false, text: '', hit };
+        const hit = judge(calls.filter(c => c.done && c.at >= at - maxBytes), x.name, x.input || {}).hit;
+        const c = { name: x.name, input: x.input || {}, key: callKey(x.name, x.input), done: false, isError: false, text: '', hit, at };
         byId.set(x.id, c);
         calls.push(c);
       } else if (d.type === 'user' && x?.type === 'tool_result' && byId.has(x.tool_use_id)) {
