@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { GLOBAL_RULES_LIMIT, SHARED_DIR, compose, expandShared, firstDiff, inspect, loadReplace, main, parsePersonal, replaceOutsideKeep } from '../tools/global-instructions.mjs';
+import { GLOBAL_RULES_LIMIT, SHARED_DIR, sizeNote, compose, expandShared, firstDiff, inspect, loadReplace, main, parsePersonal, replaceOutsideKeep } from '../tools/global-instructions.mjs';
 import { extractSection, runDoctor } from '../tools/doctor.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -226,28 +226,13 @@ test('装机预览：装上后超过篇幅上限的那份打 ⚠（照常可装�
   assert.match(lines.join('\n'), /⚠ codex：装上后/);
 });
 
-test('装机预览：篇幅超过目标、没超容许范围上沿时只打 ℹ（在范围内、不用处理），不打 ⚠（常浩 2026-12-08：上限改成范围）', () => {
+test('装机预览的篇幅提示按范围分三档，边界值各归一档（常浩 2026-12-08：上限改成范围；固定小样本，不随仓库规则长短变）', () => {
   assert.ok(GLOBAL_RULES_LIMIT.target < GLOBAL_RULES_LIMIT.bytes, '容许范围上沿要比目标大');
-  const { home, dir, env } = setup();
-  const pad = n => fs.writeFileSync(path.join(dir, 'personal', 'codex.md'), `<!-- personal:role -->\n${'x'.repeat(n)}\n<!-- /personal:role -->\n`);
-  pad(1);
-  const base = Buffer.byteLength(inspect({ home, env, dir, only: 'codex' })[0].composed) - 1;
-  pad(GLOBAL_RULES_LIMIT.target + 500 - base);
-  const size = Buffer.byteLength(inspect({ home, env, dir, only: 'codex' })[0].composed);
-  assert.ok(size > GLOBAL_RULES_LIMIT.target && size <= GLOBAL_RULES_LIMIT.bytes, `夹具要落在范围内：${size}`);
-  const lines = [];
-  const [log, err] = [console.log, console.error];
-  console.log = console.error = (...a) => lines.push(a.join(' '));
-  let code;
-  try {
-    code = main(['--allow-any-branch'], home, env);
-  } finally {
-    [console.log, console.error] = [log, err];
-  }
-  assert.equal(code, 0);
-  const out = lines.join('\n');
-  assert.match(out, /ℹ codex：装上后 [\d,]+ 字节，比目标 [\d,]+ 多 [\d,]+，在容许范围/);
-  assert.doesNotMatch(out, /⚠ codex：装上后/);
+  const limit = { target: 100, bytes: 110 };
+  assert.equal(sizeNote('codex', 100, limit), '', '正好等于目标：不提示');
+  assert.match(sizeNote('codex', 101, limit), /^ℹ codex：装上后 101 字节，比目标 100 多 1，在容许范围（到 110）内/);
+  assert.match(sizeNote('codex', 110, limit), /^ℹ codex：装上后 110 字节/, '正好等于上沿：仍在范围内');
+  assert.match(sizeNote('codex', 111, limit), /^⚠ codex：装上后 111 字节，超过篇幅上限 110/);
 });
 
 test('Codex 专有部分精简后仍留着的硬规则：交接带权限与禁止事项、合同变了要重读（#229 审查 P1）', () => {

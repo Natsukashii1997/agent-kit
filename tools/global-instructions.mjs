@@ -40,6 +40,14 @@ export const GLOBAL_RULES_TOLERANCE = 0.1;
 const GLOBAL_RULES_TARGET = 32_000;
 export const GLOBAL_RULES_LIMIT = { target: GLOBAL_RULES_TARGET, bytes: Math.floor(GLOBAL_RULES_TARGET * (1 + GLOBAL_RULES_TOLERANCE) / 100) * 100, calibrated: '2026-12-05', everyDays: 90 };
 
+// 装机预览里篇幅那一行：没超目标不打；超目标没超上沿打 ℹ（不用处理）；超上沿打 ⚠（照常可装）
+export function sizeNote(tool, size, limit = GLOBAL_RULES_LIMIT) {
+  const n = x => x.toLocaleString('en-US');
+  if (size > limit.bytes) return `⚠ ${tool}：装上后 ${n(size)} 字节，超过篇幅上限 ${n(limit.bytes)}（目标 ${n(limit.target)}，容许到 ${n(limit.bytes)}；照常可装，要减回范围内，见 docs/机器执行层.md「全局规则篇幅上限」）`;
+  if (size > limit.target) return `ℹ ${tool}：装上后 ${n(size)} 字节，比目标 ${n(limit.target)} 多 ${n(size - limit.target)}，在容许范围（到 ${n(limit.bytes)}）内，不用处理`;
+  return '';
+}
+
 export function targets(home = os.homedir(), env = process.env) {
   return {
     claude: { base: path.join(KIT, 'global', 'claude', 'CLAUDE.md'), personal: 'claude.md', dest: path.join(home, '.claude', 'CLAUDE.md') },
@@ -209,9 +217,8 @@ export function main(argv = process.argv.slice(2), home = os.homedir(), env = pr
       writes.push(r);
     }
     const size = r.composed === undefined ? 0 : Buffer.byteLength(r.composed);
-    const n = x => x.toLocaleString('en-US');
-    if (size > GLOBAL_RULES_LIMIT.bytes) out.push(`⚠ ${r.tool}：装上后 ${n(size)} 字节，超过篇幅上限 ${n(GLOBAL_RULES_LIMIT.bytes)}（目标 ${n(GLOBAL_RULES_LIMIT.target)}，容许到 ${n(GLOBAL_RULES_LIMIT.bytes)}；照常可装，要减回范围内，见 docs/机器执行层.md「全局规则篇幅上限」）`);
-    else if (size > GLOBAL_RULES_LIMIT.target) out.push(`ℹ ${r.tool}：装上后 ${n(size)} 字节，比目标 ${n(GLOBAL_RULES_LIMIT.target)} 多 ${n(size - GLOBAL_RULES_LIMIT.target)}，在容许范围（到 ${n(GLOBAL_RULES_LIMIT.bytes)}）内，不用处理`);
+    const note = sizeNote(r.tool, size);
+    if (note) out.push(note);
   }
   if (bad) {
     console.error(`${out.join('\n')}\n有问题，什么都没改。`);
