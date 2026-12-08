@@ -39,7 +39,7 @@ test('合并 hook：保留别人的 hook，重复安装不会叠加', () => {
   assert.equal(once.model, 'x');
   assert.deepEqual(once.hooks.Stop, start.hooks.Stop);
   assert.deepEqual(once.hooks.PreToolUse[0], theirs);
-  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 5, 'guard-git、lessons-remind、thinking-review-nudge、bash-precheck、retry-brake');
+  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 6, 'guard-git、lessons-remind、thinking-review-nudge、bash-precheck、retry-brake、restate-guard');
   assert.equal(mergeHooks(start, ourHookGroups('codex', '/n')).hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 2, 'Codex 没有 thinking-review 和 bash-precheck');
   const removed = mergeHooks(once, [], { remove: true });
   assert.deepEqual(removed, start);
@@ -91,12 +91,14 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.equal(after.autoMemoryEnabled, false);
   assert.deepEqual(after.permissions.ask, ['Bash(git reset --hard *)'], '#27 起不加先问规则，原有的不动');
   assert.ok(after.permissions.deny.includes('Bash(git push --force * main)'));
-  assert.equal(after.hooks.PreToolUse.length, 5);
+  assert.equal(after.hooks.PreToolUse.length, 6);
   assert.equal(after.hooks.PreToolUse[2].matcher, 'Bash|Edit|Write|MultiEdit|NotebookEdit|ExitPlanMode');
   assert.equal(after.hooks.PreToolUse[3].matcher, 'Bash');
   assert.ok(after.hooks.PreToolUse[3].hooks[0].command.endsWith('bash-precheck.mjs"'));
   assert.equal(after.hooks.PreToolUse[4].matcher, undefined, '连败刹车所有工具都要过');
   assert.ok(after.hooks.PreToolUse[4].hooks[0].command.endsWith('retry-brake.mjs"'));
+  assert.equal(after.hooks.PreToolUse[5].matcher, undefined, '先复述再动手所有工具都要过');
+  assert.ok(after.hooks.PreToolUse[5].hooks[0].command.endsWith('restate-guard.mjs"'));
   assert.equal(after.hooks.UserPromptSubmit.length, 3, 'thinking-review-nudge、首轮整理和上下文提醒');
   assert.ok(after.hooks.UserPromptSubmit[0].hooks[0].command.endsWith('thinking-review-nudge.mjs"'));
   // 首轮整理（#65）：两处都指向 runtime 副本，配置和运行记录在状态目录
@@ -105,8 +107,9 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   const [promptOrganize] = after.hooks.UserPromptSubmit[1].hooks;
   assert.ok(promptOrganize.command.endsWith(organizeCmd), promptOrganize.command);
   assert.equal(after.hooks.SessionStart.length, 1);
-  assert.equal(after.hooks.Stop.length, 1, '收尾按钮框兜底（#150）');
+  assert.equal(after.hooks.Stop.length, 2, '收尾按钮框兜底（#150）、先复述再动手（#261）');
   assert.ok(after.hooks.Stop[0].hooks[0].command.endsWith(`${path.join(state, 'runtime', 'hooks', 'wrapup-guard.mjs')}"`), after.hooks.Stop[0].hooks[0].command);
+  assert.ok(after.hooks.Stop[1].hooks[0].command.endsWith(`${path.join(state, 'runtime', 'hooks', 'restate-guard.mjs')}"`));
   assert.equal(after.hooks.SessionStart[0].matcher, 'startup|fork');
   assert.deepEqual(after.hooks.SessionStart[0].hooks, [promptOrganize]);
   assert.equal(promptOrganize.timeout, 5);
