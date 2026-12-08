@@ -109,6 +109,9 @@ function checkHooks({ home, run, env, dir }) {
   const hasNudge = hookCmds.some(c => c.includes('hooks/thinking-review-nudge.mjs')) && promptCmds.some(c => c.includes('hooks/thinking-review-nudge.mjs'));
   const hasPrecheck = hookCmds.some(c => c.includes('hooks/bash-precheck.mjs'));
   const hasBrake = hookCmds.some(c => c.includes('hooks/retry-brake.mjs'));
+  const inEvent = ev => (settings.hooks?.[ev] || []).some(g => (g.hooks || []).some(h => (h.command || '').includes('hooks/restate-guard.mjs')));
+  // 只挂 UserPromptSubmit 和 Stop；PreToolUse、MessageDisplay 上还有它说明是旧版（会中途拦工具），也算没装对
+  const hasRestate = inEvent('UserPromptSubmit') && inEvent('Stop') && !inEvent('PreToolUse') && !inEvent('MessageDisplay');
   // 首轮整理（#65）：启动和发消息两处都要指向 runtime 副本，真实配置要在状态目录
   const ORGANIZE = 'hooks/session-organize-once/session_organize_once.py';
   const startCmds = (settings.hooks?.SessionStart || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
@@ -128,7 +131,7 @@ function checkHooks({ home, run, env, dir }) {
   const wrapupScript = path.join(runtimeHooks, 'wrapup-guard.mjs');
   const wrapupCmd = stopCmds.find(c => /^"[^"]+" "([^"]+)"$/.exec(c)?.[1] === wrapupScript);
   const hasWrapup = Boolean(wrapupCmd);
-  if (!missing.length && hasGuard && hasRemind && hasSkill && hasNudge && hasPrecheck && hasBrake && hasOrganize && organizeConfig && hasHandoff && handoffConfig && hasWrapup) results.push({ name: 'Claude 权限规则与 hook', status: 'ok', detail: [`${cfg.deny.length} 条拒绝规则${cfg.ask.length ? `、${cfg.ask.length} 条先问规则` : ''}、9 个 hook 都在，首轮整理和上下文提醒的配置在状态目录`] });
+  if (!missing.length && hasGuard && hasRemind && hasSkill && hasNudge && hasPrecheck && hasBrake && hasRestate && hasOrganize && organizeConfig && hasHandoff && handoffConfig && hasWrapup) results.push({ name: 'Claude 权限规则与 hook', status: 'ok', detail: [`${cfg.deny.length} 条拒绝规则${cfg.ask.length ? `、${cfg.ask.length} 条先问规则` : ''}、10 个 hook 都在，首轮整理和上下文提醒的配置在状态目录`] });
   else
     results.push({
       name: 'Claude 权限规则与 hook',
@@ -141,6 +144,7 @@ function checkHooks({ home, run, env, dir }) {
         ...(!hasNudge ? ['没装 thinking-review-nudge（思维评审准入提醒，改文件前和发消息时两处都要有）'] : []),
         ...(!hasPrecheck ? ['没装 bash-precheck（Bash 预检，防会话卡在没人点的安全检查批准上）'] : []),
         ...(!hasBrake ? ['没装 retry-brake（连败刹车，同一调用连续 3 次同样报错后拒绝第 4 次）'] : []),
+        ...(!hasRestate ? ['restate-guard（先复述再动手）没装对：UserPromptSubmit 和 Stop 两处都要有，PreToolUse、MessageDisplay 上不该再有（旧版会中途拦工具）'] : []),
         ...(!hasWrapup ? ['没装 wrapup-guard（收尾按钮框兜底，Stop 钩子），或命令不是「"<node>" "<runtime 副本>/hooks/wrapup-guard.mjs"」'] : []),
         ...(!hasOrganize ? ['首轮整理钩子没装，或还指向 ~/.claude/hooks 下的旧位置（启动和发消息两处都要指向 runtime 副本）'] : []),
         ...(!organizeConfig ? ['状态目录里没有首轮整理配置 session-organize-once/config.json'] : []),

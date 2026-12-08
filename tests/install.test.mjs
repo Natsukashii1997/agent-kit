@@ -39,7 +39,7 @@ test('合并 hook：保留别人的 hook，重复安装不会叠加', () => {
   assert.equal(once.model, 'x');
   assert.deepEqual(once.hooks.Stop, start.hooks.Stop);
   assert.deepEqual(once.hooks.PreToolUse[0], theirs);
-  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 5, 'guard-git、lessons-remind、thinking-review-nudge、bash-precheck、retry-brake');
+  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 5, 'guard-git、lessons-remind、thinking-review-nudge、bash-precheck、retry-brake（restate-guard 不再挂 PreToolUse）');
   assert.equal(mergeHooks(start, ourHookGroups('codex', '/n')).hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 2, 'Codex 没有 thinking-review 和 bash-precheck');
   const removed = mergeHooks(once, [], { remove: true });
   assert.deepEqual(removed, start);
@@ -97,7 +97,9 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.ok(after.hooks.PreToolUse[3].hooks[0].command.endsWith('bash-precheck.mjs"'));
   assert.equal(after.hooks.PreToolUse[4].matcher, undefined, '连败刹车所有工具都要过');
   assert.ok(after.hooks.PreToolUse[4].hooks[0].command.endsWith('retry-brake.mjs"'));
-  assert.equal(after.hooks.UserPromptSubmit.length, 3, 'thinking-review-nudge、首轮整理和上下文提醒');
+  assert.equal(after.hooks.PreToolUse.length, 5, '先复述再动手任何时候不在中途拦工具（常浩 2026-12-08 定）');
+  assert.ok(!JSON.stringify(after.hooks.PreToolUse).includes('restate-guard'));
+  assert.equal(after.hooks.UserPromptSubmit.length, 4, 'thinking-review-nudge、首轮整理、上下文提醒和先复述的开工提醒');
   assert.ok(after.hooks.UserPromptSubmit[0].hooks[0].command.endsWith('thinking-review-nudge.mjs"'));
   // 首轮整理（#65）：两处都指向 runtime 副本，配置和运行记录在状态目录
   const organizeDir = path.join(state, 'session-organize-once');
@@ -105,8 +107,11 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   const [promptOrganize] = after.hooks.UserPromptSubmit[1].hooks;
   assert.ok(promptOrganize.command.endsWith(organizeCmd), promptOrganize.command);
   assert.equal(after.hooks.SessionStart.length, 1);
-  assert.equal(after.hooks.Stop.length, 1, '收尾按钮框兜底（#150）');
+  assert.equal(after.hooks.Stop.length, 2, '收尾按钮框兜底（#150）、先复述再动手（#261）');
   assert.ok(after.hooks.Stop[0].hooks[0].command.endsWith(`${path.join(state, 'runtime', 'hooks', 'wrapup-guard.mjs')}"`), after.hooks.Stop[0].hooks[0].command);
+  assert.ok(after.hooks.Stop[1].hooks[0].command.endsWith(`${path.join(state, 'runtime', 'hooks', 'restate-guard.mjs')}"`));
+  assert.ok(after.hooks.UserPromptSubmit[3].hooks[0].command.endsWith(`${path.join(state, 'runtime', 'hooks', 'restate-guard.mjs')}"`));
+  assert.equal(after.hooks.MessageDisplay, undefined, '第一版挂过的 MessageDisplay 不再挂');
   assert.equal(after.hooks.SessionStart[0].matcher, 'startup|fork');
   assert.deepEqual(after.hooks.SessionStart[0].hooks, [promptOrganize]);
   assert.equal(promptOrganize.timeout, 5);
@@ -153,6 +158,27 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   const reminded = spawnSync('/bin/sh', ['-c', postHandoff.command], { input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 'h-1', transcript_path: transcript }), encoding: 'utf8' });
   assert.match(reminded.stdout, /会话自己启动，不等常浩点「开始」/);
   assert.equal(fs.readdirSync(path.join(handoffDir, 'state')).length, 1, '提醒记录写在状态目录');
+
+  // 先复述的开工提醒照设置里的命令原样跑：常浩的消息注入提醒，驿窗转来的 ChatGPT 回信不注入
+  const restateCmd = after.hooks.UserPromptSubmit[3].hooks[0].command;
+  const remind = prompt => spawnSync('/bin/sh', ['-c', restateCmd], { input: JSON.stringify({ session_id: 's', hook_event_name: 'UserPromptSubmit', prompt }), encoding: 'utf8', env: { ...process.env, ...env, AGENT_KIT_NO_LOG: '1' } });
+  assert.match(remind('改个按钮').stdout, /additionalContext[\s\S]*我的理解/);
+  assert.equal(remind('ChatGPT 对「x」的审核意见（第 2 轮）').stdout, '');
+
+  // 第一版把 restate-guard 挂在 PreToolUse 和 MessageDisplay 上：重装要清掉，且不动别人的 hook
+  const legacy = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  const legacyHook = { hooks: [{ type: 'command', command: `"/n" "${path.join(state, 'runtime', 'hooks', 'restate-guard.mjs')}"`, timeout: 10 }] };
+  legacy.hooks.PreToolUse.push(legacyHook);
+  const lookalike = { hooks: [{ type: 'command', command: '"/n" "/other-project/hooks/restate-guard.mjs"' }] };
+  legacy.hooks.MessageDisplay = [legacyHook, { hooks: [{ type: 'command', command: 'my-own-display.sh' }] }, lookalike];
+  fs.writeFileSync(settings, JSON.stringify(legacy));
+  assert.equal(quiet(() => main(args(['--apply']), home, env)), 0, '带着旧版挂载重装');
+  const upgraded = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  assert.ok(!JSON.stringify(upgraded.hooks.PreToolUse).includes('restate-guard'));
+  assert.deepEqual(upgraded.hooks.MessageDisplay, [{ hooks: [{ type: 'command', command: 'my-own-display.sh' }] }, lookalike], '旧版挂在 MessageDisplay 的清掉，别人的留着，同名不同路径的也留着（审查 P2-04）');
+  delete upgraded.hooks.MessageDisplay;
+  assert.deepEqual(upgraded, after);
+  fs.writeFileSync(settings, JSON.stringify(after));
 
   assert.equal(quiet(() => main(args(['--apply']), home, env)), 0, '重复安装');
   assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), after, '重复安装不改设置');
