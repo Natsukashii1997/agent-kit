@@ -27,9 +27,11 @@ test('回放连败刹车：第 4 次起按「会拦」计，实际成功的算�
   assert.deepEqual(s.byTool[SHOT], { denied: 2, succeeded: 1 });
 });
 
-test('回放收尾检查：只数〔已结束〕，按结尾去重', () => {
-  const seen = new Set();
-  assert.deepEqual(replayEnded(lines([ended('线上未验证。'), ended('线上未验证。'), ended('都验过了。')]), seen), { ended: 2, blocked: 1 });
+test('回放收尾检查：每轮只看最后一条助手文字，只数〔已结束〕，不跨会话去重（#255 审查 P2-03 第 2 轮）', () => {
+  assert.deepEqual(replayEnded(lines([user('a'), ended('线上未验证。'), user('b'), ended('都验过了。'), user('c'), ended('线上未验证。')])), { ended: 3, blocked: 2 });
+  assert.deepEqual(replayEnded(lines([user('a'), ended('线上未验证。'), ended('补完了，都验过了。')])), { ended: 1, blocked: 0 }, '同一轮中间那条不算，真实钩子只看最后一条');
+  const one = lines([user('a'), ended('线上未验证。')]);
+  assert.equal(replayEnded(one).blocked + replayEnded(one).blocked, 2, '两个会话用同样的收尾模板，各算各的');
 });
 
 test('整体跑一遍：按目录找会话记录，跳过 subagents，只出计数', () => {

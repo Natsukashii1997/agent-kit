@@ -6,7 +6,7 @@
 //     --root   会话记录根目录，默认 ~/.claude/projects（跳过 subagents 子目录）
 // 连败刹车：按记录顺序走，每遇到一次工具调用，就用它之前的本轮记录问 judge() 拦不拦，再看这次调用实际成没成：
 //   拦了而实际成功的算误拦（那次本来能成）。并行发出的几个调用按记录里出现的先后处理，结果没回来的不算在前面。
-// 收尾检查：每条带「**本次完成**」的助手文字按结尾 400 字去重，状态是〔已结束〕的里面数 unfinishedClaim 命中几次。
+// 收尾检查：每一轮最后一条助手文字，状态是〔已结束〕的里面数 unfinishedClaim 命中几次。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -79,22 +79,29 @@ export function replayBrake(lines) {
   return stats;
 }
 
-export function replayEnded(lines, seen = new Set()) {
+// 和真实钩子同一口径：每一轮只看最后一条助手文字（wrapup-guard 取 last_assistant_message 或本轮最后一段文字）。
+// 不跨会话去重：两个会话用同样的收尾模板，算两次（#255 审查 P2-03 第 2 轮）
+export function replayEnded(lines) {
   const stats = { ended: 0, blocked: 0 };
-  for (const line of lines) {
-    if (!line.includes('本次完成')) continue;
-    const d = parseJson(line);
-    if (!d || d.type !== 'assistant' || d.isSidechain) continue;
-    for (const x of d.message?.content || []) {
-      if (x?.type !== 'text' || !x.text.includes('**本次完成**')) continue;
-      const k = x.text.slice(-400);
-      if (seen.has(k)) continue;
-      seen.add(k);
-      if (closing(x.text)?.status !== '已结束') continue;
+  let last = null;
+  const finish = () => {
+    if (last && closing(last)?.status === '已结束') {
       stats.ended += 1;
-      if (unfinishedClaim(x.text)) stats.blocked += 1;
+      if (unfinishedClaim(last)) stats.blocked += 1;
     }
+    last = null;
+  };
+  for (const line of lines) {
+    const d = parseJson(line);
+    if (!d || d.isSidechain) continue;
+    if (isTurnStart(d)) {
+      finish();
+      continue;
+    }
+    if (d.type !== 'assistant') continue;
+    for (const x of d.message?.content || []) if (x?.type === 'text' && x.text) last = x.text;
   }
+  finish();
   return stats;
 }
 
@@ -108,7 +115,6 @@ export function main(argv = process.argv.slice(2)) {
   const list = files(root, since);
   const brake = { calls: 0, denied: 0, deniedButSucceeded: 0, byTool: {} };
   const ended = { ended: 0, blocked: 0 };
-  const seen = new Set();
   for (const f of list) {
     let lines;
     try {
@@ -125,7 +131,7 @@ export function main(argv = process.argv.slice(2)) {
       t.denied += v.denied;
       t.succeeded += v.succeeded;
     }
-    const e = replayEnded(lines, seen);
+    const e = replayEnded(lines);
     ended.ended += e.ended;
     ended.blocked += e.blocked;
   }
@@ -137,5 +143,5 @@ if (isEntry(import.meta.url)) {
   console.log(`会话记录 ${r.files} 份`);
   console.log(`连败刹车：工具调用 ${r.brake.calls} 次，会拦 ${r.brake.denied} 次，其中实际会成功（误拦）${r.brake.deniedButSucceeded} 次`);
   for (const [k, v] of Object.entries(r.brake.byTool).sort((a, b) => b[1].denied - a[1].denied)) console.log(`  ${k}：拦 ${v.denied}，误拦 ${v.succeeded}`);
-  console.log(`收尾检查：〔已结束〕收尾 ${r.ended.ended} 次（去重后），会拦 ${r.ended.blocked} 次`);
+  console.log(`收尾检查：〔已结束〕收尾 ${r.ended.ended} 次（每轮最后一条），会拦 ${r.ended.blocked} 次`);
 }

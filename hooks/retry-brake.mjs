@@ -5,7 +5,7 @@
 // 2026-11-10～12-08 的会话复盘扫出 19 组同一操作连败 ≥3 次，如驿窗截图工具报「忙」后换着参数连试 7 次、
 // 应用明确回「这种轮次不能开会话」后又连试 3 次。
 //
-// 怎么算「同一个调用」：外部工具（mcp__）只看工具名；内置工具和 Bash 看完整参数（去掉 description），见 callKey。
+// 怎么算「同一个调用」：工具名加完整参数（去掉 description）；外部工具报工具本身的状态（忙、没连上）时只看工具名，见 TOOL_STATE。
 // 报错特征：报错开头 300 字，只把长编号、长数字、时间这类每次都变的噪声抹掉，状态码、退出码这类短数字保留。
 // 怎么算「改过东西」（见 bashWrites）：其间有一次成功的 Edit / Write / MultiEdit / NotebookEdit，或一次成功的、
 // 按 shell 语义看得出会写文件或改仓库的 Bash；拿不准的（跑一个脚本文件）也算改过：宁可少拦，不误拦。
@@ -15,6 +15,7 @@
 // 读法：从会话记录末尾按块往前读，直到判得出结论、读到本轮开头或文件开头，最多读 MAX_BYTES。
 // 不调模型、不外发。出任何错都静默放行。状态目录里有 retry-brake.off 就整个不查。
 // AGENT_KIT_NO_LOG=1 不写记录（记录只有时间、会话、工具名和次数，不写报错正文和参数）。
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isEntry, isTurnStart, parseJson, readStdin, segments, splitHeredocs, stateDir, stripWrappers, tokenize } from './lib/common.mjs';
@@ -33,9 +34,11 @@ const WRITE_CMDS = new Set(['mv', 'cp', 'rm', 'rmdir', 'mkdir', 'touch', 'ln', '
 const GIT_WRITES = new Set(['commit', 'apply', 'am', 'checkout', 'switch', 'restore', 'reset', 'merge', 'rebase', 'cherry-pick', 'revert', 'stash', 'add', 'rm', 'mv', 'pull', 'clone', 'init', 'worktree', 'tag', 'branch']);
 const PKG = new Set(['npm', 'pnpm', 'yarn', 'pip', 'pip3', 'brew', 'cargo', 'bun', 'uv']);
 const PKG_WRITES = new Set(['i', 'install', 'add', 'ci', 'remove', 'rm', 'uninstall', 'update', 'upgrade', 'link']);
-const INTERP = /^(?:python[\d.]*|node|ruby|perl|bash|sh|zsh|deno|bun|osascript)$/;
-// 脚本正文里看得出在写文件、删文件、改目录的调用
-const SCRIPT_WRITES = /write_text|write_bytes|\bopen\([^)]*['"][wax]b?\+?['"]|\.write\(|json\.dump\(|\bshutil\.|\bos\.(?:rename|replace|remove|unlink|makedirs|mkdir|rmdir)|\bPath\([^)]*\)\.(?:unlink|mkdir|rename|touch)|writeFileSync|appendFileSync|\bwriteFile\(|\bappendFile\(|\bfs\.(?:rm|rmSync|unlink|unlinkSync|rename|renameSync|mkdir|mkdirSync|cp|cpSync|copyFile|copyFileSync)\b|createWriteStream|\bsed\s+-i|(?:^|[^>&0-9-])>>?\s*[^\s&>=]/;
+const INTERP = /^(?:python[\d.]*|node|ruby|perl|deno|bun|osascript)$/;
+const SHELLS = /^(?:bash|sh|zsh)$/;
+// 编程语言脚本正文里看得出在写文件、删文件、改目录的调用。只认明确的文件 API，不认 >（比较、箭头函数里也有）；
+// 喂给 bash、sh 的脚本按 shell 命令再判断一遍（#255 审查 P1-02 第 2 轮）
+const SCRIPT_WRITES = /write_text|write_bytes|\bopen\([^)]*['"][wax]b?\+?['"]|\.write\(|json\.dump\(|\bshutil\.|\bos\.(?:rename|replace|remove|unlink|makedirs|mkdir|rmdir)|\bPath\([^)]*\)\.(?:unlink|mkdir|rename|touch)|writeFileSync|appendFileSync|\bwriteFile\(|\bappendFile\(|\bfs\.(?:rm|rmSync|unlink|unlinkSync|rename|renameSync|mkdir|mkdirSync|cp|cpSync|copyFile|copyFileSync)\b|createWriteStream/;
 const NULL_TARGETS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '/dev/tty']);
 
 // 这一段命令里有没有把输出写进文件的重定向（> file、>> file、&> file；2>&1、>&2、> /dev/null 不算）。引号里的 > 不算
@@ -96,6 +99,19 @@ export function bashWrites(command) {
     if (PKG.has(base) && PKG_WRITES.has(args.find(a => !a.startsWith('-')))) return true;
     if (base === 'curl' && args.some(a => /^(?:-[a-zA-Z]*[oO]|--output|--remote-name)/.test(a))) return true;
     if (base === 'perl' && args.some(a => /^-[a-zA-Z]*i/.test(a))) return true;
+    if (SHELLS.test(base)) {
+      const inline = args.indexOf('-c');
+      if (inline >= 0) {
+        if (bashWrites(args[inline + 1] || '')) return true;
+        continue;
+      }
+      if (/<</.test(seg)) {
+        if (bashWrites(bodyText)) return true;
+        continue;
+      }
+      if (args.some(a => !a.startsWith('-'))) return true;
+      continue;
+    }
     if (INTERP.test(base)) {
       const inline = args.findIndex(a => a === '-c' || a === '-e' || a === '--eval' || a === '-p');
       if (inline >= 0) {
@@ -125,15 +141,18 @@ function stable(value) {
   return JSON.stringify(value);
 }
 
-// 外部工具（mcp__ 开头）只看工具名：它们的失败多半是工具本身的状态（忙、没连上、这一轮不许用），换参数也一样，
-// 还要三次报错一样才算（重放 2026-11-24～12-08：驿窗截图换了 7 个参数、同样报「Local tools are busy」）。
-// 内置工具和 Bash 看完整参数（去掉只是说明用的 description）：Read 找不同路径、curl 不同地址，是在换做法
+// 同一个调用：工具名加完整参数（去掉只是说明用的 description）的摘要，参数一字不差才算原样重试
 export function callKey(name, input) {
-  if (String(name).startsWith('mcp__')) return String(name);
   const args = input && typeof input === 'object' ? { ...input } : {};
   delete args.description;
-  return `${name}: ${stable(args)}`.slice(0, 4000);
+  return `${name}: ${createHash('sha1').update(stable(args)).digest('hex')}`;
 }
+
+// 外部工具（mcp__）报的是工具本身的状态（忙、没连上、这一轮不许用）时，换参数也一样：这类失败按工具名一起算，
+// 同一工具换参数成功了就说明工具好了、重新计数（重放 2026-11-24～12-08：驿窗截图换 7 个参数都报「Local tools are busy」）。
+// 报别的错（找不到、参数不对）仍按完整参数算：换个查询对象是在换做法（#255 审查 P2-01 第 2 轮）
+const TOOL_STATE = /\bbusy\b|try again|not connected|disconnected|unavailable|temporarily|rate.?limit|attached screen|this turn/i;
+const external = name => String(name).startsWith('mcp__');
 
 // 抹掉每次都变的噪声：时间、UUID、带字母的 8 位以上十六进制编号、5 位以上数字；HTTP 状态码、退出码这类短数字保留
 export function errorSignature(text) {
@@ -199,11 +218,12 @@ export function judge(calls, name, input) {
   for (let i = calls.length - 1; i >= 0; i--) {
     const c = calls[i];
     if (c.isError && c.text.includes(MARK)) continue;
-    if (changed(c) || (c.key === key && (!c.isError || REJECTED.test(c.text)))) {
+    const sameTool = external(name) && c.name === name;
+    if (changed(c) || (c.key === key && (!c.isError || REJECTED.test(c.text))) || (sameTool && !c.isError)) {
       decided = true;
       break;
     }
-    if (c.key !== key) continue;
+    if (c.key !== key && !(sameTool && TOOL_STATE.test(c.text))) continue;
     fails.push(errorSignature(c.text));
     if (fails.length >= LIMIT && mixed()) {
       decided = true;
