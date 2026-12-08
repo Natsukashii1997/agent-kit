@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { hasRestatement, loadState, LOG_FILE, MARK, OFF_FILE, ownerOpened, restatedIn, run } from '../hooks/restate-guard.mjs';
+import { hasRestatement, loadState, LOG_FILE, MARK, OFF_FILE, ownerOpened, restatedIn, run, shownText } from '../hooks/restate-guard.mjs';
 
 const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'restate-guard.mjs');
 const RESTATED = '**我的理解**：你要把按钮改成蓝色，改完在页面上看得到。\n**三问**：① 目标还是手段：目标 ② 原因还是症状：没有 ③ 更值得解决的问题：没有';
-const owner = text => ({ type: 'user', origin: { kind: 'human' }, turnOrigin: 'human', entrypoint: 'claude-desktop', message: { content: text } });
-const hud = text => ({ type: 'user', origin: { kind: 'plugin', name: 'agent-hud' }, turnOrigin: 'system', pluginPrompt: { text }, message: { content: `The agent-hud plugin sent a message:\n${text}\n\nThis is how Claude Code surfaces …` } });
+const owner = (text, promptId = 'p') => ({ type: 'user', promptId, origin: { kind: 'human' }, turnOrigin: 'human', entrypoint: 'claude-desktop', message: { content: text } });
+const hud = (text, promptId = 'p') => ({ type: 'user', promptId, origin: { kind: 'plugin', name: 'agent-hud' }, turnOrigin: 'system', pluginPrompt: { text }, message: { content: `The agent-hud plugin sent a message:\n${text}\n\nThis is how Claude Code surfaces …` } });
 const said = text => ({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
 const tool = (id = 't1', result = 'ok', isError = false) => [
   { type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'ls' } }] } },
@@ -22,7 +22,7 @@ function setup(records) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-restate-'));
   const transcript = path.join(dir, 't.jsonl');
   fs.writeFileSync(transcript, records.flat().map(r => JSON.stringify(r)).join('\n'));
-  return { dir, transcript, env: { ...process.env, AGENT_KIT_STATE_DIR: dir, AGENT_KIT_NO_LOG: '1' } };
+  return { dir, transcript, env: { ...process.env, AGENT_KIT_STATE_DIR: dir, AGENT_KIT_NO_LOG: '1', AGENT_KIT_RESTATE_WAIT_MS: '0' } };
 }
 const hook = (records, input, before) => {
   const { dir, transcript, env } = setup(records);
@@ -35,7 +35,7 @@ const hook = (records, input, before) => {
 };
 const pre = (records, extra, before) => hook(records, { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: {}, tool_use_id: 'tnow', ...extra }, before);
 const stop = (records, extra, before) => hook(records, { hook_event_name: 'Stop', ...extra }, before);
-const display = (dir, env, message_id, delta) => run({ hook_event_name: 'MessageDisplay', session_id: 's', prompt_id: 'p', message_id, index: 0, final: true, delta }, env);
+const display = (dir, env, message_id, delta, index = 0, final = true, prompt_id = 'p') => run({ hook_event_name: 'MessageDisplay', session_id: 's', prompt_id, message_id, index, final, delta }, env);
 
 test('格式和位置：第一段开头是「我的理解」，「三问」在第一段或紧接的第二段开头，①②③ 都在三问那段（#262 审查 P1-01）', () => {
   assert.equal(hasRestatement(RESTATED), true);
@@ -49,11 +49,13 @@ test('格式和位置：第一段开头是「我的理解」，「三问」在�
   assert.equal(hasRestatement('我的理解：x\n三问：① a\n\n正文\n\n② b ③ c'), false, '①②③ 要在同一段');
 });
 
-test('第一段不是复述：没被拦过时，后面另起一段补的不算；被拦过之后补的算（#262 审查 P1-01 第 2 轮）', () => {
-  assert.equal(restatedIn(['结论：已经完成。', RESTATED], false), false);
-  assert.equal(restatedIn(['结论：已经完成。', RESTATED], true), true);
+test('第一段不是复述：没被拦过时后面补的不算；只认拦了之后新写的（#262 审查 P1-01 第 2、3 轮）', () => {
+  assert.equal(restatedIn(['结论：已经完成。', RESTATED], null), false, '没拦过');
+  assert.equal(restatedIn(['结论：已经完成。', RESTATED], 1), true, '拦的时候只有第一段，复述是之后新写的');
+  assert.equal(restatedIn(['结论：已经完成。', RESTATED], 2), false, '拦之前复述那段就已经在了，不算补写');
   assert.notEqual(pre([owner('改个按钮'), said('结论：已经完成。'), said(RESTATED)]), null, '没被拦过：照样拦');
   assert.equal(pre([owner('改个按钮'), said('好的我来改'), denied(), said(RESTATED)]), null, '被拦过之后补写：放行');
+  assert.notEqual(pre([owner('改个按钮'), said('结论：已经完成。'), said(RESTATED), denied()]), null, '审查第 3 轮反例：拦之前就有的合格段落、拦后没新写，再调用照样拦');
 });
 
 test('谁开的这一轮：常浩在输入框、驿窗侧栏打的字算；驿窗转来的审查回信、通知、claude -p 不算', () => {
@@ -80,10 +82,69 @@ test('会话记录还没跟上（实测 PreToolUse 时记录可能落后）：Me
   assert.equal(pre([owner('改个按钮')], {}, (dir, env) => display(dir, env, 'm1', RESTATED)), null, '记录里没有复述，状态里有：放行');
   assert.notEqual(pre([owner('改个按钮')], {}, (dir, env) => display(dir, env, 'm1', '好的我来改')), null, '状态里第一段不是复述：拦');
   assert.equal(pre([owner('改个按钮')], {}, (dir, env) => {
-    display(dir, env, 'm1', '**我的理解**：你要把按钮改成蓝色。\n');
-    display(dir, env, 'm1', '**三问**：① 目标 ② 没有 ③ 没有');
+    display(dir, env, 'm1', '**我的理解**：你要把按钮改成蓝色。\n', 0, false);
+    display(dir, env, 'm1', '**三问**：① 目标 ② 没有 ③ 没有', 1, true);
   }), null, '分批显示的文字按顺序拼起来再判');
-  assert.notEqual(pre([owner('改个按钮')], { prompt_id: 'other' }, (dir, env) => display(dir, env, 'm1', RESTATED)), null, '只认同一个 prompt_id：别的 prompt 记下的复述不算');
+  assert.notEqual(pre([owner('改个按钮', 'other')], { prompt_id: 'other' }, (dir, env) => display(dir, env, 'm1', RESTATED)), null, '只认同一个 prompt_id：别的 prompt 记下的复述不算');
+});
+
+test('桌面交互模式分批显示：按 index 拼，乱序照样拼对，最后一批空 delta 不影响；中间缺批只用缺口前面的（#262 审查 P1-02 第 3 轮）', () => {
+  const head = '**我的理解**：你要把按钮改成蓝色。\n';
+  const three = '**三问**：① 目标 ② 没有 ③ 没有';
+  assert.equal(pre([owner('改个按钮')], {}, (dir, env) => {
+    display(dir, env, 'm1', head, 0, false);
+    display(dir, env, 'm1', three, 1, false);
+    display(dir, env, 'm1', '', 2, true);
+  }), null, '顺序到达');
+  assert.equal(pre([owner('改个按钮')], {}, (dir, env) => {
+    display(dir, env, 'm1', three, 1, false);
+    display(dir, env, 'm1', head, 0, false);
+  }), null, '乱序到达');
+  assert.notEqual(pre([owner('改个按钮')], {}, (dir, env) => {
+    display(dir, env, 'm1', head, 0, false);
+    display(dir, env, 'm1', three, 2, true);
+  }), null, '缺了第 1 批：只用第 0 批，三问不全，不算');
+  assert.equal(shownText({ parts: ['a', 'b', , 'd'] }), 'ab');
+});
+
+test('这一轮是不是常浩发的，按 prompt_id 找那条消息；记录落后时等它写进来，不拿上一轮凑数（#262 审查 P1-02 第 3 轮）', async () => {
+  const runAsync = (input, env) => new Promise(resolve => {
+    const p = spawn(process.execPath, [HOOK], { env });
+    let out = '';
+    p.stdout.on('data', d => (out += d));
+    p.on('close', () => resolve(out));
+    p.stdin.end(JSON.stringify(input));
+  });
+  const later = (file, records, ms) => setTimeout(() => fs.appendFileSync(file, `\n${records.map(r => JSON.stringify(r)).join('\n')}`), ms);
+  const base = { hook_event_name: 'PreToolUse', session_id: 's', prompt_id: 'pnew', tool_name: 'Bash', tool_input: {} };
+  {
+    const { dir, transcript, env } = setup([hud('ChatGPT 对「x」的审核意见', 'pold')]);
+    try {
+      later(transcript, [owner('改个按钮', 'pnew')], 300);
+      assert.match(await runAsync({ ...base, transcript_path: transcript }, { ...env, AGENT_KIT_RESTATE_WAIT_MS: '2000' }), /"deny"/, '上一轮是驿窗回信、这一轮常浩的消息晚到：等到后照样拦，不静默放行');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  {
+    const { dir, transcript, env } = setup([owner('上一轮', 'pold')]);
+    try {
+      later(transcript, [hud('ChatGPT 对「x」的审核意见', 'pnew')], 300);
+      assert.equal(await runAsync({ ...base, transcript_path: transcript }, { ...env, AGENT_KIT_RESTATE_WAIT_MS: '2000' }), '', '上一轮是常浩、这一轮是驿窗回信晚到：不误拦');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  {
+    const { dir, transcript } = setup([owner('上一轮', 'pold')]);
+    try {
+      const env = { ...process.env, AGENT_KIT_STATE_DIR: dir, AGENT_KIT_RESTATE_WAIT_MS: '200' };
+      assert.equal(run({ ...base, transcript_path: transcript }, env), null, '等满了也没出现：判不了，放行');
+      assert.match(fs.readFileSync(path.join(dir, LOG_FILE), 'utf8'), /pass:prompt-not-in-transcript/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
 });
 
 test('拦过一次会记进状态：之后显示的另起一段复述算数', () => {
@@ -92,7 +153,7 @@ test('拦过一次会记进状态：之后显示的另起一段复述算数', ()
     const input = { session_id: 's', prompt_id: 'p', transcript_path: transcript, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: {} };
     display(dir, env, 'm1', '好的我来改');
     assert.notEqual(run(input, env), null);
-    assert.equal(loadState(dir, 's').prompts.p.denied, true);
+    assert.equal(loadState(dir, 's').prompts.p.deniedAt, 1, '拦的时候已有 1 段');
     display(dir, env, 'm2', RESTATED);
     assert.equal(run(input, env), null);
   } finally {
@@ -101,7 +162,7 @@ test('拦过一次会记进状态：之后显示的另起一段复述算数', ()
 });
 
 test('只在本轮看：上一轮写过不算这一轮', () => {
-  assert.notEqual(pre([owner('一'), said(RESTATED), tool('a'), owner('二')]), null);
+  assert.notEqual(pre([owner('一', 'p1'), said(RESTATED), tool('a'), owner('二', 'p')]), null);
 });
 
 test('不是常浩亲手发的一轮：不查', () => {
@@ -124,7 +185,7 @@ test('isMeta 提醒、压缩摘要不算新一轮', () => {
 
 test('作为钩子运行：拒绝并写记录（不写正文）；状态文件仅本人可读；有 off 文件不查；坏输入放行', () => {
   const { dir, transcript } = setup([owner('改个按钮')]);
-  const env = { ...process.env, AGENT_KIT_STATE_DIR: dir };
+  const env = { ...process.env, AGENT_KIT_STATE_DIR: dir, AGENT_KIT_RESTATE_WAIT_MS: '0' };
   try {
     const out = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's', prompt_id: 'p', transcript_path: transcript, tool_name: 'Bash', tool_input: {}, tool_use_id: 't' }), encoding: 'utf8', env });
     assert.equal(out.status, 0);

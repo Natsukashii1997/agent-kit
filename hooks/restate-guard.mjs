@@ -70,37 +70,42 @@ export function ownerOpened(d) {
   return d.turnOrigin === undefined || d.turnOrigin === 'human';
 }
 
-// 按顺序给出的若干段助手文字（和本轮被拒过没有）判断写没写：第一段以两项开头；或被拒过之后某段以两项开头
-export function restatedIn(texts, denied = false) {
+// 按顺序给出的若干段助手文字，判断写没写：第一段以两项开头；或本钩子拒过之后**新写的**某段以两项开头。
+// deniedAt = 第一次拒绝时已经有几段文字（没拒过是 null）：拒绝之前就有的段落不算补写（#262 审查 P1-01 第 3 轮）
+export function restatedIn(texts, deniedAt = null) {
   const list = texts.map(t => String(t || '')).filter(t => t.trim());
   if (!list.length) return false;
   if (hasRestatement(list[0])) return true;
-  return denied && list.slice(1).some(hasRestatement);
+  return deniedAt !== null && list.slice(Math.max(1, deniedAt)).some(hasRestatement);
 }
 
 const parseRecord = line => (line.includes('"user"') || line.includes('"text"') ? parseJson(line) : null);
 
-// 会话记录里本轮的情况：{ owner, texts（本轮助手文字，按顺序）, denied（本轮被本钩子拒过） }；找不到开头返回 null
-export function turnState(records) {
+// 会话记录里本轮的情况：{ owner, texts（本轮助手文字，按顺序）, deniedAt（第一次拒绝时已有几段文字，没拒过是 null） }。
+// 有 promptId 时按它找本轮开头那条用户消息（记录里的 promptId，和钩子输入的 prompt_id 是同一个），不拿最近一条凑数：
+// 记录落后时最近一条可能是上一轮（#262 审查 P1-02 第 3 轮）。找不到返回 null
+export function turnState(records, promptId = null) {
   let start = -1;
   for (let i = records.length - 1; i >= 0; i--) {
-    if (records[i]?.type === 'user' && isTurnStart(records[i])) {
-      start = i;
-      break;
-    }
+    const d = records[i];
+    if (d?.type !== 'user' || !isTurnStart(d)) continue;
+    if (promptId && d.promptId !== promptId) continue;
+    start = i;
+    break;
   }
   if (start < 0) return null;
   const texts = [];
-  let denied = false;
+  let deniedAt = null;
   for (const d of records.slice(start + 1)) {
     if (!d || d.isSidechain) continue;
+    if (d.type === 'user' && isTurnStart(d)) break;
     if (d.type === 'assistant') {
       for (const x of d.message?.content || []) if (x?.type === 'text' && x.text?.trim()) texts.push(x.text);
-    } else if (d.type === 'user' && userText(d).includes(MARK)) {
-      denied = true;
+    } else if (d.type === 'user' && deniedAt === null && userText(d).includes(MARK)) {
+      deniedAt = texts.length;
     }
   }
-  return { owner: ownerOpened(records[start]), texts, denied };
+  return { owner: ownerOpened(records[start]), texts, deniedAt };
 }
 
 // ---- 状态目录：<state>/restate-guard/<session>.json = { prompts: { <prompt_id>: { msgs: [{ id, text }], denied, t } } }
@@ -126,19 +131,30 @@ function saveState(dir, session, state) {
 }
 
 function promptEntry(state, promptId) {
-  return (state.prompts[promptId] ||= { msgs: [], denied: false, t: Date.now() });
+  return (state.prompts[promptId] ||= { msgs: [], deniedAt: null, t: Date.now() });
 }
 
-// MessageDisplay：把这一批文字接到这条消息后面
+// MessageDisplay：交互模式下一条消息分批显示，index 是批次序号，最后一批可能是空 delta、final=true；
+// claude -p 和 SDK 一条消息只调一次（index 0、final true）。按 index 放批次，重复的以后到的为准；
+// 只用从 0 开始连续的部分拼文字（中间缺批就只用缺口前面的），复述在开头，前面这段够判（#262 审查 P1-02 第 3 轮）
 export function recordDisplay(dir, input) {
   if (!input.session_id || !input.prompt_id || !input.message_id || typeof input.delta !== 'string') return;
+  const index = Number.isInteger(input.index) && input.index >= 0 ? input.index : 0;
   const state = loadState(dir, input.session_id);
   const entry = promptEntry(state, input.prompt_id);
   let msg = entry.msgs.find(m => m.id === input.message_id);
-  if (!msg) entry.msgs.push((msg = { id: input.message_id, text: '' }));
-  msg.text += input.delta;
+  if (!msg) entry.msgs.push((msg = { id: input.message_id, parts: [] }));
+  msg.parts[index] = input.delta;
+  if (input.final === true) msg.final = true;
   entry.t = Date.now();
   saveState(dir, input.session_id, state);
+}
+
+export function shownText(msg) {
+  const parts = Array.isArray(msg?.parts) ? msg.parts : [];
+  let out = '';
+  for (let i = 0; i < parts.length && typeof parts[i] === 'string'; i++) out += parts[i];
+  return out;
 }
 
 function markDenied(dir, input) {
@@ -146,7 +162,7 @@ function markDenied(dir, input) {
   try {
     const state = loadState(dir, input.session_id);
     const entry = promptEntry(state, input.prompt_id);
-    entry.denied = true;
+    if (entry.deniedAt === null || entry.deniedAt === undefined) entry.deniedAt = entry.msgs.length;
     entry.t = Date.now();
     saveState(dir, input.session_id, state);
   } catch {}
@@ -167,6 +183,14 @@ const REASON = [
   '另起一段，以这两项开头写，写完接着做，不停下等他确认。小事每项一句即可。',
 ].join('\n');
 
+// 等本轮开头那条用户消息写进会话记录：它在常浩发出时就写，远早于工具调用，通常不用等
+export const WAIT_MS = 2000;
+const waitMs = env => {
+  const n = Number(env.AGENT_KIT_RESTATE_WAIT_MS);
+  return Number.isFinite(n) && n >= 0 ? n : WAIT_MS;
+};
+const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
 export function run(input, env = process.env) {
   if (!input) return null;
   const dir = stateDir(env);
@@ -179,16 +203,27 @@ export function run(input, env = process.env) {
   if (!input.transcript_path || !fs.existsSync(input.transcript_path)) return null;
   const stop = event === 'Stop';
   if (stop && input.stop_hook_active) return null;
+  const promptId = input.prompt_id || null;
   let turn = null;
-  readBackward(input.transcript_path, parseRecord, records => (turn = turnState(records)) !== null);
-  if (!turn?.owner) return null;
-  const shown = input.prompt_id ? loadState(dir, input.session_id).prompts[input.prompt_id] : null;
-  const denied = turn.denied || Boolean(shown?.denied);
+  const deadline = Date.now() + waitMs(env);
+  for (;;) {
+    readBackward(input.transcript_path, parseRecord, records => (turn = turnState(records, promptId)) !== null);
+    if (turn || !promptId || Date.now() >= deadline) break;
+    pause(100);
+  }
+  if (!turn) {
+    // 本轮开头那条用户消息等了也没在记录里：判不了是不是常浩发的，放行并记一笔
+    if (promptId) log(dir, { ts: new Date().toISOString(), session: input.session_id || null, event, verdict: 'pass:prompt-not-in-transcript' }, env);
+    return null;
+  }
+  if (!turn.owner) return null;
+  const shown = promptId ? loadState(dir, input.session_id).prompts[promptId] : null;
+  const shownDeniedAt = Number.isInteger(shown?.deniedAt) ? shown.deniedAt : null;
   const last = stop ? [String(input.last_assistant_message || '')] : [];
-  const ok = restatedIn((shown?.msgs || []).map(m => m.text), denied)
-    || restatedIn(turn.texts, denied)
+  const ok = restatedIn((shown?.msgs || []).map(shownText), shownDeniedAt)
+    || restatedIn(turn.texts, turn.deniedAt)
     // Stop 时记录可能还没写到最后一条：把最后一条接在记录里的文字后面再判一次（记录里还没文字时它就是第一段）
-    || (stop && restatedIn([...turn.texts, ...last], denied));
+    || (stop && restatedIn([...turn.texts, ...last], turn.deniedAt));
   if (ok) return null;
   markDenied(dir, input);
   log(dir, { ts: new Date().toISOString(), session: input.session_id || null, event, verdict: 'block' }, env);
