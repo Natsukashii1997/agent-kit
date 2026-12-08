@@ -7,7 +7,8 @@
 //   --allow-any-branch                允许不在 main 上装（只给测试和有意为之时用）
 // 改的文件：~/.claude/settings.json（permissions.deny / ask、hooks.PreToolUse、hooks.PostToolUse 里的 skill-usage、
 //          hooks.UserPromptSubmit 里的 thinking-review-nudge、首轮整理和上下文提醒、hooks.PostToolUse 里的上下文提醒、
-//          hooks.SessionStart 里的首轮整理、hooks.Stop 里的收尾按钮框兜底 wrapup-guard）、
+//          hooks.SessionStart 里的首轮整理、hooks.Stop 里的收尾按钮框兜底 wrapup-guard 和先复述再动手的收尾补查 restate-guard，
+//          hooks.UserPromptSubmit 里还有 restate-guard 的开工提醒）、
 //          ~/.codex/hooks.json（hooks.PreToolUse）、~/.codex/rules/agent-kit.rules。
 // 首轮整理钩子（#65）的真实配置放状态目录 session-organize-once/config.json，不进仓库；没有时从旧位置迁移或拷示例，已有的不覆盖。
 // 上下文提醒钩子（#105）同样：配置和提醒记录放状态目录 context-handoff/，没有时从 ~/.claude/hooks/context-handoff/ 迁移。
@@ -164,11 +165,12 @@ export function ourStopGroups(tool, node = stableNode(), base = KIT) {
 }
 
 // 去掉某个事件下已有的 agent-kit hook（别人的 hook 原样保留），再按需加上新的
-export function mergeHooks(config, groups, { remove = false, event = 'PreToolUse' } = {}) {
+// mine 默认是 isOurHook（命令里出现 hooks/<已知文件名> 就算自己的，旧安装位置也靠它认出来）；只清某一条旧挂载时传更窄的判断
+export function mergeHooks(config, groups, { remove = false, event = 'PreToolUse', mine = isOurHook } = {}) {
   const out = structuredClone(config || {});
   out.hooks ||= {};
   const kept = (out.hooks[event] || [])
-    .map(g => ({ ...g, hooks: (g.hooks || []).filter(h => !isOurHook(h)) }))
+    .map(g => ({ ...g, hooks: (g.hooks || []).filter(h => !mine(h)) }))
     .filter(g => g.hooks.length);
   out.hooks[event] = remove ? kept : [...kept, ...groups];
   if (!out.hooks[event].length) delete out.hooks[event];
@@ -632,8 +634,11 @@ function install(argv, home, env) {
     after = mergeHooks(after, ourPromptGroups('claude', stableNode(), runtime), { remove, event: 'UserPromptSubmit' });
     after = mergeHooks(after, ourStartGroups('claude', stablePython(), runtime), { remove, event: 'SessionStart' });
     after = mergeHooks(after, ourStopGroups('claude', stableNode(), runtime), { remove, event: 'Stop' });
-    // 第一版 restate-guard 挂过 MessageDisplay，改设计后不再挂：重装时把旧的清掉（只清不加）
-    after = mergeHooks(after, [], { remove: true, event: 'MessageDisplay' });
+    // 第一版 restate-guard 挂过 MessageDisplay，改设计后不再挂：重装时把旧的清掉（只清不加）。
+    // 只认脚本是 runtime 副本的那一条，别处同名的 hooks/restate-guard.mjs 不动（#262 审查 P2-04）
+    // 只认脚本是 runtime 副本那一条（node 路径可能随升级变过，不比）
+    const legacyRestate = `"${path.join(runtime, 'hooks', 'restate-guard.mjs')}"`;
+    after = mergeHooks(after, [], { remove: true, event: 'MessageDisplay', mine: h => typeof h.command === 'string' && h.command.endsWith(legacyRestate) });
     plan.push(`Claude Code：${file}`);
     if (!remove) plan.push(`  ${ensureOrganizeConfig(sd, home)}`, `  ${ensureHandoffConfig(sd, home)}`);
     if (remove) {

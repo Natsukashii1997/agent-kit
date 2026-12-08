@@ -106,7 +106,9 @@ test('Stop：不是常浩亲手发的一轮不查；只看本轮，上一轮写�
   assert.equal(stop([{ type: 'user', origin: { kind: 'task-notification' }, message: { content: 'done' } }, said('收到')]), null);
   assert.equal(stop([owner('一', 'p1'), said(RESTATED), ...tool('a'), owner('二', 'p'), said('好的')])?.decision, 'block', '上一轮写过不算这一轮');
   assert.equal(stop([owner('上一轮', 'pold'), said('好的')]), null, '按 prompt_id 找不到本轮开头那条：不拿上一轮凑数，放行');
-  assert.equal(stop([owner('上一轮', 'pold'), said('好的')], { prompt_id: undefined })?.decision, 'block', '输入里没有 prompt_id 时看最近一轮');
+  assert.equal(stop([owner('上一轮', 'pold'), said('好的')], { prompt_id: undefined }), null, '输入里没有 prompt_id：判不了本轮是谁开的，放行，不退回最近一轮（审查 P2-03）');
+  assert.equal(stop([owner('一', 'p1'), said('好的')], { prompt_id: '' }), null);
+  assert.equal(stop([{ type: 'user', message: { content: '旧记录没有 promptId' } }, said('好的')], { prompt_id: undefined }), null, '记录里的用户消息也没有 promptId：两边都是 undefined 不能当成对上了');
 });
 
 test('isMeta 提醒、压缩摘要不算新一轮', () => {

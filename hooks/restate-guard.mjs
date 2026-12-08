@@ -87,13 +87,13 @@ export function promptFromOwner(prompt) {
 const parseRecord = line => (line.includes('"user"') || line.includes('"text"') ? parseJson(line) : null);
 
 // 会话记录里本轮的情况：{ owner, texts（本轮助手文字，按顺序） }。
-// 有 promptId 时按它找本轮开头那条用户消息（记录里的 promptId 和钩子输入的 prompt_id 是同一个），不拿最近一条凑数。找不到返回 null
-export function turnState(records, promptId = null) {
+// 按 promptId 找本轮开头那条用户消息（记录里的 promptId 和钩子输入的 prompt_id 是同一个），不拿最近一条凑数。找不到返回 null
+export function turnState(records, promptId) {
   let start = -1;
   for (let i = records.length - 1; i >= 0; i--) {
     const d = records[i];
     if (d?.type !== 'user' || !isTurnStart(d)) continue;
-    if (promptId && d.promptId !== promptId) continue;
+    if (d.promptId !== promptId) continue;
     start = i;
     break;
   }
@@ -144,8 +144,10 @@ export function run(input, env = process.env) {
   }
   if (event !== 'Stop' || input.stop_hook_active) return null;
   if (!input.transcript_path || !fs.existsSync(input.transcript_path)) return null;
+  // Stop 输入实测带 prompt_id；缺了就判不了本轮是谁开的（记录落后时最近一条可能是上一轮），放行，不拿最近一条凑数（#262 审查 P2-03）
+  if (!input.prompt_id) return null;
   let turn = null;
-  readBackward(input.transcript_path, parseRecord, records => (turn = turnState(records, input.prompt_id || null)) !== null);
+  readBackward(input.transcript_path, parseRecord, records => (turn = turnState(records, input.prompt_id)) !== null);
   if (!turn || !turn.owner) return null;
   // 记录是异步写的、最后一条可能还没写进去：把输入里的最后一条一起看
   if ([...turn.texts, String(input.last_assistant_message || '')].some(hasRestatement)) return null;

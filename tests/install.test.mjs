@@ -169,12 +169,13 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   const legacy = JSON.parse(fs.readFileSync(settings, 'utf8'));
   const legacyHook = { hooks: [{ type: 'command', command: `"/n" "${path.join(state, 'runtime', 'hooks', 'restate-guard.mjs')}"`, timeout: 10 }] };
   legacy.hooks.PreToolUse.push(legacyHook);
-  legacy.hooks.MessageDisplay = [legacyHook, { hooks: [{ type: 'command', command: 'my-own-display.sh' }] }];
+  const lookalike = { hooks: [{ type: 'command', command: '"/n" "/other-project/hooks/restate-guard.mjs"' }] };
+  legacy.hooks.MessageDisplay = [legacyHook, { hooks: [{ type: 'command', command: 'my-own-display.sh' }] }, lookalike];
   fs.writeFileSync(settings, JSON.stringify(legacy));
   assert.equal(quiet(() => main(args(['--apply']), home, env)), 0, '带着旧版挂载重装');
   const upgraded = JSON.parse(fs.readFileSync(settings, 'utf8'));
   assert.ok(!JSON.stringify(upgraded.hooks.PreToolUse).includes('restate-guard'));
-  assert.deepEqual(upgraded.hooks.MessageDisplay, [{ hooks: [{ type: 'command', command: 'my-own-display.sh' }] }], '旧版挂在 MessageDisplay 的清掉，别人的留着');
+  assert.deepEqual(upgraded.hooks.MessageDisplay, [{ hooks: [{ type: 'command', command: 'my-own-display.sh' }] }, lookalike], '旧版挂在 MessageDisplay 的清掉，别人的留着，同名不同路径的也留着（审查 P2-04）');
   delete upgraded.hooks.MessageDisplay;
   assert.deepEqual(upgraded, after);
   fs.writeFileSync(settings, JSON.stringify(after));
