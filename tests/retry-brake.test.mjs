@@ -123,6 +123,8 @@ test('codeOnly：字符串换成 S、注释去掉，文件打开模式这类短�
   assert.equal(codeOnly('console.log(/writeFileSync/g)', 'node'), 'console.log(R)', 'JavaScript 正则字面量换成 R（#255 审查 P1-02 第 5 轮）');
   assert.equal(codeOnly('x.match(/[/]fs.rm/)', 'node'), 'x.match(R)', '字符类里的 / 不算收尾');
   assert.equal(codeOnly('y = a / b / c', 'node'), 'y = a / b / c', '除号原样留下');
+  assert.equal(codeOnly('console.log(await /writeFileSync/.test(x))', 'node'), 'console.log(await R.test(x))', 'await 后面是正则（#255 审查 P2-05）');
+  assert.equal(bashWrites(`node -e 'const fs = require("fs"); const x = {} / fs.writeFileSync("a", "b") / 2'`), true, '} 后面的 / 是除号，真写入要认出来');
   assert.equal(codeOnly('s = \'\'\'it\'s "w"\'\'\'\nx = 1', 'python3'), 's = S\nx = 1');
 });
 

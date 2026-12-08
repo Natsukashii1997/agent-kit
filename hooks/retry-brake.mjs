@@ -42,7 +42,8 @@ const SHELLS = /^(?:bash|sh|zsh)$/;
 const SCRIPT_WRITES = /write_text|write_bytes|\bopen\([^)]*['"][wax]b?\+?['"]|\bshutil\.(?:copy\w*|move|rmtree|make_archive|unpack_archive|chown)\(|\bos\.(?:rename|replace|remove|unlink|makedirs|mkdir|rmdir)|\bPath\([^)]*\)\.(?:unlink|mkdir|rename|touch)|writeFileSync|appendFileSync|\bwriteFile\(|\bappendFile\(|\bfs\.(?:rm|rmSync|unlink|unlinkSync|rename|renameSync|mkdir|mkdirSync|cp|cpSync|copyFile|copyFileSync)\b|createWriteStream/;
 const HASH_COMMENT = /^(?:python[\d.]*|ruby|perl)$/;
 const MODE = /^[rwaxbt+]{1,3}$/;
-const REGEX_BEFORE = /(?:^|[(,=:[!&|?{};+\-*%<>~^]|\b(?:return|typeof|in|of|case|delete|void|throw|new))$/;
+// } 不算：`{} / fs.writeFileSync(...) / 2` 是除号，当成正则会漏认真写入；块后面紧跟正则的写法少见，漏认只是少拦（#255 审查 P2-05）
+const REGEX_BEFORE = /(?:^|[(,=:[!&|?{;+\-*%<>~^]|\b(?:return|typeof|in|of|case|delete|void|throw|new|await|yield))$/;
 
 // 只留真正会执行的代码，再拿 SCRIPT_WRITES 去认（#255 审查 P1-02 第 4 轮：print("write_text")、console.log("writeFileSync") 不是写文件）：
 // 字符串换成 S，注释去掉；像文件打开模式的短字符串（'w'、'ab'）原样留下，open(p, 'w') 才认得出。
