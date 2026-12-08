@@ -110,6 +110,8 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.equal(after.hooks.Stop.length, 2, '收尾按钮框兜底（#150）、先复述再动手（#261）');
   assert.ok(after.hooks.Stop[0].hooks[0].command.endsWith(`${path.join(state, 'runtime', 'hooks', 'wrapup-guard.mjs')}"`), after.hooks.Stop[0].hooks[0].command);
   assert.ok(after.hooks.Stop[1].hooks[0].command.endsWith(`${path.join(state, 'runtime', 'hooks', 'restate-guard.mjs')}"`));
+  assert.equal(after.hooks.MessageDisplay.length, 1, '先复述再动手按 prompt_id 记文字（#262 审查 P1-02）');
+  assert.ok(after.hooks.MessageDisplay[0].hooks[0].command.endsWith(`${path.join(state, 'runtime', 'hooks', 'restate-guard.mjs')}"`));
   assert.equal(after.hooks.SessionStart[0].matcher, 'startup|fork');
   assert.deepEqual(after.hooks.SessionStart[0].hooks, [promptOrganize]);
   assert.equal(promptOrganize.timeout, 5);

@@ -1,26 +1,44 @@
 // 先复述再动手（只装 Claude Code，agent-kit#261）：全局第 13 节，回常浩亲手发的每条消息，答复第一段固定写
-// 「我的理解」「三问」两项，写完接着做、不停下等确认。常浩 2026-12-08 定「这个写死」，所以由机器查：
-//   PreToolUse：这一轮是常浩亲手发的消息开的头，而本轮还没有哪段助手文字同时写了这两项，就拒绝这次调用，
-//     让模型先写复述再动手（同一条回复里文字在工具调用前面就算写过）。
-//   Stop：这一轮整轮都没写（纯问答没调工具时 PreToolUse 管不到），拦一次；stop_hook_active 时放行。
+// 「我的理解」「三问」两项，写完接着做、不停下等确认。常浩 2026-12-08 定「这个写死」，所以由机器查。
+//
+// 三个事件：
+//   MessageDisplay：助手文字显示时，按 session_id + prompt_id 把这条消息的文字记进状态目录（不拦，只记）。
+//   PreToolUse：这一轮是常浩亲手发的消息开的头，而本轮第一段助手文字不是以这两项开头，就拒绝这次调用。
+//     被拒过一次后，后面另起一段以这两项开头的也算（不然补写永远过不去）；没被拒过时后面补的不算。
+//   Stop：整轮都没写（纯问答没调工具），拦一次；stop_hook_active 时放行。
+// 文字从哪看：状态目录里 MessageDisplay 记下的（实测在 PreToolUse 前约 60ms 触发、带同一个 prompt_id），
+//   和会话记录里的（会话记录异步写、可能落后，见 Claude Code 钩子文档「Common input fields」；实测 PreToolUse 时
+//   这次调用本身还没写进记录，但它前面的文字已经在）。两边任一边看到就算写了；Stop 另看输入里的 last_assistant_message。
 // 「常浩亲手发的」：桌面输入框（origin.kind=human，旧记录没有 origin 的按真人算）和驿窗侧栏里他打的字；
 //   驿窗转来的 ChatGPT 审查回信、接力出错通知、别的 agent 经驿窗发来的话，应用代发的事件、后台任务通知、
 //   claude -p 和定时任务（entrypoint=sdk-cli）都不算（口径同 session-retro 的 claude_channel）。
-// 会话记录是异步写的：PreToolUse 先等这次调用的 tool_use_id 出现在记录里（最多 WAIT_MS），等不到就放行并记「判不了」；
-//   Stop 先看输入里的 last_assistant_message。所以这是尽力检查，不是绝对保证（#262 审查 P1-02）。
-// 只读会话记录，不调模型、不外发。出任何错都静默放行。状态目录里有 restate-guard.off 就整个不查。
-// AGENT_KIT_NO_LOG=1 不写记录（记录只有时间、会话、事件和结论，不写正文）。
+// 不调模型、不外发。出任何错都静默放行。状态目录里有 restate-guard.off 就整个不查。
+// AGENT_KIT_NO_LOG=1 不写记录（记录只有时间、会话、事件和结论；状态文件里有助手文字，只留最近 10 轮，仅本人可读）。
 import fs from 'node:fs';
 import path from 'node:path';
 import { isEntry, isTurnStart, parseJson, readBackward, readStdin, stateDir } from './lib/common.mjs';
 
 export const OFF_FILE = 'restate-guard.off';
 export const LOG_FILE = 'restate-guard.jsonl';
-// 一段文字开头就是「我的理解：」（允许前面有空白、加粗、引用号），之后 1500 字内有「三问：」，三问后面有 ①②③（或分行的 1. 2. 3.）。
-// 先写结论、末尾再补两个标题的不算（#262 审查 P1-01）。只查格式和位置，复述得对不对机器判不了
+export const STATE_DIR = 'restate-guard';
+export const MARK = '先复述再动手（全局第 13 节';
+const KEEP_PROMPTS = 10;
+
+// 格式和位置（#262 审查 P1-01）：答复的第一段开头就是「我的理解：」（允许空白、加粗、引用号）；「三问：」在第一段里，
+// 或者是紧接着的第二段的开头；①②③（或分行的 1. 2. 3.）都在「三问」所在的那一段里。复述得对不对机器判不了
 const LEAD = /^\s*(?:[>#*\-•]\s*)*我的理解\**\s*[：:]/;
 const THREE = /三问\**\s*[：:]/;
+const THREE_LEAD = /^\s*(?:[>#*\-•]\s*)*三问\**\s*[：:]/;
 const ITEMS = /①[\s\S]*②[\s\S]*③|(?:^|\n)\s*1[.、．][\s\S]*\n\s*2[.、．][\s\S]*\n\s*3[.、．]/;
+
+export function hasRestatement(text) {
+  const paras = String(text || '').split(/\n[ \t]*\n/);
+  if (!LEAD.test(paras[0] || '')) return false;
+  const at = paras[0].search(THREE);
+  const block = at >= 0 ? paras[0].slice(at) : THREE_LEAD.test(paras[1] || '') ? paras[1] : '';
+  return ITEMS.test(block);
+}
+
 // 驿窗侧栏这一路里不是常浩打的
 const HUD_RELAY = /^(?:ChatGPT 对「|驿窗接力「[^」]*」出错|\[Agent HUD · 来自 )/;
 const HUD_WRAPPER = /^The agent-hud plugin sent a message:\n([\s\S]*?)\n\nThis is how Claude Code surfaces/;
@@ -28,7 +46,12 @@ const HUD_WRAPPER = /^The agent-hud plugin sent a message:\n([\s\S]*?)\n\nThis i
 function userText(d) {
   const c = d.message?.content;
   if (typeof c === 'string') return c;
-  return Array.isArray(c) ? c.filter(x => x?.type === 'text').map(x => x.text || '').join('\n') : '';
+  if (!Array.isArray(c)) return '';
+  return c.map(x => {
+    if (x?.type === 'text') return x.text || '';
+    if (x?.type === 'tool_result') return typeof x.content === 'string' ? x.content : (Array.isArray(x.content) ? x.content : []).map(y => y?.text || '').join('\n');
+    return '';
+  }).join('\n');
 }
 
 // 这一轮的开头是不是常浩亲手发的
@@ -47,18 +70,17 @@ export function ownerOpened(d) {
   return d.turnOrigin === undefined || d.turnOrigin === 'human';
 }
 
-export function hasRestatement(text) {
-  const t = String(text || '');
-  if (!LEAD.test(t)) return false;
-  const head = t.slice(0, 1500);
-  const at = head.search(THREE);
-  return at >= 0 && ITEMS.test(t.slice(at, at + 1500));
+// 按顺序给出的若干段助手文字（和本轮被拒过没有）判断写没写：第一段以两项开头；或被拒过之后某段以两项开头
+export function restatedIn(texts, denied = false) {
+  const list = texts.map(t => String(t || '')).filter(t => t.trim());
+  if (!list.length) return false;
+  if (hasRestatement(list[0])) return true;
+  return denied && list.slice(1).some(hasRestatement);
 }
 
 const parseRecord = line => (line.includes('"user"') || line.includes('"text"') ? parseJson(line) : null);
 
-// 本轮的情况：{ owner: 开头是常浩亲手发的, restated: 本轮已有一段助手文字以这两项开头 }；找不到开头返回 null。
-// 认本轮任何一段，不只认第一段：被拦过一次后模型新写的复述在后面，只认第一段就永远过不去
+// 会话记录里本轮的情况：{ owner, texts（本轮助手文字，按顺序）, denied（本轮被本钩子拒过） }；找不到开头返回 null
 export function turnState(records) {
   let start = -1;
   for (let i = records.length - 1; i >= 0; i--) {
@@ -68,12 +90,66 @@ export function turnState(records) {
     }
   }
   if (start < 0) return null;
-  let restated = false;
+  const texts = [];
+  let denied = false;
   for (const d of records.slice(start + 1)) {
-    if (!d || d.isSidechain || d.type !== 'assistant') continue;
-    for (const x of d.message?.content || []) if (x?.type === 'text' && hasRestatement(x.text || '')) restated = true;
+    if (!d || d.isSidechain) continue;
+    if (d.type === 'assistant') {
+      for (const x of d.message?.content || []) if (x?.type === 'text' && x.text?.trim()) texts.push(x.text);
+    } else if (d.type === 'user' && userText(d).includes(MARK)) {
+      denied = true;
+    }
   }
-  return { owner: ownerOpened(records[start]), restated };
+  return { owner: ownerOpened(records[start]), texts, denied };
+}
+
+// ---- 状态目录：<state>/restate-guard/<session>.json = { prompts: { <prompt_id>: { msgs: [{ id, text }], denied, t } } }
+const safe = s => String(s || '').replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 120);
+const stateFile = (dir, session) => path.join(dir, STATE_DIR, `${safe(session)}.json`);
+
+export function loadState(dir, session) {
+  try {
+    const j = JSON.parse(fs.readFileSync(stateFile(dir, session), 'utf8'));
+    return j && j.prompts && typeof j.prompts === 'object' ? j : { prompts: {} };
+  } catch {
+    return { prompts: {} };
+  }
+}
+
+function saveState(dir, session, state) {
+  const file = stateFile(dir, session);
+  const keep = Object.entries(state.prompts).sort((a, b) => (b[1].t || 0) - (a[1].t || 0)).slice(0, KEEP_PROMPTS);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ prompts: Object.fromEntries(keep) }), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+function promptEntry(state, promptId) {
+  return (state.prompts[promptId] ||= { msgs: [], denied: false, t: Date.now() });
+}
+
+// MessageDisplay：把这一批文字接到这条消息后面
+export function recordDisplay(dir, input) {
+  if (!input.session_id || !input.prompt_id || !input.message_id || typeof input.delta !== 'string') return;
+  const state = loadState(dir, input.session_id);
+  const entry = promptEntry(state, input.prompt_id);
+  let msg = entry.msgs.find(m => m.id === input.message_id);
+  if (!msg) entry.msgs.push((msg = { id: input.message_id, text: '' }));
+  msg.text += input.delta;
+  entry.t = Date.now();
+  saveState(dir, input.session_id, state);
+}
+
+function markDenied(dir, input) {
+  if (!input.session_id || !input.prompt_id) return;
+  try {
+    const state = loadState(dir, input.session_id);
+    const entry = promptEntry(state, input.prompt_id);
+    entry.denied = true;
+    entry.t = Date.now();
+    saveState(dir, input.session_id, state);
+  } catch {}
 }
 
 function log(dir, entry, env) {
@@ -85,65 +161,38 @@ function log(dir, entry, env) {
 }
 
 const REASON = [
-  '先复述再动手（全局第 13 节，agent-kit#261）：这一轮是常浩亲手发的消息，答复第一段要先写这两项，再调用工具或往下写：',
+  `${MARK}，agent-kit#261）：这一轮是常浩亲手发的消息，答复第一段要先写这两项，再调用工具或往下写：`,
   '**我的理解**：用你自己的话说他要的结果、要解决的问题、怎样算做到',
   '**三问**：① 目标还是手段：… ② 原因还是症状：… ③ 更值得解决的问题：…（没有写「没有」）',
-  '写完接着做，不停下等他确认。小事每项一句即可。',
+  '另起一段，以这两项开头写，写完接着做，不停下等他确认。小事每项一句即可。',
 ].join('\n');
 
-export const WAIT_MS = 3000;
-const waitMs = env => {
-  const n = Number(env.AGENT_KIT_RESTATE_WAIT_MS);
-  return Number.isFinite(n) && n >= 0 ? n : WAIT_MS;
-};
-const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-
-// 会话记录末尾 4 MB 里出现了这段文字没有；每 100 毫秒看一次，最多等 ms 毫秒
-export function waitFor(file, needle, ms) {
-  const deadline = Date.now() + ms;
-  for (;;) {
-    try {
-      const fd = fs.openSync(file, 'r');
-      try {
-        const size = fs.fstatSync(fd).size;
-        const len = Math.min(size, 4 * 1024 * 1024);
-        const buf = Buffer.alloc(len);
-        fs.readSync(fd, buf, 0, len, size - len);
-        if (buf.includes(needle)) return true;
-      } finally {
-        fs.closeSync(fd);
-      }
-    } catch {}
-    if (Date.now() >= deadline) return false;
-    pause(100);
-  }
-}
-
 export function run(input, env = process.env) {
-  if (!input?.transcript_path) return null;
+  if (!input) return null;
   const dir = stateDir(env);
   if (fs.existsSync(path.join(dir, OFF_FILE))) return null;
-  if (!fs.existsSync(input.transcript_path)) return null;
-  const stop = input.hook_event_name === 'Stop';
-  if (stop && input.stop_hook_active) return null;
-  // Stop 时最后一条消息可能还没写进记录，先看 Stop 输入里的
-  if (stop && hasRestatement(String(input.last_assistant_message || ''))) return null;
-  const event = stop ? 'Stop' : 'PreToolUse';
-  // 会话记录是异步写的，可能落后于对话（Claude Code 钩子文档「Common input fields」）。PreToolUse 先等这次调用的
-  // tool_use_id 出现在记录里：同一条回复里文字写在工具调用前面（本机会话记录里观察到的顺序，文档没写这个保证），
-  // 它出现了，前面的文字和这一轮的开头也都在了。等不到就判不了，放行并记一笔，不瞎拦（#262 审查 P1-02）
-  if (!stop) {
-    if (!input.tool_use_id) return null;
-    if (!waitFor(input.transcript_path, input.tool_use_id, waitMs(env))) {
-      log(dir, { ts: new Date().toISOString(), session: input.session_id || null, event, verdict: 'pass:transcript-lag' }, env);
-      return null;
-    }
+  const event = input.hook_event_name;
+  if (event === 'MessageDisplay') {
+    recordDisplay(dir, input);
+    return null;
   }
-  let state = null;
-  readBackward(input.transcript_path, parseRecord, records => (state = turnState(records)) !== null);
-  if (!state?.owner || state.restated) return null;
+  if (!input.transcript_path || !fs.existsSync(input.transcript_path)) return null;
+  const stop = event === 'Stop';
+  if (stop && input.stop_hook_active) return null;
+  let turn = null;
+  readBackward(input.transcript_path, parseRecord, records => (turn = turnState(records)) !== null);
+  if (!turn?.owner) return null;
+  const shown = input.prompt_id ? loadState(dir, input.session_id).prompts[input.prompt_id] : null;
+  const denied = turn.denied || Boolean(shown?.denied);
+  const last = stop ? [String(input.last_assistant_message || '')] : [];
+  const ok = restatedIn((shown?.msgs || []).map(m => m.text), denied)
+    || restatedIn(turn.texts, denied)
+    // Stop 时记录可能还没写到最后一条：把最后一条接在记录里的文字后面再判一次（记录里还没文字时它就是第一段）
+    || (stop && restatedIn([...turn.texts, ...last], denied));
+  if (ok) return null;
+  markDenied(dir, input);
   log(dir, { ts: new Date().toISOString(), session: input.session_id || null, event, verdict: 'block' }, env);
-  if (stop) return { decision: 'block', reason: `${REASON}\n这一轮已经答完却没写：把这两项补在答复最前面，再把答复原样重发一遍。` };
+  if (stop) return { decision: 'block', reason: `${REASON}\n这一轮已经答完却没写：另起一段把这两项写在最前面，再把答复原样重发一遍。` };
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: REASON } };
 }
 
