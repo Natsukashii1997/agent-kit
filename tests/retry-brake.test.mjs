@@ -78,6 +78,8 @@ test('外部工具报的不是工具状态（找不到、参数不对）：换�
   const nf = 'Resource not found';
   const recs = [user('x'), fail(GH, { query: 'A' }, nf), fail(GH, { query: 'B' }, nf), fail(GH, { query: 'C' }, nf)];
   assert.equal(hitOf(recs, GH, { query: 'D' }), null);
+  const down = 'Service temporarily unavailable';
+  assert.equal(hitOf([user('x'), fail(GH, { query: 'A' }, down), fail(GH, { query: 'B' }, down), fail(GH, { query: 'C' }, down)], GH, { query: 'D' })?.count, 3, '明确的工具暂时不可用照样归并');
   const noHits = 'No results for this query. Try again with a broader search.';
   assert.equal(hitOf([user('x'), fail(GH, { query: 'A' }, noHits), fail(GH, { query: 'B' }, noHits), fail(GH, { query: 'C' }, noHits)], GH, { query: 'D' }), null, '「try again」不算工具状态（#255 审查 P2-01 第 3 轮）');
   const same = [user('x'), fail(GH, { query: 'A' }, nf), fail(GH, { query: 'A' }, nf), fail(GH, { query: 'A' }, nf)];
@@ -98,7 +100,7 @@ test('其间成功改过文件：重新计数', () => {
 });
 
 test('Bash 只读命令不重置计数（#255 P1-02）', () => {
-  for (const command of ['ls > /dev/null', 'ls 2>/dev/null', 'ls >/dev/null 2>&1', "grep -R 'git commit' docs/", 'cat x.js | grep foo', 'echo "a > b"', "python3 -c 'print(1)'", 'git status', 'git -C /x log --oneline', 'git diff > /dev/null', "node -e 'console.log(1)'", 'npm test', 'curl -s https://x.example/health', "python3 -c 'print(1 > 0)'", 'node -e "console.log([1].map(x => x))"', "python3 - <<'PY'\nprint(len([x for x in range(3) if x > 1]))\nPY", "bash -c 'ls > /dev/null'", "node -e 'const s = \"a > b\"; console.log(s)'", "python3 -c 'import sys; sys.stdout.write(\"hello\")'", "node -e 'process.stdout.write(\"hello\")'", "python3 -c 'import shutil; print(shutil.disk_usage(\".\"))'", "python3 -c 'import json,sys; json.dump({},sys.stdout)'", "python3 -c 'print(\"write_text\")'", "node -e 'console.log(\"writeFileSync\")'", "python3 -c 'print(\"os.remove\")'", "python3 -c 'print(\"open(\'x\', \'w\')\")'", "python3 - <<'PY'\n# os.remove(x)\nprint(1)\nPY", "node -e '// fs.writeFileSync\nconsole.log(1)'"]) {
+  for (const command of ['ls > /dev/null', 'ls 2>/dev/null', 'ls >/dev/null 2>&1', "grep -R 'git commit' docs/", 'cat x.js | grep foo', 'echo "a > b"', "python3 -c 'print(1)'", 'git status', 'git -C /x log --oneline', 'git diff > /dev/null', "node -e 'console.log(1)'", 'npm test', 'curl -s https://x.example/health', "python3 -c 'print(1 > 0)'", 'node -e "console.log([1].map(x => x))"', "python3 - <<'PY'\nprint(len([x for x in range(3) if x > 1]))\nPY", "bash -c 'ls > /dev/null'", "node -e 'const s = \"a > b\"; console.log(s)'", "python3 -c 'import sys; sys.stdout.write(\"hello\")'", "node -e 'process.stdout.write(\"hello\")'", "python3 -c 'import shutil; print(shutil.disk_usage(\".\"))'", "python3 -c 'import json,sys; json.dump({},sys.stdout)'", "python3 -c 'print(\"write_text\")'", "node -e 'console.log(\"writeFileSync\")'", "python3 -c 'print(\"os.remove\")'", "python3 -c 'print(\"open(\'x\', \'w\')\")'", "python3 - <<'PY'\n# os.remove(x)\nprint(1)\nPY", "node -e '// fs.writeFileSync\nconsole.log(1)'", "node -e 'console.log(/writeFileSync/)'", "node -e 'console.log(/write_text/.test(\"x\"))'"]) {
     assert.equal(bashWrites(command), false, command);
     assert.equal(hitOf([user('x'), fail(SHOT), fail(SHOT), bash(command), fail(SHOT)])?.count, 3, command);
   }
@@ -118,6 +120,9 @@ test('codeOnly：字符串换成 S、注释去掉，文件打开模式这类短�
   assert.equal(codeOnly('print("write_text")  # os.remove(x)', 'python3'), 'print(S)  ');
   assert.equal(codeOnly("open(p, 'w').write(s)", 'python3'), "open(p, 'w').write(s)");
   assert.equal(codeOnly('console.log(`a ${b}`) /* fs.rm */ // x', 'node'), 'console.log(S)  ');
+  assert.equal(codeOnly('console.log(/writeFileSync/g)', 'node'), 'console.log(R)', 'JavaScript 正则字面量换成 R（#255 审查 P1-02 第 5 轮）');
+  assert.equal(codeOnly('x.match(/[/]fs.rm/)', 'node'), 'x.match(R)', '字符类里的 / 不算收尾');
+  assert.equal(codeOnly('y = a / b / c', 'node'), 'y = a / b / c', '除号原样留下');
   assert.equal(codeOnly('s = \'\'\'it\'s "w"\'\'\'\nx = 1', 'python3'), 's = S\nx = 1');
 });
 

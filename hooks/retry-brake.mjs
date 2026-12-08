@@ -42,10 +42,11 @@ const SHELLS = /^(?:bash|sh|zsh)$/;
 const SCRIPT_WRITES = /write_text|write_bytes|\bopen\([^)]*['"][wax]b?\+?['"]|\bshutil\.(?:copy\w*|move|rmtree|make_archive|unpack_archive|chown)\(|\bos\.(?:rename|replace|remove|unlink|makedirs|mkdir|rmdir)|\bPath\([^)]*\)\.(?:unlink|mkdir|rename|touch)|writeFileSync|appendFileSync|\bwriteFile\(|\bappendFile\(|\bfs\.(?:rm|rmSync|unlink|unlinkSync|rename|renameSync|mkdir|mkdirSync|cp|cpSync|copyFile|copyFileSync)\b|createWriteStream/;
 const HASH_COMMENT = /^(?:python[\d.]*|ruby|perl)$/;
 const MODE = /^[rwaxbt+]{1,3}$/;
+const REGEX_BEFORE = /(?:^|[(,=:[!&|?{};+\-*%<>~^]|\b(?:return|typeof|in|of|case|delete|void|throw|new))$/;
 
 // 只留真正会执行的代码，再拿 SCRIPT_WRITES 去认（#255 审查 P1-02 第 4 轮：print("write_text")、console.log("writeFileSync") 不是写文件）：
 // 字符串换成 S，注释去掉；像文件打开模式的短字符串（'w'、'ab'）原样留下，open(p, 'w') 才认得出。
-// Python、Ruby、Perl 认 # 注释，其余认 // 和 /* */；三引号字符串、反引号模板字符串、转义都按字符串处理
+// Python、Ruby、Perl 认 # 注释，其余认 // 和 /* */ 以及 JavaScript 正则字面量（换成 R）；三引号字符串、反引号模板字符串、转义都按字符串处理
 export function codeOnly(src, base = '') {
   const s = String(src || '');
   const hash = HASH_COMMENT.test(base);
@@ -60,6 +61,25 @@ export function codeOnly(src, base = '') {
       const j = s.indexOf('*/', i + 2);
       i = j < 0 ? s.length : j + 2;
       continue;
+    }
+    // JavaScript 正则字面量：/ 前面是运算符、括号、逗号或 return 这类关键字时，是正则不是除号（#255 审查 P1-02 第 5 轮）。
+    // 一直扫到同一行里没转义、不在 [...] 里的 /，再跳过标志；同一行找不到收尾就当除号原样留下
+    if (!hash && ch === '/' && REGEX_BEFORE.test(out.trimEnd())) {
+      let j = i + 1;
+      let cls = false;
+      while (j < s.length && s[j] !== '\n' && (cls || s[j] !== '/')) {
+        if (s[j] === '\\') j++;
+        else if (s[j] === '[') cls = true;
+        else if (s[j] === ']') cls = false;
+        j++;
+      }
+      if (s[j] === '/') {
+        j++;
+        while (/[a-z]/i.test(s[j] || '')) j++;
+        out += 'R';
+        i = j;
+        continue;
+      }
     }
     if (ch === '"' || ch === "'" || ch === '`') {
       const end = ch !== '`' && s.startsWith(ch.repeat(3), i) ? ch.repeat(3) : ch;
