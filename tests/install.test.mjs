@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { branchProblem, copyRuntime, ensureHandoffConfig, ensureOrganizeConfig, isOurHook, main, mergeHooks, mergeRules, ourHookGroups, ourPromptGroups, ourStartGroups, selfTest } from '../tools/install.mjs';
+import { branchProblem, copyRuntime, installLocks, linkedSettings, realDir, RUNTIME_KEEP, releaseInstallLock, takeInstallLock, takeInstallLocks, ensureHandoffConfig, ensureOrganizeConfig, isOurHook, main, mergeHooks, mergeRules, ourHookGroups, ourPromptGroups, ourStartGroups, remindChangedAt, selfTest } from '../tools/install.mjs';
+
+// 收子进程的全部输出（#230）：等 'close'（输出流读完），不等 'exit'（进程退出时输出可能还没读完，CI 上抢锁测试丢过一次「GOT」）。
+// 报错和退出码一起收，断言失败时用 brief 带出来，进程真崩了也看得见
+const collect = c => new Promise(resolve => {
+  let out = '';
+  let err = '';
+  c.stdout?.on('data', d => (out += d));
+  c.stderr?.on('data', d => (err += d));
+  c.on('close', (code, signal) => resolve({ out: out.trim(), err: err.trim(), code, signal }));
+});
+const brief = r => `${r.out || '（空）'}${r.code ? ` 退出码 ${r.code}` : ''}${r.signal ? ` 信号 ${r.signal}` : ''}${r.err ? ` 报错：${r.err.split('\n')[0]}` : ''}`;
 
 const quiet = fn => {
   const log = console.log;
@@ -28,7 +39,7 @@ test('合并 hook：保留别人的 hook，重复安装不会叠加', () => {
   assert.equal(once.model, 'x');
   assert.deepEqual(once.hooks.Stop, start.hooks.Stop);
   assert.deepEqual(once.hooks.PreToolUse[0], theirs);
-  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 4, 'guard-git、lessons-remind、thinking-review-nudge、bash-precheck');
+  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 5, 'guard-git、lessons-remind、thinking-review-nudge、bash-precheck、retry-brake（restate-guard 不再挂 PreToolUse）');
   assert.equal(mergeHooks(start, ourHookGroups('codex', '/n')).hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 2, 'Codex 没有 thinking-review 和 bash-precheck');
   const removed = mergeHooks(once, [], { remove: true });
   assert.deepEqual(removed, start);
@@ -80,11 +91,15 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.equal(after.autoMemoryEnabled, false);
   assert.deepEqual(after.permissions.ask, ['Bash(git reset --hard *)'], '#27 起不加先问规则，原有的不动');
   assert.ok(after.permissions.deny.includes('Bash(git push --force * main)'));
-  assert.equal(after.hooks.PreToolUse.length, 4);
+  assert.equal(after.hooks.PreToolUse.length, 5);
   assert.equal(after.hooks.PreToolUse[2].matcher, 'Bash|Edit|Write|MultiEdit|NotebookEdit|ExitPlanMode');
   assert.equal(after.hooks.PreToolUse[3].matcher, 'Bash');
   assert.ok(after.hooks.PreToolUse[3].hooks[0].command.endsWith('bash-precheck.mjs"'));
-  assert.equal(after.hooks.UserPromptSubmit.length, 3, 'thinking-review-nudge、首轮整理和上下文提醒');
+  assert.equal(after.hooks.PreToolUse[4].matcher, undefined, '连败刹车所有工具都要过');
+  assert.ok(after.hooks.PreToolUse[4].hooks[0].command.endsWith('retry-brake.mjs"'));
+  assert.equal(after.hooks.PreToolUse.length, 5, '先复述再动手任何时候不在中途拦工具（常浩 2026-12-08 定）');
+  assert.ok(!JSON.stringify(after.hooks.PreToolUse).includes('restate-guard'));
+  assert.equal(after.hooks.UserPromptSubmit.length, 4, 'thinking-review-nudge、首轮整理、上下文提醒和先复述的开工提醒');
   assert.ok(after.hooks.UserPromptSubmit[0].hooks[0].command.endsWith('thinking-review-nudge.mjs"'));
   // 首轮整理（#65）：两处都指向 runtime 副本，配置和运行记录在状态目录
   const organizeDir = path.join(state, 'session-organize-once');
@@ -92,8 +107,11 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   const [promptOrganize] = after.hooks.UserPromptSubmit[1].hooks;
   assert.ok(promptOrganize.command.endsWith(organizeCmd), promptOrganize.command);
   assert.equal(after.hooks.SessionStart.length, 1);
-  assert.equal(after.hooks.Stop.length, 1, '收尾按钮框兜底（#150）');
+  assert.equal(after.hooks.Stop.length, 2, '收尾按钮框兜底（#150）、先复述再动手（#261）');
   assert.ok(after.hooks.Stop[0].hooks[0].command.endsWith(`${path.join(state, 'runtime', 'hooks', 'wrapup-guard.mjs')}"`), after.hooks.Stop[0].hooks[0].command);
+  assert.ok(after.hooks.Stop[1].hooks[0].command.endsWith(`${path.join(state, 'runtime', 'hooks', 'restate-guard.mjs')}"`));
+  assert.ok(after.hooks.UserPromptSubmit[3].hooks[0].command.endsWith(`${path.join(state, 'runtime', 'hooks', 'restate-guard.mjs')}"`));
+  assert.equal(after.hooks.MessageDisplay, undefined, '第一版挂过的 MessageDisplay 不再挂');
   assert.equal(after.hooks.SessionStart[0].matcher, 'startup|fork');
   assert.deepEqual(after.hooks.SessionStart[0].hooks, [promptOrganize]);
   assert.equal(promptOrganize.timeout, 5);
@@ -102,7 +120,7 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.ok(!fs.existsSync(path.join(state, 'runtime', 'hooks', 'session-organize-once', '__pycache__')));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(organizeDir, 'config.json'), 'utf8')), JSON.parse(fs.readFileSync(new URL('../config/session-organize-once.example.json', import.meta.url), 'utf8')), '没有旧配置时拷示例');
   const cmds = after.hooks.PreToolUse.flatMap(g => g.hooks);
-  assert.ok(cmds.every(h => h.command.includes(path.join(state, 'runtime', 'hooks')) && h.timeout === 10));
+  assert.ok(cmds.every(h => h.command.includes(path.join(state, 'runtime', 'hooks')) && h.timeout === (h.command.includes('guard-git.mjs') ? 30 : 10)), '合并前核对要读 PR、重算改动，guard-git 给 30 秒');
   assert.ok(fs.existsSync(path.join(state, 'runtime', 'LESSONS.md')));
   assert.ok(fs.existsSync(path.join(state, 'runtime', 'hooks', 'lib', 'common.mjs')));
   assert.equal(fs.readdirSync(path.dirname(settings)).filter(f => f.includes('bak')).length, 0, '备份不留在 ~/.claude 里');
@@ -118,7 +136,7 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.match(guard.stdout, /"deny"/);
   const nudge = spawnSync('/bin/sh', ['-c', after.hooks.UserPromptSubmit[0].hooks[0].command], { input: JSON.stringify({ session_id: 's', hook_event_name: 'UserPromptSubmit', prompt: '这个思维评审一下' }), encoding: 'utf8', env: { ...process.env, ...env } });
   assert.match(nudge.stdout, /thinking-review/);
-  const precheck = spawnSync('/bin/sh', ['-c', cmds.at(-1).command], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'cd /x && rm -f "$O"/*.zip' } }), encoding: 'utf8', env: { ...process.env, ...env, AGENT_KIT_NO_LOG: '1' } });
+  const precheck = spawnSync('/bin/sh', ['-c', cmds.find(c => c.command.includes('bash-precheck.mjs')).command], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'cd /x && rm -f "$O"/*.zip' } }), encoding: 'utf8', env: { ...process.env, ...env, AGENT_KIT_NO_LOG: '1' } });
   assert.match(precheck.stdout, /"deny"/);
   // 首轮整理照设置里的命令原样跑：新会话先登记，首条消息再注入整理规则
   const desktop = { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CODE_HOST_SESSION_ID: 'local_test-1', CLAUDE_CODE_SESSION_ATTENDED: '1' };
@@ -138,8 +156,29 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   const transcript = path.join(home, 't.jsonl');
   fs.writeFileSync(transcript, `${JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 600000 } } })}\n`);
   const reminded = spawnSync('/bin/sh', ['-c', postHandoff.command], { input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 'h-1', transcript_path: transcript }), encoding: 'utf8' });
-  assert.match(reminded.stdout, /交接卡是唯一的开始入口/);
+  assert.match(reminded.stdout, /会话自己启动，不等常浩点「开始」/);
   assert.equal(fs.readdirSync(path.join(handoffDir, 'state')).length, 1, '提醒记录写在状态目录');
+
+  // 先复述的开工提醒照设置里的命令原样跑：常浩的消息注入提醒，驿窗转来的 ChatGPT 回信不注入
+  const restateCmd = after.hooks.UserPromptSubmit[3].hooks[0].command;
+  const remind = prompt => spawnSync('/bin/sh', ['-c', restateCmd], { input: JSON.stringify({ session_id: 's', hook_event_name: 'UserPromptSubmit', prompt }), encoding: 'utf8', env: { ...process.env, ...env, AGENT_KIT_NO_LOG: '1' } });
+  assert.match(remind('改个按钮').stdout, /additionalContext[\s\S]*我的理解/);
+  assert.equal(remind('ChatGPT 对「x」的审核意见（第 2 轮）').stdout, '');
+
+  // 第一版把 restate-guard 挂在 PreToolUse 和 MessageDisplay 上：重装要清掉，且不动别人的 hook
+  const legacy = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  const legacyHook = { hooks: [{ type: 'command', command: `"/n" "${path.join(state, 'runtime', 'hooks', 'restate-guard.mjs')}"`, timeout: 10 }] };
+  legacy.hooks.PreToolUse.push(legacyHook);
+  const lookalike = { hooks: [{ type: 'command', command: '"/n" "/other-project/hooks/restate-guard.mjs"' }] };
+  legacy.hooks.MessageDisplay = [legacyHook, { hooks: [{ type: 'command', command: 'my-own-display.sh' }] }, lookalike];
+  fs.writeFileSync(settings, JSON.stringify(legacy));
+  assert.equal(quiet(() => main(args(['--apply']), home, env)), 0, '带着旧版挂载重装');
+  const upgraded = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  assert.ok(!JSON.stringify(upgraded.hooks.PreToolUse).includes('restate-guard'));
+  assert.deepEqual(upgraded.hooks.MessageDisplay, [{ hooks: [{ type: 'command', command: 'my-own-display.sh' }] }, lookalike], '旧版挂在 MessageDisplay 的清掉，别人的留着，同名不同路径的也留着（审查 P2-04）');
+  delete upgraded.hooks.MessageDisplay;
+  assert.deepEqual(upgraded, after);
+  fs.writeFileSync(settings, JSON.stringify(after));
 
   assert.equal(quiet(() => main(args(['--apply']), home, env)), 0, '重复安装');
   assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), after, '重复安装不改设置');
@@ -150,7 +189,10 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.ok(fs.existsSync(path.join(handoffDir, 'config.json')), '卸载不删上下文提醒配置');
   assert.ok(!fs.existsSync(path.join(home, '.codex', 'rules', 'agent-kit.rules')));
   assert.deepEqual(fs.readdirSync(path.join(home, '.codex', 'rules')), [], '规则目录里不留备份');
-  assert.ok(!fs.existsSync(path.join(state, 'runtime')));
+  // 共用 git 钩子留着：各仓库的转发还指着它，删了那些仓库连普通提交都会被拦下（#141 审查）
+  assert.deepEqual(fs.readdirSync(path.join(state, 'runtime')), ['git-hooks']);
+  assert.ok(fs.existsSync(path.join(state, 'runtime', 'git-hooks', 'pre-push')));
+  assert.ok(!fs.readdirSync(state).some(f => /^runtime\.(new|old)-/.test(f)), '重装用的临时目录不留下');
   assert.ok(!fs.existsSync(path.join(state, 'install-manifest.json')));
 });
 
@@ -265,10 +307,35 @@ test('复制 hook 副本：仓库路径里有点开头的目录（如 .claude/wo
   fs.writeFileSync(path.join(kit, 'hooks', 'session-organize-once', 'session_organize_once.py'), '');
   fs.writeFileSync(path.join(kit, 'hooks', 'session-organize-once', '__pycache__', 'x.pyc'), '');
   fs.writeFileSync(path.join(kit, 'LESSONS.md'), '');
+  // 共用 git 钩子（#133）：整份复制，入口不管原来有没有可执行位都给上
+  fs.mkdirSync(path.join(kit, 'git-hooks', 'forward'), { recursive: true });
+  for (const f of ['pre-push', 'commit-msg', 'forward/pre-push', 'forward/commit-msg', 'pre-push.mjs']) fs.writeFileSync(path.join(kit, 'git-hooks', f), '', { mode: 0o644 });
+  fs.writeFileSync(path.join(kit, 'git-hooks', '.DS_Store'), '');
   const dest = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ak-rt-')), 'runtime');
   copyRuntime(dest, kit);
   assert.deepEqual(fs.readdirSync(path.join(dest, 'hooks'), { recursive: true }).sort(), ['guard-git.mjs', 'lib', 'lib/common.mjs', 'session-organize-once', 'session-organize-once/session_organize_once.py']);
   assert.ok(fs.existsSync(path.join(dest, 'LESSONS.md')));
+  assert.deepEqual(fs.readdirSync(path.join(dest, 'git-hooks'), { recursive: true }).sort(), ['commit-msg', 'forward', 'forward/commit-msg', 'forward/pre-push', 'pre-push', 'pre-push.mjs']);
+  for (const f of ['pre-push', 'commit-msg', 'forward/pre-push', 'forward/commit-msg']) assert.equal(fs.statSync(path.join(dest, 'git-hooks', f)).mode & 0o777, 0o755, f);
+});
+
+test('坑提醒规则的变化时间（#133）：LESSONS.md 或 lessons-remind.mjs 和已装副本不同才更新，相同就沿用', () => {
+  const kit = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-kit-'));
+  const runtime = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-rt-'));
+  for (const root of [kit, runtime]) {
+    fs.mkdirSync(path.join(root, 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'LESSONS.md'), '- 触发：`/tmp/`\n');
+    fs.writeFileSync(path.join(root, 'hooks', 'lessons-remind.mjs'), 'v1');
+  }
+  const now = '2026-11-27T10:00:00.000Z';
+  assert.equal(remindChangedAt(runtime, { remindChangedAt: '2026-11-21T09:00:00.000Z', installedAt: '2026-11-26T00:00:00.000Z' }, now, kit), '2026-11-21T09:00:00.000Z', '没变就沿用');
+  assert.equal(remindChangedAt(runtime, { installedAt: '2026-11-26T00:00:00.000Z' }, now, kit), '2026-11-26T00:00:00.000Z', '旧记录没有这一项，退回上次安装时间');
+  fs.writeFileSync(path.join(kit, 'LESSONS.md'), '- 触发：无\n');
+  assert.equal(remindChangedAt(runtime, { remindChangedAt: '2026-11-21T09:00:00.000Z' }, now, kit), now, 'LESSONS 变了');
+  fs.writeFileSync(path.join(kit, 'LESSONS.md'), '- 触发：`/tmp/`\n');
+  fs.writeFileSync(path.join(kit, 'hooks', 'lessons-remind.mjs'), 'v2');
+  assert.equal(remindChangedAt(runtime, { remindChangedAt: '2026-11-21T09:00:00.000Z' }, now, kit), now, '提醒钩子变了');
+  assert.equal(remindChangedAt(path.join(runtime, '没有'), {}, now, kit), now, '第一次装');
 });
 
 test('上下文提醒（#105）：旧路径条目重装时换成 runtime 副本；配置和提醒记录从旧位置迁移，已有的不覆盖、旧目录不删', () => {
@@ -321,4 +388,378 @@ test('上下文提醒配置：没有旧位置时拷示例；预览不写', () =>
   assert.ok(!fs.existsSync(dest), '预览不写');
   ensureHandoffConfig(sd, home, { write: true });
   assert.equal(fs.readFileSync(dest, 'utf8'), fs.readFileSync(new URL('../config/context-handoff.example.json', import.meta.url), 'utf8'));
+});
+
+// 一份最小的 agent-kit：copyRuntime 要的 hooks/、LESSONS.md、git-hooks/（入口里写着版本号，方便看换没换上）
+function miniKit(version) {
+  const kit = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-kit-'));
+  fs.mkdirSync(path.join(kit, 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(kit, 'hooks', 'guard-git.mjs'), version);
+  fs.writeFileSync(path.join(kit, 'LESSONS.md'), version);
+  fs.mkdirSync(path.join(kit, 'git-hooks', 'forward'), { recursive: true });
+  for (const f of ['pre-push', 'commit-msg', 'forward/pre-push', 'forward/commit-msg']) fs.writeFileSync(path.join(kit, 'git-hooks', f), `#!/bin/sh\n# ${version}\n`);
+  fs.writeFileSync(path.join(kit, 'git-hooks', 'pre-push.mjs'), version);
+  return kit;
+}
+
+test('运行目录换版本（#141 审查 P1-01）：旧装法的真目录换成符号链接；再装只换链接；拷到一半失败不动旧版本；旧版本只留最近两份', () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-state-'));
+  const runtime = path.join(state, 'runtime');
+  // 旧装法留下的真目录
+  fs.mkdirSync(path.join(runtime, 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(runtime, 'LESSONS.md'), 'legacy');
+  copyRuntime(runtime, miniKit('v1'));
+  assert.ok(fs.lstatSync(runtime).isSymbolicLink(), '换成符号链接');
+  assert.equal(fs.readFileSync(path.join(runtime, 'LESSONS.md'), 'utf8'), 'v1');
+  assert.ok(fs.readdirSync(`${runtime}-versions`).some(f => f.startsWith('legacy-')), '旧目录挪进 runtime-versions 当上一版');
+  assert.equal(fs.statSync(path.join(runtime, 'git-hooks', 'pre-push')).mode & 0o777, 0o755);
+
+  // 上次安装被杀留下的临时链接，下次装时清掉
+  fs.symlinkSync('runtime-versions/没有', `${runtime}.link-99999`);
+  copyRuntime(runtime, miniKit('v2'));
+  assert.equal(fs.readFileSync(path.join(runtime, 'git-hooks', 'pre-push.mjs'), 'utf8'), 'v2');
+  assert.ok(!fs.readdirSync(state).some(f => f.includes('.link-')), '临时链接清掉了');
+
+  // 拷到一半失败（这份 kit 缺 forward/commit-msg，给可执行位时抛错）：runtime 还指着 v2，拷了一半的目录清掉
+  const before = fs.readdirSync(`${runtime}-versions`).sort();
+  const broken = miniKit('v3');
+  fs.rmSync(path.join(broken, 'git-hooks', 'forward', 'commit-msg'));
+  assert.throws(() => copyRuntime(runtime, broken));
+  assert.throws(() => copyRuntime(runtime, broken), '连着失败两次');
+  assert.equal(fs.readFileSync(path.join(runtime, 'git-hooks', 'pre-push.mjs'), 'utf8'), 'v2');
+  assert.deepEqual(fs.readdirSync(`${runtime}-versions`).sort(), before, '没留下拷了一半的目录');
+  // 就算留下了（比如被 kill -9）：没有完成标记，不占旧版本的名额，切换前那一版（v2）一定留着（#141 审查 P2-06）
+  const v2 = fs.readlinkSync(runtime);
+  for (const n of ['半截a', '半截b']) fs.mkdirSync(path.join(`${runtime}-versions`, n));
+  copyRuntime(runtime, miniKit('v3ok'));
+  assert.ok(fs.existsSync(path.join(state, v2, 'LESSONS.md')), '上一版 v2 还在');
+  assert.ok(!fs.readdirSync(`${runtime}-versions`).some(f => f.startsWith('半截')), '没完成标记的删掉');
+
+  for (const v of ['v4', 'v5', 'v6']) copyRuntime(runtime, miniKit(v));
+  const prevV5 = fs.readdirSync(`${runtime}-versions`).find(f => fs.existsSync(path.join(`${runtime}-versions`, f, 'LESSONS.md')) && fs.readFileSync(path.join(`${runtime}-versions`, f, 'LESSONS.md'), 'utf8') === 'v5');
+  assert.ok(prevV5, '切换前那一版 v5 留着');
+  assert.equal(fs.readFileSync(path.join(runtime, 'LESSONS.md'), 'utf8'), 'v6');
+  assert.equal(fs.readdirSync(`${runtime}-versions`).length, RUNTIME_KEEP + 1, '当前一份加最近两份旧的');
+});
+
+test('运行目录换版本时一直有人在读（#141 审查 P1-01）：连换 30 次，读的一方一次都没碰到缺文件', async () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-state-'));
+  const runtime = path.join(state, 'runtime');
+  copyRuntime(runtime, miniKit('v0'));
+  // 和各仓库的转发一样：[ -x .../git-hooks/pre-push ]，再读一份实现文件
+  const reader = spawn('sh', ['-c', 'echo READY; n=0; while :; do n=$((n+1)); [ -x "$R/git-hooks/pre-push" ] && [ -f "$R/git-hooks/pre-push.mjs" ] && [ -f "$R/LESSONS.md" ] || echo "MISSING $n"; [ -f "$R.stop" ] && { echo "DONE $n"; exit 0; }; done'], { env: { ...process.env, R: runtime } });
+  let out = '';
+  reader.stdout.on('data', d => (out += d));
+  const done = new Promise(resolve => reader.on('close', resolve)); // 等输出读完再查 DONE（#230）
+  // 等读的一方真的跑起来再开始换；等待只看它的输出，不设和机器快慢挂钩的短时限（G-30）
+  while (!out.includes('READY')) await new Promise(r => setTimeout(r, 20));
+  const kits = Array.from({ length: 30 }, (_, i) => miniKit(`v${i + 1}`));
+  for (const kit of kits) copyRuntime(runtime, kit);
+  fs.writeFileSync(`${runtime}.stop`, '');
+  await done;
+  assert.doesNotMatch(out, /MISSING/, out.slice(0, 500));
+  assert.match(out, /DONE \d+/);
+  assert.equal(fs.readFileSync(path.join(runtime, 'LESSONS.md'), 'utf8'), 'v30');
+});
+
+test('安装锁（#141 审查 P1-01、P1-04）：有人在装就拒绝、什么都不写；持锁进程不在了也不自动回收，说清楚让人删；放锁只放自己的', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
+  const state = path.join(home, 'state');
+  const env = { AGENT_KIT_STATE_DIR: state };
+  const mine = takeInstallLock(state, process.pid);
+  assert.ok(mine.token);
+  assert.deepEqual(takeInstallLock(state, process.pid), { holder: process.pid, alive: true, complete: true }, '第二个拿不到');
+  assert.deepEqual(fs.readdirSync(path.join(state, 'install.lock')).sort(), ['pid', 'token'], '锁里只有进程号和口令，没有临时文件');
+  let err = '';
+  const log = console.error;
+  console.error = m => (err += m);
+  try {
+    assert.equal(main(['--apply', '--allow-any-branch'], home, env), 1, '本进程持着锁：当成另一个安装在跑');
+  } finally {
+    console.error = log;
+  }
+  assert.match(err, /另一个安装正在跑（进程 \d+）/);
+  assert.ok(!fs.existsSync(path.join(home, '.claude', 'settings.json')));
+  assert.ok(!fs.existsSync(path.join(state, 'runtime')));
+  releaseInstallLock(state, '别人的口令');
+  assert.ok(fs.existsSync(path.join(state, 'install.lock')), '口令不对不放');
+  releaseInstallLock(state, mine.token);
+  assert.ok(!fs.existsSync(path.join(state, 'install.lock')));
+
+  // 上次被杀留下的锁：不自动回收，拒装并说怎么删
+  fs.mkdirSync(path.join(state, 'install.lock'));
+  fs.writeFileSync(path.join(state, 'install.lock', 'pid'), '99999999');
+  fs.writeFileSync(path.join(state, 'install.lock', 'token'), '上次的口令');
+  err = '';
+  console.error = m => (err += m);
+  try {
+    assert.equal(main(['--apply', '--allow-any-branch'], home, env), 1);
+  } finally {
+    console.error = log;
+  }
+  assert.match(err, /记的进程 99999999 已经不在.*删掉这个目录/);
+  assert.ok(fs.existsSync(path.join(state, 'install.lock')), '旧锁原样留着');
+  fs.rmSync(path.join(state, 'install.lock'), { recursive: true });
+  assert.equal(quiet(() => main(['--apply', '--allow-any-branch'], home, env)), 0);
+  assert.ok(fs.lstatSync(path.join(state, 'runtime')).isSymbolicLink());
+  assert.ok(!fs.existsSync(path.join(state, 'install.lock')), '装完放开锁');
+});
+
+test('安装锁（#141 第 3 轮审查 P1-04）：锁目录已在就拿不到，空的、只写了一半的也一样，不会被替换；拒装并说清楚', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
+  const state = path.join(home, 'state');
+  const lock = path.join(state, 'install.lock');
+  // 旧版安装器「先 mkdir 再写进程号」的那一下：锁目录是空的
+  fs.mkdirSync(lock, { recursive: true });
+  const before = fs.statSync(lock).ino;
+  assert.deepEqual(takeInstallLock(state), { holder: 0, alive: false, complete: false });
+  assert.equal(fs.statSync(lock).ino, before, '空锁目录原样留着，没被换掉');
+  assert.deepEqual(fs.readdirSync(lock), [], '也没往别人的锁里写东西');
+  // 只写了进程号、还没写口令（持锁进程还活着）：照样拿不到
+  fs.writeFileSync(path.join(lock, 'pid'), String(process.pid));
+  assert.deepEqual(takeInstallLock(state), { holder: process.pid, alive: true, complete: false });
+  fs.rmSync(path.join(lock, 'pid'));
+  let err = '';
+  const log = console.error;
+  console.error = m => (err += m);
+  try {
+    assert.equal(main(['--apply', '--allow-any-branch'], home, { AGENT_KIT_STATE_DIR: state }), 1);
+  } finally {
+    console.error = log;
+  }
+  assert.match(err, /里面还没写完.*删掉这个目录/);
+  assert.ok(!fs.existsSync(path.join(home, '.claude', 'settings.json')), '什么都没写');
+});
+
+test('安装锁的范围（#141 审查 P1-04）：要写的地方各一把——Claude 设置、Codex 设置和规则目录（含自定义 CODEX_HOME）、状态目录；取真实路径，不跟 AGENT_KIT_STATE_DIR、XDG_STATE_HOME 变', () => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-')));
+  const a = path.join(home, 'state-a');
+  const n = 'agent-kit-install.lock';
+  const claude = { dir: path.join(home, '.claude'), name: n };
+  const codex = { dir: path.join(home, '.codex'), name: n };
+  const rules = { dir: path.join(home, '.codex', 'rules'), name: n };
+  assert.deepEqual(installLocks(home, { AGENT_KIT_STATE_DIR: a }, {}, 'darwin'), [claude, codex, rules, { dir: a, name: 'install.lock' }]);
+  assert.deepEqual(installLocks(home, {}, {}, 'darwin').map(l => l.dir), [claude.dir, codex.dir, rules.dir, path.join(home, 'Library', 'Application Support', 'agent-kit')]);
+  // Linux 上 XDG_STATE_HOME 只改状态目录那把，Claude、Codex 那几把不变
+  const x = path.join(home, 'xdg-a');
+  assert.deepEqual(installLocks(home, { XDG_STATE_HOME: x }, {}, 'linux'), [claude, codex, rules, { dir: path.join(x, 'agent-kit'), name: 'install.lock' }]);
+  // 自定义 CODEX_HOME 在 home 外面：锁加在它那里
+  const shared = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ak-codex-')));
+  assert.ok(installLocks(home, { CODEX_HOME: shared }, {}, 'darwin').some(l => l.dir === shared));
+  // --only claude 不写 Codex，不锁它
+  assert.ok(!installLocks(home, {}, { codex: false }, 'darwin').some(l => l.dir.startsWith(codex.dir)));
+  // 走符号链接得到的路径和真实路径算同一把，不会拿两次把自己挡住
+  const alias = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ak-alias-')), 'h');
+  fs.symlinkSync(home, alias);
+  assert.deepEqual(installLocks(alias, { AGENT_KIT_STATE_DIR: a }, {}, 'darwin'), installLocks(home, { AGENT_KIT_STATE_DIR: a }, {}, 'darwin'));
+});
+
+test('设置文件是符号链接就拒装（#141 审查 P1-04）：settings.json、hooks.json、agent-kit.rules 本身是链接（绝对、相对、指向不存在的位置、套在目录链接里），什么都不写；--only 只查要装的那边', () => {
+  const tryMain = (home, env, extra = []) => {
+    let err = '';
+    const log = console.error;
+    console.error = m => (err += m);
+    try {
+      return { code: main(['--apply', '--allow-any-branch', ...extra], home, env), err };
+    } finally {
+      console.error = log;
+    }
+  };
+  const mk = p => fs.mkdirSync(p, { recursive: true });
+  const cases = {
+    'settings.json 绝对链接': (h, s) => { mk(path.join(h, '.claude')); fs.writeFileSync(path.join(s, 'settings.json'), '{}\n'); fs.symlinkSync(path.join(s, 'settings.json'), path.join(h, '.claude', 'settings.json')); return 'claude'; },
+    'hooks.json 相对链接': (h, s) => { mk(path.join(h, '.codex')); fs.writeFileSync(path.join(s, 'hooks.json'), '{}\n'); fs.symlinkSync(path.relative(path.join(h, '.codex'), path.join(s, 'hooks.json')), path.join(h, '.codex', 'hooks.json')); return 'codex'; },
+    'agent-kit.rules 指向还不存在的文件': (h, s) => { mk(path.join(h, '.codex', 'rules')); fs.symlinkSync(path.join(s, 'agent-kit.rules'), path.join(h, '.codex', 'rules', 'agent-kit.rules')); return 'codex'; },
+    // 上一轮审查复现的组合：rules 目录是链接，里面的 agent-kit.rules 又是相对链接
+    'rules 目录链接里套相对文件链接': (h, s) => { mk(path.join(h, '.codex')); mk(path.join(s, 'rules')); mk(path.join(s, 'real')); fs.symlinkSync(path.join(s, 'rules'), path.join(h, '.codex', 'rules')); try { fs.symlinkSync('../real/agent-kit.rules', path.join(s, 'rules', 'agent-kit.rules')); } catch {} return 'codex'; },
+  };
+  for (const [label, link] of Object.entries(cases)) {
+    const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-shared-'));
+    const h = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
+    const side = link(h, shared);
+    const env = { AGENT_KIT_STATE_DIR: path.join(h, 'state') };
+    assert.ok(linkedSettings(h, env).length, label);
+    const snap = () => fs.readdirSync(shared, { recursive: true }).sort().map(f => [f, fs.statSync(path.join(shared, f), { throwIfNoEntry: false })?.isFile() ? fs.readFileSync(path.join(shared, f), 'utf8') : null]);
+    const before = snap();
+    const r = tryMain(h, env);
+    assert.equal(r.code, 1, label);
+    assert.match(r.err, /设置文件是符号链接，安装不支持/, label);
+    assert.ok(!fs.existsSync(path.join(h, 'state')), `${label}：没拿锁、没写运行目录`);
+    assert.deepEqual(snap(), before, `${label}：链接指向的位置一点没动`);
+    // --only 另一边：不查这一边的链接
+    const otherSide = side === 'claude' ? 'codex' : 'claude';
+    assert.deepEqual(linkedSettings(h, env, { claude: otherSide === 'claude', codex: otherSide === 'codex' }), [], `${label}：--only ${otherSide} 不查`);
+  }
+});
+
+test('上级目录是符号链接照常装（#141 审查 P1-04）：两个 home 的 rules 目录或 CODEX_HOME 链到同一处，锁加在真实目录上，第一个持锁时第二个拒装', () => {
+  const tryMain = (home, env) => {
+    let err = '';
+    const log = console.error;
+    console.error = m => (err += m);
+    try {
+      return { code: main(['--apply', '--allow-any-branch'], home, env), err };
+    } finally {
+      console.error = log;
+    }
+  };
+  const mk = p => fs.mkdirSync(p, { recursive: true });
+  const cases = {
+    'rules 目录链到同一个目录': (h, s) => { mk(path.join(h, '.codex')); mk(path.join(s, 'rules')); fs.symlinkSync(path.join(s, 'rules'), path.join(h, '.codex', 'rules')); return path.join(s, 'rules'); },
+    '.codex 相对链接到同一个目录': (h, s) => { mk(path.join(s, 'codex')); fs.symlinkSync(path.relative(h, path.join(s, 'codex')), path.join(h, '.codex')); return path.join(s, 'codex'); },
+  };
+  for (const [label, link] of Object.entries(cases)) {
+    const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-shared-'));
+    const [h1, h2] = [0, 1].map(() => fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-')));
+    let target;
+    for (const h of [h1, h2]) target = link(h, shared);
+    const env = h => ({ AGENT_KIT_STATE_DIR: path.join(h, 'state') });
+    assert.ok(installLocks(h1, env(h1)).some(l => l.dir === fs.realpathSync(target)), `${label}：锁加在共享位置`);
+    const held = takeInstallLocks(installLocks(h1, env(h1)));
+    assert.ok(held.got, label);
+    const before = fs.readdirSync(target).sort();
+    const r = tryMain(h2, env(h2));
+    assert.equal(r.code, 1, label);
+    assert.match(r.err, /另一个安装正在跑/, label);
+    assert.deepEqual(fs.readdirSync(target).sort(), before, `${label}：共享目录没被第二个安装写`);
+    assert.ok(!fs.existsSync(path.join(h2, 'state', 'runtime')), `${label}：第二个安装没进写入阶段`);
+    for (const g of held.got) releaseInstallLock(g.dir, g.token, g.name);
+  }
+});
+
+test('CODEX_HOME 就是 ~/.claude（#141 审查）：两边锁落在同一个目录、只拿一次，自己不挡自己', () => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-')));
+  const env = { CODEX_HOME: path.join(home, '.claude'), AGENT_KIT_STATE_DIR: path.join(home, 'state') };
+  const locks = installLocks(home, env, {}, 'darwin');
+  assert.equal(locks.filter(l => l.dir === path.join(home, '.claude')).length, 1);
+  const held = takeInstallLocks(locks);
+  assert.ok(held.got);
+  for (const g of held.got) releaseInstallLock(g.dir, g.token, g.name);
+});
+
+test('realDir：目录链接取真实路径，还没建的接在最近的已存在上级后面，半路是悬空链接就报错', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ak-rw-')));
+  fs.mkdirSync(path.join(root, 'real'));
+  fs.symlinkSync(path.join(root, 'real'), path.join(root, 'dirlink'));
+  assert.equal(realDir(path.join(root, 'dirlink')), path.join(root, 'real'), '目录是链接');
+  fs.symlinkSync('real', path.join(root, 'rel'));
+  assert.equal(realDir(path.join(root, 'rel', 'sub')), path.join(root, 'real', 'sub'), '相对目录链接、下面还没建');
+  assert.equal(realDir(path.join(root, 'no', 'such')), path.join(root, 'no', 'such'), '上级还没建');
+  fs.symlinkSync(path.join(root, 'gone'), path.join(root, 'dangling'));
+  assert.throws(() => realDir(path.join(root, 'dangling', 'rules')), /指向不存在位置的符号链接/);
+});
+
+test('安装锁的范围（#141 审查 P1-04）：同一 home 换状态目录或 XDG_STATE_HOME、不同 home 共用 CODEX_HOME 或状态目录，都拿不到；拿不齐时已拿的放掉、什么都不写', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-codex-'));
+  const lockFiles = () => [home, other, shared].flatMap(h => spawnSync('find', [h, '-name', '*install.lock'], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean));
+  const tryMain = env => {
+    let err = '';
+    const log = console.error;
+    console.error = m => (err += m);
+    try {
+      return { code: main(['--apply', '--allow-any-branch'], home, env), err };
+    } finally {
+      console.error = log;
+    }
+  };
+  const cases = [
+    ['同一 home，AGENT_KIT_STATE_DIR 不同', () => takeInstallLocks(installLocks(home, { AGENT_KIT_STATE_DIR: path.join(home, 'a') })), { AGENT_KIT_STATE_DIR: path.join(home, 'b') }],
+    ['不同 home，共用 CODEX_HOME', () => takeInstallLocks(installLocks(other, { CODEX_HOME: shared, AGENT_KIT_STATE_DIR: path.join(other, 's') })), { CODEX_HOME: shared, AGENT_KIT_STATE_DIR: path.join(home, 's') }],
+    ['不同 home，共用状态目录', () => takeInstallLocks(installLocks(other, { AGENT_KIT_STATE_DIR: path.join(shared, 'state') })), { AGENT_KIT_STATE_DIR: path.join(shared, 'state') }],
+  ];
+  for (const [label, hold, env] of cases) {
+    const held = hold();
+    assert.ok(held.got, label);
+    const before = lockFiles();
+    const r = tryMain(env);
+    assert.equal(r.code, 1, label);
+    assert.match(r.err, /另一个安装正在跑/, label);
+    assert.deepEqual(lockFiles(), before, `${label}：没拿齐，已拿的放掉了`);
+    assert.ok(!fs.existsSync(path.join(home, '.claude', 'settings.json')), `${label}：什么都没写`);
+    for (const g of held.got) releaseInstallLock(g.dir, g.token, g.name);
+    assert.deepEqual(lockFiles(), [], label);
+  }
+  // Linux：同一 home、XDG_STATE_HOME 不同（main 用当前平台，这里直接比两组锁）
+  const heldX = takeInstallLocks(installLocks(home, { XDG_STATE_HOME: path.join(home, 'xa') }, {}, 'linux'));
+  const r = takeInstallLocks(installLocks(home, { XDG_STATE_HOME: path.join(home, 'xb') }, {}, 'linux'));
+  assert.ok(!r.got);
+  assert.equal(r.dir, path.join(fs.realpathSync(home), '.claude'));
+  for (const g of heldX.got) releaseInstallLock(g.dir, g.token, g.name);
+});
+
+test('安装锁并发（#141 审查 P1-04）：20 个进程同一 home、各用不同 XDG_STATE_HOME 抢，或 20 个进程不同 home、共用 CODEX_HOME 抢，各只有一个拿到', async () => {
+  const url = new URL('../tools/install.mjs', import.meta.url).href;
+  const code = `const m = await import(${JSON.stringify(url)}); const [h, e, p] = JSON.parse(process.argv[1]); const r = m.takeInstallLocks(m.installLocks(h, e, {}, p)); console.log(r.got ? 'GOT' : 'NO');`;
+  const race = args => Promise.all(args.map(a => collect(spawn(process.execPath, ['--input-type=module', '-e', code, JSON.stringify(a)]))));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
+  const xdg = await race(Array.from({ length: 20 }, (_, i) => [home, { XDG_STATE_HOME: path.join(home, `xdg-${i}`) }, 'linux']));
+  assert.equal(xdg.filter(r => r.out === 'GOT').length, 1, xdg.map(brief).join(' / '));
+  assert.equal(xdg.filter(r => r.out === 'NO').length, 19, xdg.map(brief).join(' / '));
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-codex-'));
+  const homes = Array.from({ length: 20 }, () => fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-')));
+  const cx = await race(homes.map(h => [h, { CODEX_HOME: shared, AGENT_KIT_STATE_DIR: path.join(h, 'state') }, 'darwin']));
+  assert.equal(cx.filter(r => r.out === 'GOT').length, 1, cx.map(brief).join(' / '));
+  assert.equal(cx.filter(r => r.out === 'NO').length, 19, cx.map(brief).join(' / '));
+});
+
+test('安装锁并发（#141 审查 P1-04）：20 个进程同时抢一把锁，只有一个拿到', async () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-state-'));
+  const url = new URL('../tools/install.mjs', import.meta.url).href;
+  const code = `const { takeInstallLock } = await import(${JSON.stringify(url)}); const r = takeInstallLock(process.argv[1]); console.log(r.token ? 'GOT' : 'NO');`;
+  const results = await Promise.all(Array.from({ length: 20 }, () => collect(spawn(process.execPath, ['--input-type=module', '-e', code, state]))));
+  assert.equal(results.filter(r => r.out === 'GOT').length, 1, results.map(brief).join(' / '));
+  assert.equal(results.filter(r => r.out === 'NO').length, 19, results.map(brief).join(' / '));
+});
+
+test('安装前核对版本（#141 审查 P1-03）：本地 main 和 GitHub 上的一致才装；有没推送的提交、落后、连不上、安装器有改动、git status 失败都拒绝', () => {
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-branch-'));
+  const origin = path.join(root, 'origin.git');
+  const kit = path.join(root, 'kit');
+  const other = path.join(root, 'other');
+  const git = (dir, ...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env });
+  spawnSync('git', ['init', '-q', '--bare', '-b', 'main', origin], { env });
+  spawnSync('git', ['clone', '-q', origin, kit], { env });
+  git(kit, 'checkout', '-q', '-b', 'main');
+  fs.mkdirSync(path.join(kit, 'tools'));
+  fs.writeFileSync(path.join(kit, 'tools', 'install.mjs'), 'v1');
+  git(kit, 'add', '-A');
+  git(kit, 'commit', '-q', '-m', 'v1');
+  git(kit, 'push', '-q', 'origin', 'main');
+  const check = (g = args => spawnSync('git', ['-C', kit, ...args], { encoding: 'utf8', env })) => branchProblem(kit, g);
+  assert.equal(check(), null, '和远端一致');
+
+  fs.writeFileSync(path.join(kit, 'tools', 'install.mjs'), 'v1 改了没提交');
+  assert.match(check(), /tools\/.*有没提交的改动/);
+  git(kit, 'checkout', '-q', '--', '.');
+
+  git(kit, 'commit', '-q', '--allow-empty', '-m', '没推送');
+  assert.match(check(), /不一致.*没推送的提交/);
+  git(kit, 'reset', '-q', '--hard', 'origin/main');
+
+  spawnSync('git', ['clone', '-q', origin, other], { env });
+  git(other, 'commit', '-q', '--allow-empty', '-m', '远端又进了一个');
+  git(other, 'push', '-q', 'origin', 'main');
+  assert.match(check(), /不一致.*git pull --ff-only/);
+  git(kit, 'pull', '-q', '--ff-only');
+  assert.equal(check(), null);
+
+  git(kit, 'remote', 'set-url', 'origin', path.join(root, '没有这个仓库.git'));
+  assert.match(check(), /连不上 GitHub 上的 main/);
+
+  const failStatus = args => (args[0] === 'status' ? { status: 128, stdout: '', stderr: 'fatal: 坏了' } : spawnSync('git', ['-C', kit, ...args], { encoding: 'utf8', env }));
+  assert.match(check(failStatus), /git status 跑不起来（退出码 128）/);
+});
+
+test('收子进程输出等输出流读完（#230）：进程先退出、输出后到也收得到；退出码和报错带进说明', async () => {
+  // 子进程派个孙进程：等到测试看见子进程 exit 才放行写 LATE，所以一定是子进程先退出、孙进程还拿着输出管道，不靠睡多久碰运气
+  const gate = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ak-gate-')), 'go');
+  const child = spawn('sh', ['-c', `(while [ ! -f "${gate}" ]; do sleep 0.05; done; echo LATE) & exit 0`]);
+  child.on('exit', () => fs.writeFileSync(gate, ''));
+  const late = await collect(child);
+  assert.equal(late.out, 'LATE');
+  const bad = await collect(spawn(process.execPath, ['-e', "console.error('炸了\\n第二行'); process.exit(3)"]));
+  assert.equal(brief(bad), '（空） 退出码 3 报错：炸了');
 });

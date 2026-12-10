@@ -22,17 +22,32 @@ TAIL_BYTES = 4 * 1024 * 1024
 
 REMINDER = (
     "【上下文提醒】当前会话上下文约 {pct}%（{tokens:,} / {window:,} tokens），"
-    "已越过 {th}% 交接线。不要再开新的步骤：把手上这一步做到干净的断点"
+    "已越过 {th}% 交接线，建议交接，不是硬性要求。"
+    "常浩明确授权本任务无人托管的：不交接、不出交接卡、不另发消息告诉他，原地接着做，下面的交接步骤都不用管。"
+    "其余情况：剩下的活明显在当前上下文里做得完的，接着做完；否则不再开新的步骤，在最近的干净断点交接：把手上这一步做到干净的断点"
     "（不留改了一半的文件；项目有交接文档就先更新），然后在本轮收尾、调用 wrap_up 之前，"
-    "用 mcp__ccd_session__start_session 提出交接卡：initiation=own_initiative，"
+    "用 mcp__ccd_session__start_session 直接启动交接会话：initiation=user_asked，"
     "context=fresh，use_worktree=false（留在当前工作区和分支），"
-    "title 以「【交接】」开头，title 与 prompt 按 CLAUDE.md 第 5 节「交接卡格式」写，"
-    "然后结束本轮，即使用户要求过不中途停下。"
-    "交接卡是唯一的开始入口：本轮 wrap_up 只写 recap，不带 ask 和 actions，"
-    "不放「开始」「切到新会话」这类按钮，也不问要不要切过去；别的待定事项写进正文「下一步」。"
-    "最终答复第一句写明「上下文已到约 {pct}%，建议切到新会话，点交接卡上的 Start 开始」。"
-    "若本会话已提出过仍未处理的交接卡，不重复提出。"
+    "title 以「【交接】」开头，title 与 prompt 按下面的「交接卡格式」写，"
+    "启动后结束本轮。"
+    "会话自己启动，不等常浩点「开始」：启动本身不放「开始」类按钮；同一轮若还有别的要常浩回话的事，wrap_up 照常带 ask 和 actions。"
+    "最终答复第一句按实际结果写：启动成功写「上下文已到约 {pct}%，已自动启动新会话接着做」；"
+    "工具报错（启动失败）就不要写这句，改用同一工具出一张待点击的交接卡（initiation=own_initiative，其余相同，不再重试自动启动），"
+    "第一句写「上下文已到约 {pct}%，自动启动失败，请回复「开始」或点交接卡上的 Start」，状态〔等你操作〕，下一步写「回复『开始』」，"
+    "这张卡只代替「开始」那一个按钮：同一轮还有别的要常浩回的事，仍要带 ask 和 actions；出卡也失败就按实际结果写〔受阻〕，要他回话的照常带按钮框。"
+    "若本会话已经启动过交接会话，不重复启动。"
 )
+# 交接卡格式和接手开工规则（瘦身 B 节从全局第 5 节搬来），原文附在提醒后面；读不到就指路
+FORMAT = HERE / "交接卡格式.md"
+FORMAT_MISSING = "（没读到交接卡格式文件 {path}，请先读 agent-kit hooks/context-handoff/交接卡格式.md 再出卡。）"
+
+
+def reminder_text(**kw):
+    try:
+        fmt = FORMAT.read_text(encoding="utf-8")
+    except OSError:
+        fmt = FORMAT_MISSING.format(path=FORMAT)
+    return REMINDER.format(**kw) + "\n\n" + fmt
 
 
 def context_tokens(transcript: Path):
@@ -82,7 +97,7 @@ def main(argv=None):
         marker.write_text(json.dumps(sorted(set(done) | set(due))))
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": event["hook_event_name"],
-            "additionalContext": REMINDER.format(
+            "additionalContext": reminder_text(
                 pct=round(ratio * 100), tokens=tokens, window=window, th=round(th * 100)),
         }}, ensure_ascii=False))
     except Exception:
