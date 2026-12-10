@@ -71,6 +71,11 @@ test('条件、循环、括号、&& 串里的 cd 之后强推：两边目录都�
     `cd ${feat} | cat; git push -f`,
     `echo x | cd ${feat}; git push -f`,
     `cd ${feat} & git push -f`,
+    // |& 也是管道；放到后台的是整串，不只最后一条（#270 审查第 3 轮）
+    `echo x |& cd ${feat}\ngit push -f`,
+    `cd ${feat} |& cat\ngit push -f`,
+    `cd ${feat} && ls & git push -f`,
+    `cd ${feat} && ls &\ngit push -f`,
   ])
     assert.ok(denied(cmd, opts(main)), cmd);
   // 反过来：本来在功能分支上，条件里 cd 到了 main
@@ -102,6 +107,9 @@ test('条件、循环、括号、&& 串里的 cd 之后强推：两边目录都�
     `git fetch && cd ${feat} && git push -f`,
     `git fetch &&\n  cd ${feat} &&\n  git push -f`,
     `(cd ${feat} && git push -f)`,
+    `cd ${feat} && git push -f &`,
+    `cd ${feat} && ls | cat; git push -f`, // 管道只管后一条，cd 还在当前 shell
+    `cd ${feat} && ls 2>&1 | cat; git push -f`,
     `for i in 1 2; do cd ${feat}; git push -f; done`,
     `if x; then cd ${feat}; git push -f; fi`,
   ])

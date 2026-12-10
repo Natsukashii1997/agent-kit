@@ -21,10 +21,10 @@ import { closeOf, flow, isEntry, parseJson, readStdin, segments, stateDir, strip
 // 循环变量、read 读进来的没有能推出来的值，value 记 null；同一个变量赋过几次，取离 rm 最近的一次；unset 过的当没赋过。
 // sure：这次赋值肯定执行了，而且带得出来。在循环、条件、括号里赋的，跟在 &&、||、| 后面赋的都不算
 // （Claude Code 2.1.335 实测也一律不认）。单引号里的 $ 是普通字符，记 literal，不再往下推。
-// 根本留不下来的不记，当没赋过：命令前面的临时赋值（D=/a env true），管道第一段和后台里的（D=/a | cat、D=/a &）。
+// 根本留不下来的不记，当没赋过：命令前面的临时赋值（D=/a env true），管道第一段和放到后台的整串里的（D=/a | cat、D=/a && ls &）。
 function assignedBefore(events, index) {
   const names = new Map();
-  for (const { type, seg, op, next, depth } of events.slice(0, index)) {
+  for (const { type, seg, op, next, bg, depth } of events.slice(0, index)) {
     if (type !== 'cmd') continue;
     const sure = depth === 0 && !['&&', '||', '|'].includes(op);
     // $( … ) 里有空格、路径里有转义的空格（Application\ Support），先换成一个词，免得后半截被当成赋值后面跟着的命令
@@ -39,7 +39,7 @@ function assignedBefore(events, index) {
     if (cmd[0] === 'read') for (const w of cmd.slice(1)) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(w)) names.set(w, { value: null, sure });
     const isAssign = w => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w);
     const temporary = !declares && t.some(w => !isAssign(w) && !/^\d*[<>]/.test(w));
-    if (temporary || next === '|' || next === '&') continue;
+    if (temporary || next === '|' || bg) continue;
     for (const w of t) {
       const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(w);
       if (!m) continue;

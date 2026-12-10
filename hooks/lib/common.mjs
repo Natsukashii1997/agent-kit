@@ -76,6 +76,7 @@ const CLOSERS = new Set(['fi', 'done']);
 
 // 同样切段，另外交出每一段在哪一层：{ type: 'cmd', seg, op, depth } 和 { type: 'open' | 'branch' | 'close', kind }。
 // op 是这一段前面的分隔符（开头是空串），next 是后面的（结尾是空串）；kind 是 '('、'{'、'ctl'（if / for / while / until）或 'case'。
+// `|&` 就是管道，op / next 一律记成 `|`。bg：这一段所在的整串（a && b || c &）放到后台跑，里面改的目录和变量带不出来。
 // branch 是换到另一个分支：else、elif，和 case 的每个 `模式)`。through 表示上一个分支以 ;& 或 ;;& 结尾，会接着往下跑。
 // 在一层里面执行的命令不一定真执行过：循环可能一次不跑，条件可能不成立，子 shell 里改的变量和目录不带出来（#270 审查 P1-01、P1-02）。
 export function flow(command) {
@@ -86,13 +87,18 @@ export function flow(command) {
   let last = null; // 刚交出的那一段，等着填 next
   let pattern = false; // 在 case 里、正等着下一个 `模式)`
   let through = false;
+  let list = []; // 当前这一串 && || | 里的命令，遇到 & 整串算后台
+  const lists = [];
   const open = kind => {
     stack.push(kind);
+    lists.push(list);
+    list = [];
     events.push({ type: 'open', kind });
   };
   const close = kind => {
     if (stack.at(-1) !== kind) return; // 没配对的括号：不当成收尾
     stack.pop();
+    list = lists.pop();
     // 出了 case，外面要么不是 case，要么正在某个分支里：都不在等模式
     if (kind === 'case') [pattern, through] = [false, false];
     events.push({ type: 'close', kind });
@@ -110,8 +116,9 @@ export function flow(command) {
     if (word === 'esac') close('case');
     if (OPENERS.has(word)) open(word === 'case' ? 'case' : 'ctl');
     if (word === 'case') [pattern, through] = [true, false];
-    last = { type: 'cmd', seg, op, next: '', depth: stack.length };
+    last = { type: 'cmd', seg, op, next: '', bg: false, depth: stack.length };
     events.push(last);
+    list.push(last);
     return true;
   };
   let cur = '';
@@ -149,7 +156,10 @@ export function flow(command) {
       if (ch === '\n' && !flushed && ['&&', '||', '|'].includes(op)) continue; // `a &&` 换行接着写，还是同一串
       const inCase = stack.at(-1) === 'case';
       op = (ch === '|' || ch === '&') && command[i + 1] === ch ? ch + command[++i] : ch;
+      if (op === '|' && command[i + 1] === '&') i++;
       if (flushed) last.next = op;
+      if (op === '&') for (const e of list) e.bg = true;
+      if (op === '&' || op === ';' || op === '\n') list = [];
       if (inCase && ch === ';' && /[;&]/.test(command[i + 1] ?? '')) {
         // ;;、;&、;;& 结束一个分支
         const end = /^;(?:;&|;|&)/.exec(command.slice(i))[0];

@@ -179,9 +179,12 @@ test('临时赋值、管道和后台里的赋值留不下来，当没赋过（#2
     'D=/safe make build; rm -rf "$D/out"',
     'D=/safe | cat\nn=x\nrm -rf "$D/$n"',
     'D=/safe & n=x; rm -rf "$D/$n"',
+    'D=/safe |& cat\nn=x\nrm -rf "$D/$n"',
+    'D=/safe && ls & n=x; rm -rf "$D/$n"',
     'if x; then D=/safe cmd; fi; rm -rf "$D/out"',
   ])
     assert.equal(kindOf(cmd), 'rm-unset-var', cmd);
+  assert.equal(kindOf('n=x\ntrue |& D=/safe\nrm -rf "$D/$n"'), 'rm-var-path', '|& 右边也在子 shell 里');
   // 前面真赋过值的，临时赋值盖不掉它
   assert.equal(kindOf('D=/w; n=x; D=/tmp env true; rm -rf "$D/$n"'), null);
   // 独立赋值、一行赋几个、值里带命令替换或重定向的：照常算赋过
