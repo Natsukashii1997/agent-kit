@@ -163,9 +163,17 @@ export function tokenize(segment) {
   return tokens;
 }
 
-// 去掉开头的环境变量赋值（FOO=bar）和常见包装命令（timeout 30、nohup、command、sudo 等）。
+// 去掉段首的控制词。segments 按 ; 和换行切，`for …; do git push …` 里真正的命令那一段以 do 开头；
+// 不去掉的话，循环、条件、花括号里的命令谁都认不出来，强推和危险 rm 都会漏过（#270，2026-12-10）。
+const CONTROL = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!', '{']);
+export function stripControl(tokens) {
+  const i = tokens.findIndex(w => !CONTROL.has(w));
+  return i < 0 ? [] : tokens.slice(i);
+}
+
+// 去掉开头的控制词、环境变量赋值（FOO=bar）和常见包装命令（timeout 30、nohup、command、sudo 等）。
 export function stripWrappers(tokens) {
-  const t = [...tokens];
+  const t = stripControl(tokens);
   for (;;) {
     if (!t.length) return t;
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t[0])) {

@@ -7,7 +7,7 @@
 //
 // 只会更早拒绝，从不替安全检查放行；拿不准的写法一律不管，交给 Claude Code 自己判断。
 // 规则来自近 14 天 66280 条真实 Bash 记录里被拦或卡死的 41 条，分两类：
-//   rm   ：rm/rmdir 的目标 Claude Code 解析不出来（变量加通配符、整目录通配、可能为空的变量）
+//   rm   ：rm/rmdir 的目标 Claude Code 解析不出来（变量加通配符、整目录通配、可能为空的变量、前两段都是变量的路径）
 //   parse：命令里有 Claude Code 解析不了的写法（`$$(`、`\\$(`）
 // 另有两类不是为了防卡住（2026-11-19）：
 //   kill ：宽泛的 `pkill -f`（模式里没有路径、端口号、文件名，如 'pnpm test'、'cargo test'），会杀掉别的会话正在跑的同名进程（全局坑 G-32）
@@ -15,21 +15,23 @@
 // 命中记一行到状态目录的 bash-precheck-hits.jsonl（时间、会话、目录、类别，不记命令内容）。
 import fs from 'node:fs';
 import path from 'node:path';
-import { closeOf, isEntry, parseJson, readStdin, segments, stateDir, stripHeredocBodies, stripWrappers, tokenize } from './lib/common.mjs';
+import { closeOf, isEntry, parseJson, readStdin, segments, stateDir, stripControl, stripHeredocBodies, stripWrappers, tokenize } from './lib/common.mjs';
 
-// 一条命令里在 rm 之前赋过值的变量名（X=… 开头的段，或 export X=…）。
+// 一条命令里在 rm 之前赋过值的变量：名字 → 赋的值（X=… 开头的段，或 export X=…）。
+// 循环变量、read 读进来的没有能推出来的值，记 null；同一个变量赋过几次，取离 rm 最近的一次。
 function assignedBefore(segs, index) {
-  const names = new Set();
+  const names = new Map();
   for (const seg of segs.slice(0, index)) {
-    let t = tokenize(seg);
-    while (t.length && ['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!'].includes(t[0])) t = t.slice(1);
+    let t = stripControl(tokenize(seg));
     if (['export', 'local', 'readonly', 'declare', 'typeset'].includes(t[0])) t = t.slice(1);
     // for X in …：循环变量；read [-r] X Y：读进来的变量
-    if (t[0] === 'for' && t[1]) names.add(t[1]);
-    if (t[0] === 'read') for (const w of t.slice(1)) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(w)) names.add(w);
+    if (t[0] === 'for' && t[1]) names.set(t[1], null);
+    // `IFS= read -r d`：read 前面可以带赋值
+    const cmd = stripWrappers(t);
+    if (cmd[0] === 'read') for (const w of cmd.slice(1)) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(w)) names.set(w, null);
     for (const w of t) {
-      const m = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(w);
-      if (m) names.add(m[1]);
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(w);
+      if (m) names.set(m[1], m[2]);
       else break;
     }
   }
@@ -42,6 +44,30 @@ function varRefs(target) {
   for (const m of target.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(:\?[^}]*)?[^}]*\}|\$([A-Za-z_][A-Za-z0-9_]*)/g))
     refs.push({ name: m[1] || m[3], guarded: Boolean(m[2]) });
   return refs;
+}
+
+// 变量能不能一路推到写死的值（环境里有值的也算）。循环变量、read、命令替换得来的推不到。
+function isLiteral(name, assigned, env, depth = 0) {
+  if (!assigned.has(name)) return Boolean(env[name]);
+  const value = assigned.get(name);
+  if (!value || depth > 8 || value.includes('$(') || value.includes('`')) return false;
+  return varRefs(value).every(r => isLiteral(r.name, assigned, env, depth + 1));
+}
+
+// 前两段都以变量开头的路径（`$D/$n`、`$D/$n/x`、`$D/$n.log`）：变量为空时就剩 `/` 或根下一层，Claude Code 一律要求批准。
+// 放行的三种：第一段写成 ${D:?}；两个变量都推得到写死的值；两段之间夹着固定的名字（`$D/cache/$n`）。
+// 目标整个是一个变量时（`$p`、`${p:?}`）看它是怎么拼出来的：守护写在 rm 这一步没用，要写在拼路径那一步。
+// 边界按 Claude Code 2.1.335 逐条实测（2026-12-10，见测试），不是照文案猜的。
+const LEADING_VARS = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))\/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)[^}]*\}|([A-Za-z_][A-Za-z0-9_]*))/;
+const WHOLE_VAR = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::\?[^}]*)?\}|([A-Za-z_][A-Za-z0-9_]*))$/;
+function unresolvedLeadingVars(target, assigned, env) {
+  const whole = WHOLE_VAR.exec(target);
+  const built = (whole && assigned.get(whole[1] || whole[2])) || target;
+  const m = LEADING_VARS.exec(built);
+  if (!m) return null;
+  const first = m[1] || m[2];
+  if (isLiteral(first, assigned, env) && isLiteral(m[3] || m[4], assigned, env)) return null;
+  return { path: built, first };
 }
 
 function rmTargets(tokens) {
@@ -71,16 +97,26 @@ export function checkRm(command, env = process.env) {
     for (const target of targets) {
       const refs = varRefs(target);
       const unguarded = refs.filter(r => !r.guarded);
-      const glob = /[*?[]/.test(target);
+      // ${D:?} 里的问号是守护，不是通配符；第一段有守护的，变量为空时 shell 直接报错，实测放行
+      const glob = /[*?[]/.test(target.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*:\?[^}]*\}/g, ''));
+      const guardedStart = /^\$\{[A-Za-z_][A-Za-z0-9_]*:\?/.test(target);
       if (target.includes('$(') || target.includes('`'))
         return { kind: 'rm-substitution', target, detail: '目标里有命令替换，Claude Code 算不出它会删什么' };
       if (target === '*' || /\/\*$/.test(target))
         return { kind: 'rm-whole-dir', target, detail: '目标是「整个目录里的所有东西」' };
-      if (glob && unguarded.length)
+      if (glob && unguarded.length && !guardedStart)
         return { kind: 'rm-var-glob', target, detail: `目标里既有变量（$${unguarded[0].name}）又有通配符` };
       const maybeEmpty = unguarded.find(r => !assigned.has(r.name) && !env[r.name]);
       if (maybeEmpty)
         return { kind: 'rm-unset-var', target, detail: `变量 $${maybeEmpty.name} 在这条命令里没有赋值，可能为空` };
+      const leading = unresolvedLeadingVars(target, assigned, env);
+      if (leading)
+        return {
+          kind: 'rm-var-path',
+          target,
+          first: leading.first,
+          detail: `路径 "${leading.path}" 前两段都是变量，变量为空时就成了根目录`,
+        };
     }
   }
   return null;
@@ -214,6 +250,8 @@ const FIX = {
   'rm-whole-dir': '把通配符收窄到要删的文件类型（例如 `shots/*.png`），或者写明文件名；确实要清空整个目录时，按字面路径删掉这个目录再重建。',
   'rm-var-glob': '变量写成 `"${变量:?}"`，变量为空时 shell 会直接报错、不会去删，例如 `rm -f "${S:?}"/*.png`；或者把变量换成字面路径。',
   'rm-unset-var': '变量写成 `"${变量:?}"`，或者在同一条命令里先给它赋值。',
+  'rm-var-path':
+    '能写死路径就直接写死（最稳）。要用变量，在拼路径那一步给第一段加守护，例如 `p="${D:?}/$n"` 再 `rm -rf -- "$p"`，或直接 `rm -rf -- "${D:?}/$n"`。只在 rm 那一步写 `"${p:?}"` 没用：p 不为空，空的是拼它的变量。',
   'rm-substitution': '先把命令替换的结果存进变量并检查不为空，再用 `"${变量:?}"` 删；或者写明路径。',
   'parse-dollar-dollar': '要嵌的代码先用 Write 工具写成文件（放 scratchpad），再用一条简单命令执行它；不要把代码放在 heredoc 或引号里。',
   'parse-escaped-subst': '把这段文字放进单引号，或者先用 Write 工具写成文件再用；不要在双引号里写 `\\\\$(`。',
@@ -243,7 +281,7 @@ export function reasonFor(hit) {
   return [
     `agent-kit 预检已拦下（${hit.kind}）：这条命令会触发 Claude Code 内置的「危险 rm」安全检查。${hit.detail}：\`${hit.target}\`。`,
     '这个检查在 bypass 模式下也要人批准，而本机的批准请求会被驿窗接走、Claude 窗口里不弹，没人点的话会话会卡约 16 分钟后被判「stopped responding」。',
-    `怎么改：${FIX[hit.kind]}`,
+    `怎么改：${hit.first ? FIX[hit.kind].replaceAll('{D:?}', `{${hit.first}:?}`) : FIX[hit.kind]}`,
     '改写后的命令要同样安全、删的范围不变大；这不是绕过检查，是换成 Claude Code 解析得了的写法。',
   ].join('\n');
 }

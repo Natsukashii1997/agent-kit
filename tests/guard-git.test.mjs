@@ -35,6 +35,19 @@ test('强推或删除 main/master：拦下', () => {
     assert.ok(denied(cmd), cmd);
 });
 
+test('循环、条件、花括号里的强推 main：拦下；里面的正常推送不管（#270）', () => {
+  for (const cmd of [
+    'for i in 1 2; do git push --force origin main; done',
+    'if true; then git push -f origin main; fi',
+    'if ! git push -f origin main; then echo x; fi',
+    'for d in a b; do cd "$d"; git push -f origin main; done',
+    '{ git push -f origin main; }',
+  ])
+    assert.ok(denied(cmd), cmd);
+  for (const cmd of ['for i in 1 2; do git push origin claude/9-report; done', 'if git push origin main; then echo ok; fi'])
+    assert.ok(!denied(cmd), cmd);
+});
+
 test('当前在 main 上、没写分支名的强推：拦下', () => {
   assert.ok(denied('git push -f', onBranch('main')));
   assert.ok(denied('git push -f origin HEAD', onBranch('main')));
