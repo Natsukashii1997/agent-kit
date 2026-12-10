@@ -69,9 +69,39 @@ export const stripHeredocBodies = command => splitHeredocs(command).text;
 
 // 按 shell 分隔符（; 换行 | & && || 括号）切成几段命令。引号里的分隔符不切，
 // $( … )、${ … }、` … ` 整段算在当前这个词里，不在里面切；否则提交说明、python -c "a; b" 里的内容会被当成命令。
-export function segments(command) {
+export const segments = command => flow(command).filter(e => e.type === 'cmd').map(e => e.seg);
+
+const OPENERS = new Set(['if', 'for', 'while', 'until', 'case', 'select']);
+const CLOSERS = new Set(['fi', 'done', 'esac']);
+
+// 同样切段，另外交出每一段在哪一层：{ type: 'cmd', seg, op, depth } 和 { type: 'open' | 'branch' | 'close', kind }。
+// op 是这一段前面的分隔符（开头是空串）；kind 是 '('、'{' 或 'ctl'（if / for / while / until / case）。
+// 在一层里面执行的命令不一定真执行过：循环可能一次不跑，条件可能不成立，子 shell 里改的变量和目录不带出来（#270 审查 P1-01、P1-02）。
+export function flow(command) {
   command = String(command || '');
-  const segs = [];
+  const events = [];
+  const stack = [];
+  let op = '';
+  const open = kind => {
+    stack.push(kind);
+    events.push({ type: 'open', kind });
+  };
+  const close = kind => {
+    if (stack.at(-1) !== kind) return; // case 的 `a)`、没配对的括号：不当成收尾
+    stack.pop();
+    events.push({ type: 'close', kind });
+  };
+  const flush = () => {
+    const seg = cur.trim();
+    cur = '';
+    if (!seg) return false;
+    const word = /^\S+/.exec(seg)[0];
+    if (CLOSERS.has(word)) close('ctl');
+    if (OPENERS.has(word)) open('ctl');
+    if ((word === 'else' || word === 'elif') && stack.at(-1) === 'ctl') events.push({ type: 'branch', kind: 'ctl' });
+    events.push({ type: 'cmd', seg, op, depth: stack.length });
+    return true;
+  };
   let cur = '';
   let quote = null;
   for (let i = 0; i < command.length; i++) {
@@ -103,14 +133,18 @@ export function segments(command) {
       continue;
     }
     if (ch === ';' || ch === '\n' || ch === '|' || ch === '&' || ch === '(' || ch === ')' || ch === '{' || ch === '}') {
-      segs.push(cur);
-      cur = '';
+      const flushed = flush();
+      if (ch === '\n' && !flushed && ['&&', '||', '|'].includes(op)) continue; // `a &&` 换行接着写，还是同一串
+      if (ch === '(' || ch === '{') open(ch);
+      else if (ch === ')') close('(');
+      else if (ch === '}') close('{');
+      op = (ch === '|' || ch === '&') && command[i + 1] === ch ? ch + command[++i] : ch;
       continue;
     }
     cur += ch;
   }
-  segs.push(cur);
-  return segs.map(s => s.trim()).filter(Boolean);
+  flush();
+  return events;
 }
 
 // 从 open（指向 ( { 或 `）找到配对的收尾位置；找不到就到末尾。

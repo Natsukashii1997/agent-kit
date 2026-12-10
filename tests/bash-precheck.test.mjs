@@ -111,6 +111,18 @@ test('路径前两段都是变量、推不到写死的值：实测会被拦，�
     'D=/w/j; for n in x; do rm -rf $D/$n; done',
     'D=/w/k; for n in x; do rmdir "$D/$n"; done',
     'D=/w/v; echo x | while read -r n; do rm -rf "$D/$n"; done',
+    // 赋值不一定执行过、或带不出来的，不能当成写死的值（#270 审查 P1-01，第二轮实测 15 条）
+    'if true; then D=/w/y1; fi; n=x; rm -rf "$D/$n"',
+    'for i in 1; do D=/w/y2; n=x; rm -rf "$D/$n"; done',
+    '{ D=/w/x4; n=x; }; rm -rf "$D/$n"',
+    'true && D=/w/x6; n=x; rm -rf "$D/$n"',
+    'true &&\n  D=/w/x6; n=x; rm -rf "$D/$n"',
+    // 变量后面只剩斜杠（审查 P2-03）
+    'for d in /w/y5; do rm -rf "$d/"; done',
+    'for d in /w/y6; do p="$d/"; rm -rf "$p"; done',
+    'D=$(mktemp -d /w/y7.XXXX); p="$D/"; rm -rf "$p"',
+    'D=/w/y8; p="$D/"; rm -rf "$p"',
+    'D="$TMPDIR/pbx3"; rm -rf "$D/"',
   ])
     assert.equal(kindOf(cmd), 'rm-var-path', cmd);
 });
@@ -136,6 +148,9 @@ test('路径前两段都是变量，但推得到写死的值、第一段有守�
     'A=/w; D="$A/af"; n=x; rm -rf "$D/$n"',
     'D=$(mktemp -d /w/g.XXXX); n=x; rm -rf "${D:?}/$n"',
     'D=/w/al; for n in x; do p="${D:?}/$n"; rm -rf "$p/s"; done',
+    'D=/w/x1; rm -rf "$D/"',
+    'for d in /w/x2; do rm -rf "${d:?}/"; done',
+    'D=/w/x5; n=x; for i in 1; do rm -rf "$D/$n"; done',
   ])
     assert.equal(kindOf(cmd), null, cmd);
 });
@@ -151,10 +166,24 @@ test('循环、条件、花括号里的 rm 也查（原来以 do、then 开头�
   for (const [cmd, kind] of Object.entries(cases)) assert.equal(kindOf(cmd), kind, cmd);
 });
 
-test('第一段有守护的，后面再带变量和通配符：实测放行，不管', () => {
-  assert.equal(kindOf('D=/w/7; for n in x; do rm -f "${D:?}/$n"/*.png; done'), null);
+test('unset 过的变量当没赋过值，子 shell 里赋的带不出来：拦下（#270 审查 P1-01）', () => {
+  assert.equal(kindOf('D=/safe; n=x; unset D n; rm -rf "$D/$n"'), 'rm-unset-var');
+  assert.equal(kindOf('D=/safe\nunset D\nrm -rf "$D"'), 'rm-unset-var');
+  assert.equal(kindOf('(D=/safe; n=x); rm -rf "$D/$n"'), 'rm-var-path');
+  assert.equal(kindOf('D=/safe; unset D; D=/w; n=x; rm -rf "$D/$n"'), null, '重新赋过值的照常');
+});
+
+test('第一段有守护不等于后面的通配符安全：还有没守护的变量就拦，全守护的放行（#270 审查 P1-03）', () => {
+  assert.equal(kindOf('D=/; for n in ""; do rm -rf "${D:?}/$n"/*/; done'), 'rm-var-glob');
+  assert.equal(kindOf('D=/w/7; for n in x; do rm -f "${D:?}/$n"/*.png; done'), 'rm-var-glob');
+  assert.equal(kindOf('D=/w/7; for n in x; do rm -f "${D:?}/${n:?}"/*.png; done'), null);
   // 只有 :? 是守护；${S%/home/*} 这类裁剪里的星号照旧算通配（真实卡过的一条）
   assert.equal(kindOf('S=/w/home/x; rm -rf "${S%/home/*}"'), 'rm-var-glob');
+});
+
+test('单引号里的 $ 是普通字符，不当变量推（#270 审查 P2-02）', () => {
+  assert.equal(kindOf("p='$D/$n'; rm -rf \"$p\""), null);
+  assert.equal(kindOf('for n in x; do p="$D/$n"; rm -rf "$p"; done'), 'rm-var-path', '双引号照常推');
 });
 
 test('rm-var-path 的说明：守护要写在拼路径那一步，写在 rm 那一步没用', () => {

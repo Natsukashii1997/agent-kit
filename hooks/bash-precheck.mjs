@@ -15,24 +15,29 @@
 // 命中记一行到状态目录的 bash-precheck-hits.jsonl（时间、会话、目录、类别，不记命令内容）。
 import fs from 'node:fs';
 import path from 'node:path';
-import { closeOf, isEntry, parseJson, readStdin, segments, stateDir, stripControl, stripHeredocBodies, stripWrappers, tokenize } from './lib/common.mjs';
+import { closeOf, flow, isEntry, parseJson, readStdin, segments, stateDir, stripControl, stripHeredocBodies, stripWrappers, tokenize } from './lib/common.mjs';
 
-// 一条命令里在 rm 之前赋过值的变量：名字 → 赋的值（X=… 开头的段，或 export X=…）。
-// 循环变量、read 读进来的没有能推出来的值，记 null；同一个变量赋过几次，取离 rm 最近的一次。
-function assignedBefore(segs, index) {
+// 一条命令里在 rm 之前赋过值的变量：名字 → { value, sure }（X=… 开头的段，或 export X=…）。
+// 循环变量、read 读进来的没有能推出来的值，value 记 null；同一个变量赋过几次，取离 rm 最近的一次；unset 过的当没赋过。
+// sure：这次赋值肯定执行了，而且带得出来。在循环、条件、括号里赋的，跟在 &&、||、| 后面赋的都不算
+// （Claude Code 2.1.335 实测也一律不认）。单引号里的 $ 是普通字符，记 literal，不再往下推。
+function assignedBefore(events, index) {
   const names = new Map();
-  for (const seg of segs.slice(0, index)) {
+  for (const { type, seg, op, depth } of events.slice(0, index)) {
+    if (type !== 'cmd') continue;
+    const sure = depth === 0 && !['&&', '||', '|'].includes(op);
     let t = stripControl(tokenize(seg));
     if (['export', 'local', 'readonly', 'declare', 'typeset'].includes(t[0])) t = t.slice(1);
+    if (t[0] === 'unset') for (const w of t.slice(1)) names.delete(w);
     // for X in …：循环变量；read [-r] X Y：读进来的变量
-    if (t[0] === 'for' && t[1]) names.set(t[1], null);
+    if (t[0] === 'for' && t[1]) names.set(t[1], { value: null, sure });
     // `IFS= read -r d`：read 前面可以带赋值
     const cmd = stripWrappers(t);
-    if (cmd[0] === 'read') for (const w of cmd.slice(1)) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(w)) names.set(w, null);
+    if (cmd[0] === 'read') for (const w of cmd.slice(1)) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(w)) names.set(w, { value: null, sure });
     for (const w of t) {
       const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(w);
-      if (m) names.set(m[1], m[2]);
-      else break;
+      if (!m) break;
+      names.set(m[1], { value: m[2], sure, literal: new RegExp(`(^|\\s)${m[1]}='[^']*'(\\s|$)`).test(seg) });
     }
   }
   return names;
@@ -46,28 +51,36 @@ function varRefs(target) {
   return refs;
 }
 
-// 变量能不能一路推到写死的值（环境里有值的也算）。循环变量、read、命令替换得来的推不到。
+// 变量能不能一路推到写死的值（环境里有值的也算）。循环变量、read、命令替换得来的，和不一定执行过的赋值都推不到。
 function isLiteral(name, assigned, env, depth = 0) {
   if (!assigned.has(name)) return Boolean(env[name]);
-  const value = assigned.get(name);
-  if (!value || depth > 8 || value.includes('$(') || value.includes('`')) return false;
+  const { value, sure, literal } = assigned.get(name);
+  if (!value || !sure || depth > 8) return false;
+  if (literal) return true;
+  if (value.includes('$(') || value.includes('`')) return false;
   return varRefs(value).every(r => isLiteral(r.name, assigned, env, depth + 1));
 }
 
-// 前两段都以变量开头的路径（`$D/$n`、`$D/$n/x`、`$D/$n.log`）：变量为空时就剩 `/` 或根下一层，Claude Code 一律要求批准。
-// 放行的三种：第一段写成 ${D:?}；两个变量都推得到写死的值；两段之间夹着固定的名字（`$D/cache/$n`）。
+// 变量为空时就剩 `/` 或根下一层的路径，Claude Code 一律要求批准。两种：
+// - 前两段都以变量开头：`$D/$n`、`$D/$n/x`、`$D/$n.log`。第一段写成 ${D:?}、两个变量都推得到写死的值、
+//   两段之间夹着固定的名字（`$D/cache/$n`）时放行；
+// - 变量后面只剩斜杠：`$d/`。只有直接写在 rm 后面、变量又是写死的值时放行，先拼进别的变量（p="$D/"）一律拦。
 // 目标整个是一个变量时（`$p`、`${p:?}`）看它是怎么拼出来的：守护写在 rm 这一步没用，要写在拼路径那一步。
 // 边界按 Claude Code 2.1.335 逐条实测（2026-12-10，见测试），不是照文案猜的。
-const LEADING_VARS = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))\/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)[^}]*\}|([A-Za-z_][A-Za-z0-9_]*))/;
-const WHOLE_VAR = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::\?[^}]*)?\}|([A-Za-z_][A-Za-z0-9_]*))$/;
+const NAME = '[A-Za-z_][A-Za-z0-9_]*';
+const LEADING_VARS = new RegExp(`^\\$(?:\\{(${NAME})\\}|(${NAME}))\\/(?:\\$(?:\\{(${NAME})[^}]*\\}|(${NAME}))|$)`);
+const WHOLE_VAR = new RegExp(`^\\$(?:\\{(${NAME})(?::\\?[^}]*)?\\}|(${NAME}))$`);
 function unresolvedLeadingVars(target, assigned, env) {
   const whole = WHOLE_VAR.exec(target);
-  const built = (whole && assigned.get(whole[1] || whole[2])) || target;
+  const from = whole && assigned.get(whole[1] || whole[2]);
+  if (from?.literal) return null;
+  const built = from?.value || target;
   const m = LEADING_VARS.exec(built);
   if (!m) return null;
   const first = m[1] || m[2];
-  if (isLiteral(first, assigned, env) && isLiteral(m[3] || m[4], assigned, env)) return null;
-  return { path: built, first };
+  const second = m[3] || m[4];
+  if (second ? isLiteral(first, assigned, env) && isLiteral(second, assigned, env) : built === target && isLiteral(first, assigned, {})) return null;
+  return { path: built, first, slash: !second };
 }
 
 function rmTargets(tokens) {
@@ -89,22 +102,21 @@ function rmTargets(tokens) {
 // 检查 rm 的每个目标。返回 { kind, target, detail } 或 null。
 // env：钩子和 Claude Code 是同一份环境变量；变量在这里有非空值，Claude Code 也不会当它可能为空。
 export function checkRm(command, env = process.env) {
-  const segs = segments(stripHeredocBodies(command));
-  for (let i = 0; i < segs.length; i++) {
-    const targets = rmTargets(tokenize(segs[i]));
+  const events = flow(stripHeredocBodies(command));
+  for (let i = 0; i < events.length; i++) {
+    const targets = events[i].type === 'cmd' && rmTargets(tokenize(events[i].seg));
     if (!targets) continue;
-    const assigned = assignedBefore(segs, i);
+    const assigned = assignedBefore(events, i);
     for (const target of targets) {
       const refs = varRefs(target);
       const unguarded = refs.filter(r => !r.guarded);
-      // ${D:?} 里的问号是守护，不是通配符；第一段有守护的，变量为空时 shell 直接报错，实测放行
+      // ${D:?} 里的问号是守护，不是通配符。后面真有通配符、又有没守护的变量时照旧拦：D 不为空不等于删的范围对
       const glob = /[*?[]/.test(target.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*:\?[^}]*\}/g, ''));
-      const guardedStart = /^\$\{[A-Za-z_][A-Za-z0-9_]*:\?/.test(target);
       if (target.includes('$(') || target.includes('`'))
         return { kind: 'rm-substitution', target, detail: '目标里有命令替换，Claude Code 算不出它会删什么' };
       if (target === '*' || /\/\*$/.test(target))
         return { kind: 'rm-whole-dir', target, detail: '目标是「整个目录里的所有东西」' };
-      if (glob && unguarded.length && !guardedStart)
+      if (glob && unguarded.length)
         return { kind: 'rm-var-glob', target, detail: `目标里既有变量（$${unguarded[0].name}）又有通配符` };
       const maybeEmpty = unguarded.find(r => !assigned.has(r.name) && !env[r.name]);
       if (maybeEmpty)
@@ -115,7 +127,7 @@ export function checkRm(command, env = process.env) {
           kind: 'rm-var-path',
           target,
           first: leading.first,
-          detail: `路径 "${leading.path}" 前两段都是变量，变量为空时就成了根目录`,
+          detail: `路径 "${leading.path}" ${leading.slash ? '变量后面只剩斜杠' : '前两段都是变量'}，变量为空时就成了根目录`,
         };
     }
   }

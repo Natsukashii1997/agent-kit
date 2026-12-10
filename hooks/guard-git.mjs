@@ -23,7 +23,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isEntry, parseJson, readStdin, segments, splitHeredocs, stripWrappers, tokenize } from './lib/common.mjs';
+import { flow, isEntry, parseJson, readStdin, segments, splitHeredocs, stripWrappers, tokenize } from './lib/common.mjs';
 import { fileURLToPath } from 'node:url';
 import { gitIn, logEvent, repoId } from '../git-hooks/change-guard.mjs';
 
@@ -217,6 +217,41 @@ function cdTarget(tokens, cwd) {
   }
 }
 
+// 每条命令可能在哪些目录里执行。cd 在条件、循环、括号里时不一定执行过、也不一定带得出来：里面照 cd 之后的算，
+// 出来以后「进去之前」和「里面到过的」都留着，后面的命令两边各查一遍，有一边该拦就拦（#270 审查 P1-02）。
+// 子 shell `( … )` 里的 cd 一定带不出来，出来就回到进去之前。`a && cd b` 在这一串 && 里照 cd 之后的算，
+// 这一串结束后两边都留着（a 失败时没有 cd）。
+function withDirs(text, cwd) {
+  const union = (...lists) => [...new Set(lists.flat())];
+  const out = [];
+  const stack = [];
+  let dirs = [cwd];
+  let skipped = null; // 这一串 && 里 cd 之前的目录
+  for (const e of flow(text)) {
+    if (skipped && !(e.type === 'cmd' && e.op === '&&')) {
+      dirs = union(dirs, skipped);
+      skipped = null;
+    }
+    if (e.type === 'open') stack.push({ before: dirs, seen: [] });
+    else if (e.type === 'branch') {
+      const top = stack.at(-1);
+      top.seen = union(top.seen, dirs);
+      dirs = top.before;
+    } else if (e.type === 'close') {
+      const top = stack.pop();
+      dirs = e.kind === '(' ? top.before : union(top.before, top.seen, dirs);
+    } else {
+      const tokens = stripWrappers(tokenize(e.seg));
+      if (tokens[0] === 'cd') {
+        const moved = dirs.map(d => cdTarget(tokens, d));
+        if (e.op === '&&') skipped = union(skipped || [], dirs);
+        dirs = union(e.op === '||' ? dirs : [], moved); // `x || cd y`：前面成功时不会 cd
+      } else out.push({ segment: e.seg, dirs });
+    }
+  }
+  return out;
+}
+
 function leakReason(verb, src, leak) {
   const list = leak.commits.slice(0, 5).map(c => `  ${c.short} ${c.subject}`);
   if (leak.commits.length > 5) list.push(`  ……另有 ${leak.commits.length - 5} 个`);
@@ -241,21 +276,23 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
       const inner = decide(body, { cwd, currentBranch, leakedCommits, checkMerge, hooksDrift, depth: depth + 1 });
       if (inner) return inner;
     }
-  let dirNow = cwd;
   const envConfig = GIT_CONFIG_ENV.test(text);
-  for (const segment of segments(text)) {
+  for (const { segment, dirs } of withDirs(text, cwd)) {
     const tokens = stripWrappers(tokenize(segment));
-    const cdTo = cdTarget(tokens, dirNow);
-    if (cdTo !== undefined) {
-      dirNow = cdTo;
-      continue;
+    for (const dirNow of dirs) {
+      const hit = judge(tokens, dirNow);
+      if (hit) return hit;
     }
+  }
+  return null;
+
+  function judge(tokens, dirNow) {
     // bash -c "…"、sh -c "…"：拆出里面那条命令再判断
     if (tokens.length && SHELLS.has(path.basename(tokens[0])) && depth < 3) {
       const i = tokens.findIndex((t, k) => k > 0 && /^-[a-z]*c[a-z]*$/.test(t));
       const inner = i > 0 && tokens[i + 1] !== undefined ? decide(tokens[i + 1], { cwd: dirNow, currentBranch, leakedCommits, checkMerge, hooksDrift, depth: depth + 1 }) : null;
       if (inner) return inner;
-      continue;
+      return null;
     }
     const merging = mergeTarget(tokens);
     const GRAPHQL_DENY = '已拦下合并：GraphQL 合并接口认不出 PR、锁不了版本，没法做合并前核对。改用 gh pr merge <号> --match-head-commit <完整 SHA>，或交合并执行器';
@@ -267,22 +304,22 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
       const texts = files.map(read);
       if (opaque || texts.some(t => t === null)) return { decision: 'deny', reason: '已拦下：这条 GitHub GraphQL 请求的查询写在变量、命令替换或读不到的文件里，看不出是不是合并。把查询直接写在命令里；要合并改用 gh pr merge <号> --match-head-commit <完整 SHA>' };
       if (texts.some(t => MERGE_MUTATION.test(t))) return { decision: 'deny', reason: GRAPHQL_DENY };
-      continue;
+      return null;
     }
     if (merging) {
       let reason;
       try { reason = checkMerge({ dir: dirNow, ...merging }); } catch (err) { reason = `合并前核对出错（${err.message}），这次不放行`; }
       if (reason) return { decision: 'deny', reason: `已拦下合并：${reason}` };
-      continue;
+      return null;
     }
     // gh pr create：开 PR 的分支带着本地 main 没推的提交就拒绝（gh 会顺手把分支推上去）
     if (tokens.length >= 3 && path.basename(tokens[0]) === 'gh' && tokens[1] === 'pr' && tokens[2] === 'create') {
       const head = prHead(tokens);
       const src = head ? branchOf(head) : currentBranch(dirNow);
-      if (!src || src === 'HEAD' || isProtected(src)) continue;
+      if (!src || src === 'HEAD' || isProtected(src)) return null;
       const leak = leakedCommits(dirNow, src);
       if (leak?.commits.length) return { decision: 'deny', reason: leakReason('要开 PR 的', src, leak) };
-      continue;
+      return null;
     }
     const git = gitArgs(tokens);
     if (git && (skipsHooks(git.sub, git.args, git.configs) || (envConfig && ['push', 'commit'].includes(git.sub)))) return { decision: 'deny', reason: NO_VERIFY_REASON };
@@ -292,7 +329,7 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
       const drift = hooksDrift(git.dir ? path.resolve(dirNow || '.', git.dir) : dirNow, git.sub);
       if (drift) return { decision: 'deny', reason: `已拦下：${drift}` };
     }
-    if (!git || git.sub !== 'push') continue;
+    if (!git || git.sub !== 'push') return null;
     const where = git.dir ? path.resolve(dirNow || '.', git.dir) : dirNow;
     let here;
     const branchHere = () => (here === undefined ? (here = currentBranch(where)) : here);
@@ -328,8 +365,8 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
       const leak = leakedCommits(where, src);
       if (leak?.commits.length) return { decision: 'deny', reason: leakReason('要推的', src, leak) };
     }
+    return null;
   }
-  return null;
 }
 
 function git(dir, args) {

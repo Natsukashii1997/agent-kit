@@ -48,6 +48,43 @@ test('循环、条件、花括号里的强推 main：拦下；里面的正常推
     assert.ok(!denied(cmd), cmd);
 });
 
+// #270 审查 P1-02：条件里的 cd 不一定执行过，括号里的带不出来，不能把后面命令的目录带偏
+test('条件、循环、括号、&& 串里的 cd 之后强推：两边目录都查，有一边在 main 上就拦', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-dirs-'));
+  const [main, feat] = ['main', 'feat'].map(n => {
+    const d = path.join(root, n);
+    fs.mkdirSync(d);
+    return d;
+  });
+  const opts = cwd => ({ ...onBranch(null), currentBranch: d => path.basename(d), cwd });
+  for (const cmd of [
+    `if false; then\n  cd ${feat}\nfi\ngit push -f`,
+    `if true; then cd ${feat}; fi; git push -f`,
+    `if x; then cd ${feat}; else cd ${root}; fi; git push -f origin HEAD`,
+    `if x; then cd ${feat}; else git push -f; fi`,
+    `while false; do cd ${feat}; done; git push -f`,
+    `(cd ${feat} && ls); git push -f`,
+    `false && cd ${feat}; git push -f`,
+    `true || cd ${feat}; git push -f`,
+    `false &&\n  cd ${feat}\ngit push -f`,
+  ])
+    assert.ok(denied(cmd, opts(main)), cmd);
+  // 反过来：本来在功能分支上，条件里 cd 到了 main
+  assert.ok(denied(`if x; then cd ${main}; fi; git push -f`, opts(feat)));
+  // 一定执行了的 cd、同一层里面的 cd：只按 cd 之后算，不误拦
+  for (const cmd of [
+    `cd ${feat}; git push -f`,
+    `cd ${feat} && git push -f`,
+    `git fetch && cd ${feat} && git push -f`,
+    `git fetch &&\n  cd ${feat} &&\n  git push -f`,
+    `(cd ${feat} && git push -f)`,
+    `for i in 1 2; do cd ${feat}; git push -f; done`,
+    `if x; then cd ${feat}; git push -f; fi`,
+  ])
+    assert.ok(!denied(cmd, opts(main)), cmd);
+  fs.rmSync(root, { recursive: true });
+});
+
 test('当前在 main 上、没写分支名的强推：拦下', () => {
   assert.ok(denied('git push -f', onBranch('main')));
   assert.ok(denied('git push -f origin HEAD', onBranch('main')));
