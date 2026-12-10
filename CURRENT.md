@@ -42,7 +42,7 @@
 
 ### 主线：agent-kit 深度梳理｜完成 7/10（2026-11-27 晚，接手会话 local_e4e67257 在做）
 
-更新：2026-11-27。来由：常浩 2026-11-26「agent-kit要特别单独梳理，这个很重要，一定要深度思考优化」（跨项目复盘 D2 第 5 条）。方案、批阅单、两份改动确认、思维评审记录都在 agent-kit#127、PR #128（`docs/proposals/2026-11-27-*`、`docs/thinking-review/2026-11-27-规则体系深度梳理.md`）。批阅单 1～11 项常浩 2026-11-27 回「1～11 都按推荐」，已登记 `docs/DECIDED.md`（PR #128）。
+更新：2026-11-27。来由：常浩 2026-11-26「agent-kit要特别单独梳理，这个很重要，一定要深度思考优化」（跨项目复盘 D2 第 5 条）。方案、批阅单、两份改动确认、思维评审记录都在 agent-kit#127、PR #128（`docs/proposals/2026-11-27-*`、`docs/thinking-review/2026-11-27-规则体系深度梳理.md`）。批阅单 1～11 项常浩 2026-11-27 回「1～11 都按推荐」，已登记 `docs/DECIDED.md`。PR #128（方案存档和登记）2026-12-10 已合并 `ca20467`。
 
 1. ✅ 诊断和八项方案（三份只读取证）。
 2. ✅ ChatGPT 独立思维评审：成熟退出，16 条采纳 15 条，方案已修订。
@@ -65,8 +65,8 @@
    - 提醒减噪 #143：钩子和 LESSONS 11-27 10:00 装进运行目录、my-skills 主目录 10:01 拉到 `fe70243`（thinking-review 1.1.4、1.1.5），依据都是经驿窗转来的话；2026-11-28 常浩本人在会话输入框回「按推荐」（驿窗「以我的身份发送」doctor 读到关着）**已追认**。
    - #145：已随 11-28 后续几次装机一起装上，`~/.claude/CLAUDE.md` 第 47 行已指 agent-kit `协同/routing.md`；doctor ✓10 ⚠0 ✗0（11-28 核对）。
    - multi-agent 并入：#140、#149、my-skills#138、postpane#549、digital-twin#401 都已合并。
-   - 骨架钩子 #141（HEAD `852c514`，CI 过）：hooks-rollout 会话在送 ChatGPT 正式审查；L3 例外，审查通过后等常浩回「合并」「装」，再放开 7 个草稿 PR。冻结写法以常浩本人原话「改 category」为准，ui-system 入冻结名单（digital-twin#399）。
-   - session-retro：agent-kit#146 已合并（`57fd169`）；my-skills#140（`855f6a9`）等 ChatGPT 第 3 轮复审，通过后由该会话交 Hermes 合并、主目录不拉。
+   - 骨架钩子 #141 已合并（`c835107`）；冻结名册 digital-twin#399 已合并（`babaab4`），含 ui-system 共 7 个。7 个仓库的转发 PR（postpane#553、my-skills#142、niuma-home#100、digital-twin#397、digiworld#131、trainee-hub#84、agent-autoloop#16）都已合并（2026-12-10 核对）。
+   - session-retro：agent-kit#146（`57fd169`）、my-skills#140（`a8c2657`）都已合并。
 9. ▶ skill 去留（第 11 项）：11-28 核对——
    - Vault **没有在定时备份**：LaunchAgents、Hermes 定时任务里都没有，Vault 的 Git 没有远端，时间机器没配置；restic 已装、没有备份配置。设置备份要常浩选存哪、本人输一次密码。
    - 只链 Codex 的 6 个按 `monthly-health.mjs --days 90` 都在用（business-project-router 129、thinking-model-capture 66、get-notes-retrieval 18、lark-doc-refine 12、skill-governance-audit 9、codex-usage-retrospective 5），全留；matt-flow 30 天 Codex 用了 7 次，不退役。
