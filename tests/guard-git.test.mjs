@@ -86,6 +86,8 @@ test('条件、循环、括号、&& 串里的 cd 之后强推：两边目录都�
     `case "$c" in a) if x; then cd ${main}; fi ;; b) cd ${root} ;; esac; git push -f`,
     `case "$c" in a) for i in 1; do cd ${main}; done ;; b) (cd ${root}) ;; esac; git push -f`,
     `for i in 1; do case "$c" in a) cd ${main} ;; b) cd ${root} ;; esac; done; git push -f`,
+    // 内层 case 结束后外层还在同一个分支里，后面的括号不是新模式
+    `case a in x) cd ${main}; case b in p) ls ;; esac; (ls); git push -f ;; esac`,
     `if x; then ls; else if y; then cd ${main}; fi; fi; git push -f`,
     `f() { case "$1" in a) cd ${main} ;; b) cd ${root} ;; esac; }; f a; git push -f`,
     `case "$c" in a) case "$d" in x) cd ${main} ;; y) cd ${root} ;; esac ;; b) cd ${root} ;; esac; git push -f`,

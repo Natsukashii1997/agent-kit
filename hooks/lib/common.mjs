@@ -93,6 +93,8 @@ export function flow(command) {
   const close = kind => {
     if (stack.at(-1) !== kind) return; // 没配对的括号：不当成收尾
     stack.pop();
+    // 出了 case，外面要么不是 case，要么正在某个分支里：都不在等模式
+    if (kind === 'case') [pattern, through] = [false, false];
     events.push({ type: 'close', kind });
   };
   const flush = () => {
