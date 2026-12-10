@@ -236,7 +236,7 @@ function withDirs(text, cwd) {
     else if (e.type === 'branch') {
       const top = stack.at(-1);
       top.seen = union(top.seen, dirs);
-      dirs = top.before;
+      dirs = e.through ? union(top.before, dirs) : top.before; // case 的 ;& 会接着跑下一个分支
     } else if (e.type === 'close') {
       const top = stack.pop();
       dirs = e.kind === '(' ? top.before : union(top.before, top.seen, dirs);
@@ -245,7 +245,8 @@ function withDirs(text, cwd) {
       if (tokens[0] === 'cd') {
         const moved = dirs.map(d => cdTarget(tokens, d));
         if (e.op === '&&') skipped = union(skipped || [], dirs);
-        dirs = union(e.op === '||' ? dirs : [], moved); // `x || cd y`：前面成功时不会 cd
+        // `x || cd y`：前面成功时不会 cd；`cd y | …`、`… | cd y`、`cd y &` 在子 shell 里切，带不出来
+        dirs = union(e.op === '||' || e.op === '|' || e.next === '|' || e.next === '&' ? dirs : [], moved);
       } else out.push({ segment: e.seg, dirs });
     }
   }

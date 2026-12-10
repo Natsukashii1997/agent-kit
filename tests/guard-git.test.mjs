@@ -67,10 +67,32 @@ test('条件、循环、括号、&& 串里的 cd 之后强推：两边目录都�
     `false && cd ${feat}; git push -f`,
     `true || cd ${feat}; git push -f`,
     `false &&\n  cd ${feat}\ngit push -f`,
+    // 子 shell 里切的目录带不出来
+    `cd ${feat} | cat; git push -f`,
+    `echo x | cd ${feat}; git push -f`,
+    `cd ${feat} & git push -f`,
   ])
     assert.ok(denied(cmd, opts(main)), cmd);
   // 反过来：本来在功能分支上，条件里 cd 到了 main
   assert.ok(denied(`if x; then cd ${main}; fi; git push -f`, opts(feat)));
+  // case：每个分支都从进入前的目录算起，出来以后全部合起来（#270 审查 P1-04）
+  for (const cmd of [
+    `case "$c" in\n  a) cd ${main} ;;\n  b) cd ${root} ;;\nesac\n\ngit push -f`,
+    `case "$c" in a) cd ${main};; *) cd ${root};; esac; git push -f`,
+    `case "$c" in (a) cd ${main};; (b|c) cd ${root};; esac; git push -f`,
+    `case "$c" in a) cd ${root};; b) cd ${main};; c) ls;; esac; git push -f origin HEAD`,
+    `case "$c" in a) cd ${main} ;& b) git push -f ;; esac`,
+    `case "$c" in a) cd ${main} ;;& b) git push -f ;; esac`,
+    `case "$c" in a) if x; then cd ${main}; fi ;; b) cd ${root} ;; esac; git push -f`,
+    `case "$c" in a) for i in 1; do cd ${main}; done ;; b) (cd ${root}) ;; esac; git push -f`,
+    `for i in 1; do case "$c" in a) cd ${main} ;; b) cd ${root} ;; esac; done; git push -f`,
+    `if x; then ls; else if y; then cd ${main}; fi; fi; git push -f`,
+    `f() { case "$1" in a) cd ${main} ;; b) cd ${root} ;; esac; }; f a; git push -f`,
+    `case "$c" in a) case "$d" in x) cd ${main} ;; y) cd ${root} ;; esac ;; b) cd ${root} ;; esac; git push -f`,
+  ])
+    assert.ok(denied(cmd, opts(feat)), cmd);
+  assert.ok(!denied(`case "$c" in a) cd ${main} ;; b) git push -f ;; esac`, opts(feat)), '另一个分支的 cd 不影响这个分支');
+  assert.ok(!denied(`case "$c" in a) echo "(x)" ;; b) ls ;; esac; git push -f`, opts(feat)));
   // 一定执行了的 cd、同一层里面的 cd：只按 cd 之后算，不误拦
   for (const cmd of [
     `cd ${feat}; git push -f`,

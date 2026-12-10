@@ -21,22 +21,28 @@ import { closeOf, flow, isEntry, parseJson, readStdin, segments, stateDir, strip
 // 循环变量、read 读进来的没有能推出来的值，value 记 null；同一个变量赋过几次，取离 rm 最近的一次；unset 过的当没赋过。
 // sure：这次赋值肯定执行了，而且带得出来。在循环、条件、括号里赋的，跟在 &&、||、| 后面赋的都不算
 // （Claude Code 2.1.335 实测也一律不认）。单引号里的 $ 是普通字符，记 literal，不再往下推。
+// 根本留不下来的不记，当没赋过：命令前面的临时赋值（D=/a env true），管道第一段和后台里的（D=/a | cat、D=/a &）。
 function assignedBefore(events, index) {
   const names = new Map();
-  for (const { type, seg, op, depth } of events.slice(0, index)) {
+  for (const { type, seg, op, next, depth } of events.slice(0, index)) {
     if (type !== 'cmd') continue;
     const sure = depth === 0 && !['&&', '||', '|'].includes(op);
-    let t = stripControl(tokenize(seg));
-    if (['export', 'local', 'readonly', 'declare', 'typeset'].includes(t[0])) t = t.slice(1);
+    // $( … ) 里有空格、路径里有转义的空格（Application\ Support），先换成一个词，免得后半截被当成赋值后面跟着的命令
+    let t = stripControl(tokenize(blankSubst(seg, '$(_)').replace(/\\\s/g, '_')));
+    const declares = ['export', 'local', 'readonly', 'declare', 'typeset'].includes(t[0]);
+    if (declares) t = t.slice(1);
     if (t[0] === 'unset') for (const w of t.slice(1)) names.delete(w);
     // for X in …：循环变量；read [-r] X Y：读进来的变量
     if (t[0] === 'for' && t[1]) names.set(t[1], { value: null, sure });
     // `IFS= read -r d`：read 前面可以带赋值
     const cmd = stripWrappers(t);
     if (cmd[0] === 'read') for (const w of cmd.slice(1)) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(w)) names.set(w, { value: null, sure });
+    const isAssign = w => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w);
+    const temporary = !declares && t.some(w => !isAssign(w) && !/^\d*[<>]/.test(w));
+    if (temporary || next === '|' || next === '&') continue;
     for (const w of t) {
       const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(w);
-      if (!m) break;
+      if (!m) continue;
       names.set(m[1], { value: m[2], sure, literal: new RegExp(`(^|\\s)${m[1]}='[^']*'(\\s|$)`).test(seg) });
     }
   }
@@ -227,12 +233,12 @@ function psShowsEnv(args) {
 }
 
 // 把 $( … ) 和 ` … ` 整段换成一个占位词，免得里面的 head、sed 被当成 ps 的参数。
-function blankSubst(seg) {
+function blankSubst(seg, mark = '_') {
   let out = '';
   for (let i = 0; i < seg.length; i++) {
     if ((seg[i] === '$' && seg[i + 1] === '(') || seg[i] === '`') {
       i = closeOf(seg, seg[i] === '`' ? i : i + 1);
-      out += '_';
+      out += mark;
     } else out += seg[i];
   }
   return out;

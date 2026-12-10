@@ -72,22 +72,26 @@ export const stripHeredocBodies = command => splitHeredocs(command).text;
 export const segments = command => flow(command).filter(e => e.type === 'cmd').map(e => e.seg);
 
 const OPENERS = new Set(['if', 'for', 'while', 'until', 'case', 'select']);
-const CLOSERS = new Set(['fi', 'done', 'esac']);
+const CLOSERS = new Set(['fi', 'done']);
 
 // 同样切段，另外交出每一段在哪一层：{ type: 'cmd', seg, op, depth } 和 { type: 'open' | 'branch' | 'close', kind }。
-// op 是这一段前面的分隔符（开头是空串）；kind 是 '('、'{' 或 'ctl'（if / for / while / until / case）。
+// op 是这一段前面的分隔符（开头是空串），next 是后面的（结尾是空串）；kind 是 '('、'{'、'ctl'（if / for / while / until）或 'case'。
+// branch 是换到另一个分支：else、elif，和 case 的每个 `模式)`。through 表示上一个分支以 ;& 或 ;;& 结尾，会接着往下跑。
 // 在一层里面执行的命令不一定真执行过：循环可能一次不跑，条件可能不成立，子 shell 里改的变量和目录不带出来（#270 审查 P1-01、P1-02）。
 export function flow(command) {
   command = String(command || '');
   const events = [];
   const stack = [];
   let op = '';
+  let last = null; // 刚交出的那一段，等着填 next
+  let pattern = false; // 在 case 里、正等着下一个 `模式)`
+  let through = false;
   const open = kind => {
     stack.push(kind);
     events.push({ type: 'open', kind });
   };
   const close = kind => {
-    if (stack.at(-1) !== kind) return; // case 的 `a)`、没配对的括号：不当成收尾
+    if (stack.at(-1) !== kind) return; // 没配对的括号：不当成收尾
     stack.pop();
     events.push({ type: 'close', kind });
   };
@@ -95,11 +99,17 @@ export function flow(command) {
     const seg = cur.trim();
     cur = '';
     if (!seg) return false;
-    const word = /^\S+/.exec(seg)[0];
+    // 段首可以叠几个控制词：`do case …`、`else if …`、`then for …`
+    const words = seg.split(/\s+/);
+    const lead = words.findIndex(w => !CONTROL.has(w) || OPENERS.has(w));
+    const word = words[Math.max(lead, 0)];
     if (CLOSERS.has(word)) close('ctl');
-    if (OPENERS.has(word)) open('ctl');
-    if ((word === 'else' || word === 'elif') && stack.at(-1) === 'ctl') events.push({ type: 'branch', kind: 'ctl' });
-    events.push({ type: 'cmd', seg, op, depth: stack.length });
+    if ((words[0] === 'else' || words[0] === 'elif') && stack.at(-1) === 'ctl') events.push({ type: 'branch', kind: 'ctl' });
+    if (word === 'esac') close('case');
+    if (OPENERS.has(word)) open(word === 'case' ? 'case' : 'ctl');
+    if (word === 'case') [pattern, through] = [true, false];
+    last = { type: 'cmd', seg, op, next: '', depth: stack.length };
+    events.push(last);
     return true;
   };
   let cur = '';
@@ -135,10 +145,21 @@ export function flow(command) {
     if (ch === ';' || ch === '\n' || ch === '|' || ch === '&' || ch === '(' || ch === ')' || ch === '{' || ch === '}') {
       const flushed = flush();
       if (ch === '\n' && !flushed && ['&&', '||', '|'].includes(op)) continue; // `a &&` 换行接着写，还是同一串
-      if (ch === '(' || ch === '{') open(ch);
+      const inCase = stack.at(-1) === 'case';
+      op = (ch === '|' || ch === '&') && command[i + 1] === ch ? ch + command[++i] : ch;
+      if (flushed) last.next = op;
+      if (inCase && ch === ';' && /[;&]/.test(command[i + 1] ?? '')) {
+        // ;;、;&、;;& 结束一个分支
+        const end = /^;(?:;&|;|&)/.exec(command.slice(i))[0];
+        i += end.length - 1;
+        [pattern, through] = [true, end !== ';;'];
+      } else if (inCase && pattern && ch === '(') continue; // 模式前面可以带一个左括号：`(a) …`
+      else if (inCase && pattern && ch === ')') {
+        events.push({ type: 'branch', kind: 'case', through });
+        [pattern, through] = [false, false];
+      } else if (ch === '(' || ch === '{') open(ch);
       else if (ch === ')') close('(');
       else if (ch === '}') close('{');
-      op = (ch === '|' || ch === '&') && command[i + 1] === ch ? ch + command[++i] : ch;
       continue;
     }
     cur += ch;

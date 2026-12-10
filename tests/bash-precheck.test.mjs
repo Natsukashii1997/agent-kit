@@ -173,6 +173,30 @@ test('unset 过的变量当没赋过值，子 shell 里赋的带不出来：拦�
   assert.equal(kindOf('D=/safe; unset D; D=/w; n=x; rm -rf "$D/$n"'), null, '重新赋过值的照常');
 });
 
+test('临时赋值、管道和后台里的赋值留不下来，当没赋过（#270 审查 P1-05）', () => {
+  for (const cmd of [
+    'D=/safe env true\nn=x\nrm -rf "$D/$n"',
+    'D=/safe make build; rm -rf "$D/out"',
+    'D=/safe | cat\nn=x\nrm -rf "$D/$n"',
+    'D=/safe & n=x; rm -rf "$D/$n"',
+    'if x; then D=/safe cmd; fi; rm -rf "$D/out"',
+  ])
+    assert.equal(kindOf(cmd), 'rm-unset-var', cmd);
+  // 前面真赋过值的，临时赋值盖不掉它
+  assert.equal(kindOf('D=/w; n=x; D=/tmp env true; rm -rf "$D/$n"'), null);
+  // 独立赋值、一行赋几个、值里带命令替换或重定向的：照常算赋过
+  for (const cmd of [
+    'D=/safe\nn=x\nrm -rf "$D/$n"',
+    'D=/safe n=x; rm -rf "$D/$n"',
+    'export D=/safe n=x; rm -rf "$D/$n"',
+    'D=$(mktemp -d "/w/a b.XXXX"); rm -rf "$D/x"',
+    'D="$(git rev-parse --show-toplevel 2>/dev/null)"; rm -rf "$D/x"',
+    'D=/safe 2>/dev/null; rm -rf "$D/x"',
+    'E=~/Library/Application\\ Support/x/evidence; rm -rf "$E/snap2"', // 真实命令，回放时发现误拦
+  ])
+    assert.equal(kindOf(cmd), null, cmd);
+});
+
 test('第一段有守护不等于后面的通配符安全：还有没守护的变量就拦，全守护的放行（#270 审查 P1-03）', () => {
   assert.equal(kindOf('D=/; for n in ""; do rm -rf "${D:?}/$n"/*/; done'), 'rm-var-glob');
   assert.equal(kindOf('D=/w/7; for n in x; do rm -f "${D:?}/$n"/*.png; done'), 'rm-var-glob');
