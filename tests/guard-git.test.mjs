@@ -35,6 +35,88 @@ test('强推或删除 main/master：拦下', () => {
     assert.ok(denied(cmd), cmd);
 });
 
+test('循环、条件、花括号里的强推 main：拦下；里面的正常推送不管（#270）', () => {
+  for (const cmd of [
+    'for i in 1 2; do git push --force origin main; done',
+    'if true; then git push -f origin main; fi',
+    'if ! git push -f origin main; then echo x; fi',
+    'for d in a b; do cd "$d"; git push -f origin main; done',
+    '{ git push -f origin main; }',
+  ])
+    assert.ok(denied(cmd), cmd);
+  for (const cmd of ['for i in 1 2; do git push origin claude/9-report; done', 'if git push origin main; then echo ok; fi'])
+    assert.ok(!denied(cmd), cmd);
+});
+
+// #270 审查 P1-02：条件里的 cd 不一定执行过，括号里的带不出来，不能把后面命令的目录带偏
+test('条件、循环、括号、&& 串里的 cd 之后强推：两边目录都查，有一边在 main 上就拦', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-dirs-'));
+  const [main, feat] = ['main', 'feat'].map(n => {
+    const d = path.join(root, n);
+    fs.mkdirSync(d);
+    return d;
+  });
+  const opts = cwd => ({ ...onBranch(null), currentBranch: d => path.basename(d), cwd });
+  for (const cmd of [
+    `if false; then\n  cd ${feat}\nfi\ngit push -f`,
+    `if true; then cd ${feat}; fi; git push -f`,
+    `if x; then cd ${feat}; else cd ${root}; fi; git push -f origin HEAD`,
+    `if x; then cd ${feat}; else git push -f; fi`,
+    `while false; do cd ${feat}; done; git push -f`,
+    `(cd ${feat} && ls); git push -f`,
+    `false && cd ${feat}; git push -f`,
+    `true || cd ${feat}; git push -f`,
+    `false &&\n  cd ${feat}\ngit push -f`,
+    // 子 shell 里切的目录带不出来
+    `cd ${feat} | cat; git push -f`,
+    `echo x | cd ${feat}; git push -f`,
+    `cd ${feat} & git push -f`,
+    // |& 也是管道；放到后台的是整串，不只最后一条（#270 审查第 3 轮）
+    `echo x |& cd ${feat}\ngit push -f`,
+    `cd ${feat} |& cat\ngit push -f`,
+    `cd ${feat} && ls & git push -f`,
+    `cd ${feat} && ls &\ngit push -f`,
+  ])
+    assert.ok(denied(cmd, opts(main)), cmd);
+  // 反过来：本来在功能分支上，条件里 cd 到了 main
+  assert.ok(denied(`if x; then cd ${main}; fi; git push -f`, opts(feat)));
+  // case：每个分支都从进入前的目录算起，出来以后全部合起来（#270 审查 P1-04）
+  for (const cmd of [
+    `case "$c" in\n  a) cd ${main} ;;\n  b) cd ${root} ;;\nesac\n\ngit push -f`,
+    `case "$c" in a) cd ${main};; *) cd ${root};; esac; git push -f`,
+    `case "$c" in (a) cd ${main};; (b|c) cd ${root};; esac; git push -f`,
+    `case "$c" in a) cd ${root};; b) cd ${main};; c) ls;; esac; git push -f origin HEAD`,
+    `case "$c" in a) cd ${main} ;& b) git push -f ;; esac`,
+    `case "$c" in a) cd ${main} ;;& b) git push -f ;; esac`,
+    `case "$c" in a) if x; then cd ${main}; fi ;; b) cd ${root} ;; esac; git push -f`,
+    `case "$c" in a) for i in 1; do cd ${main}; done ;; b) (cd ${root}) ;; esac; git push -f`,
+    `for i in 1; do case "$c" in a) cd ${main} ;; b) cd ${root} ;; esac; done; git push -f`,
+    // 内层 case 结束后外层还在同一个分支里，后面的括号不是新模式
+    `case a in x) cd ${main}; case b in p) ls ;; esac; (ls); git push -f ;; esac`,
+    `if x; then ls; else if y; then cd ${main}; fi; fi; git push -f`,
+    `f() { case "$1" in a) cd ${main} ;; b) cd ${root} ;; esac; }; f a; git push -f`,
+    `case "$c" in a) case "$d" in x) cd ${main} ;; y) cd ${root} ;; esac ;; b) cd ${root} ;; esac; git push -f`,
+  ])
+    assert.ok(denied(cmd, opts(feat)), cmd);
+  assert.ok(!denied(`case "$c" in a) cd ${main} ;; b) git push -f ;; esac`, opts(feat)), '另一个分支的 cd 不影响这个分支');
+  assert.ok(!denied(`case "$c" in a) echo "(x)" ;; b) ls ;; esac; git push -f`, opts(feat)));
+  // 一定执行了的 cd、同一层里面的 cd：只按 cd 之后算，不误拦
+  for (const cmd of [
+    `cd ${feat}; git push -f`,
+    `cd ${feat} && git push -f`,
+    `git fetch && cd ${feat} && git push -f`,
+    `git fetch &&\n  cd ${feat} &&\n  git push -f`,
+    `(cd ${feat} && git push -f)`,
+    `cd ${feat} && git push -f &`,
+    `cd ${feat} && ls | cat; git push -f`, // 管道只管后一条，cd 还在当前 shell
+    `cd ${feat} && ls 2>&1 | cat; git push -f`,
+    `for i in 1 2; do cd ${feat}; git push -f; done`,
+    `if x; then cd ${feat}; git push -f; fi`,
+  ])
+    assert.ok(!denied(cmd, opts(main)), cmd);
+  fs.rmSync(root, { recursive: true });
+});
+
 test('当前在 main 上、没写分支名的强推：拦下', () => {
   assert.ok(denied('git push -f', onBranch('main')));
   assert.ok(denied('git push -f origin HEAD', onBranch('main')));

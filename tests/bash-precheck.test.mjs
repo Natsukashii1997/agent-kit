@@ -80,6 +80,7 @@ test('变量为空的判断：命令里赋过值、环境里有值、循环和 r
   assert.equal(kindOf('export NOPE=/a; rm -rf "$NOPE/x"'), null);
   assert.equal(kindOf('for d in a b; do rm -rf "$d/x"; done'), null);
   assert.equal(kindOf('ls | while read -r d; do rm -rf "$d/x"; done'), null);
+  assert.equal(kindOf('while IFS= read -r d; do rm -rf -- "$d"; done < list.txt'), null);
   assert.equal(kindOf('rm -rf "$HOME/x"'), null);
   assert.equal(check('rm -rf "$HOME/x"', {})?.kind, 'rm-unset-var', '环境里没有 HOME 时也算可能为空');
 });
@@ -87,6 +88,137 @@ test('变量为空的判断：命令里赋过值、环境里有值、循环和 r
 test('rm 的目标里有命令替换：拦下', () => {
   assert.equal(kindOf('rm -rf "$(mktemp -d)"/x'), 'rm-substitution');
   assert.equal(kindOf('rm -rf `pwd`/x'), 'rm-substitution');
+});
+
+// 2026-12-10 磁盘清理会话连断三次（每次 22～27 分钟）：路径前两段都是变量，内置检查按「变量为空就是根目录」要求批准。
+// 下面两组用真实的 Claude Code 2.1.335 在 bypass、不挂任何钩子时逐条实测过（28 条，只删临时目录里现造的空文件夹）。
+test('路径前两段都是变量、推不到写死的值：实测会被拦，拦下', () => {
+  for (const cmd of [
+    'D=/w/a; for n in x y; do p="$D/$n"; [ -e "$p" ] || continue; find "$p" -type d -exec chmod u+w {} +; rm -rf -- "$p"; done',
+    'D=/w/b; for n in x y; do p="$D/$n"; rm -rf -- "$p"; done; echo done',
+    'D=/w/d; for n in x y; do rm -rf "$D/$n"; done',
+    'D=/w/f; for n in x y; do p="$D/$n"; rm -rf -- "${p:?}"; done',
+    'D=/w/h; for n in x; do p="$D/$n"; rm -f -- "$p"; done',
+    'D=/w/m; for n in x; do rm -rf "$D/$n/nm"; done',
+    'D=$(mktemp -d /w/w.XXXX); n=x; rm -rf "$D/$n"',
+    'D=$(mktemp -d /w/z.XXXX); n=$(echo x); rm -rf "$D/$n"',
+    'D=$(mktemp -d /w/2.XXXX); n=x; p="$D/$n"; mkdir "$p"; rm -rf "$p"',
+    'D=/w/x; for n in x; do rm -rf "$D/${n:?}"; done',
+    'for n in x; do rm -rf "$TMPDIR/$n"; done',
+    'D=/w/c; for n in x; do rm -rf "${D}/${n}"; done',
+    'D=/w/h; for n in x; do rm -rf /w/h/zz "$D/$n"; done',
+    'D=/w/i; for n in x; do rm -f "$D/$n.log"; done',
+    'D=/w/j; for n in x; do rm -rf $D/$n; done',
+    'D=/w/k; for n in x; do rmdir "$D/$n"; done',
+    'D=/w/v; echo x | while read -r n; do rm -rf "$D/$n"; done',
+    // 赋值不一定执行过、或带不出来的，不能当成写死的值（#270 审查 P1-01，第二轮实测 15 条）
+    'if true; then D=/w/y1; fi; n=x; rm -rf "$D/$n"',
+    'for i in 1; do D=/w/y2; n=x; rm -rf "$D/$n"; done',
+    '{ D=/w/x4; n=x; }; rm -rf "$D/$n"',
+    'true && D=/w/x6; n=x; rm -rf "$D/$n"',
+    'true &&\n  D=/w/x6; n=x; rm -rf "$D/$n"',
+    // 变量后面只剩斜杠（审查 P2-03）
+    'for d in /w/y5; do rm -rf "$d/"; done',
+    'for d in /w/y6; do p="$d/"; rm -rf "$p"; done',
+    'D=$(mktemp -d /w/y7.XXXX); p="$D/"; rm -rf "$p"',
+    'D=/w/y8; p="$D/"; rm -rf "$p"',
+    'D="$TMPDIR/pbx3"; rm -rf "$D/"',
+  ])
+    assert.equal(kindOf(cmd), 'rm-var-path', cmd);
+});
+
+test('路径前两段都是变量，但推得到写死的值、第一段有守护、或中间夹着固定名字：实测放行，不管', () => {
+  for (const cmd of [
+    'for p in /w/c/x /w/c/y; do rm -rf -- "$p"; done',
+    'D=/w/e; p="$D/x"; rm -rf -- "$p"',
+    'D=/w/g; for n in x y; do rm -rf -- "${D:?}/${n:?}"; done',
+    'p=$(mktemp -d /w/i.XXXX); rm -rf "$p"',
+    'D=/w/n; for n in x; do rm -rf "$D/pre-$n"; done',
+    'D=/w/o; b=x; rm -rf "$D/$b"',
+    'D=$(mktemp -d /w/p.XXXX); rm -rf "$D/x"',
+    'D=/w/q; for n in x; do rm -rf "$D/s/$n"; done',
+    'for n in x; do rm -rf "/w/r/$n"; done',
+    'D=/w/s; for n in x; do p="$D/s/$n"; rm -rf "$p"; done',
+    'D=/w/t; for n in x; do p="${D:?}/${n:?}"; rm -rf -- "$p"; done',
+    'D=/w/u; f(){ rm -rf "$D/$1"; }; f x',
+    'D=/w/y; for n in x; do rm -rf "${D:?}/$n"; done',
+    'for n in x; do rm -rf "$TMPDIR/pbz/$n"; done',
+    'D=/w/ab; for n in x; do p="$D/$n"; rm -rf "$p/s"; done',
+    'D="$TMPDIR/pbd"; n=x; rm -rf "$D/$n"',
+    'A=/w; D="$A/af"; n=x; rm -rf "$D/$n"',
+    'D=$(mktemp -d /w/g.XXXX); n=x; rm -rf "${D:?}/$n"',
+    'D=/w/al; for n in x; do p="${D:?}/$n"; rm -rf "$p/s"; done',
+    'D=/w/x1; rm -rf "$D/"',
+    'for d in /w/x2; do rm -rf "${d:?}/"; done',
+    'D=/w/x5; n=x; for i in 1; do rm -rf "$D/$n"; done',
+  ])
+    assert.equal(kindOf(cmd), null, cmd);
+});
+
+test('循环、条件、花括号里的 rm 也查（原来以 do、then 开头就整段放过）：实测会被拦，拦下', () => {
+  const cases = {
+    'D=/w/1; for n in "$D/x"; do rm -f "$n"/*.png; done': 'rm-var-glob',
+    'D=/w/2; for n in "$D/x"; do rm -rf "$n"/*; done': 'rm-whole-dir',
+    'D=/w/4; for n in x; do rm -rf "$(echo $D/x)"; done': 'rm-substitution',
+    'D=/w/5; for n in x; do { rm -rf "$D/$n"; }; done': 'rm-var-path',
+    'if true; then rm -rf "$NOPE/x"; fi': 'rm-unset-var',
+  };
+  for (const [cmd, kind] of Object.entries(cases)) assert.equal(kindOf(cmd), kind, cmd);
+});
+
+test('unset 过的变量当没赋过值，子 shell 里赋的带不出来：拦下（#270 审查 P1-01）', () => {
+  assert.equal(kindOf('D=/safe; n=x; unset D n; rm -rf "$D/$n"'), 'rm-unset-var');
+  assert.equal(kindOf('D=/safe\nunset D\nrm -rf "$D"'), 'rm-unset-var');
+  assert.equal(kindOf('(D=/safe; n=x); rm -rf "$D/$n"'), 'rm-var-path');
+  assert.equal(kindOf('D=/safe; unset D; D=/w; n=x; rm -rf "$D/$n"'), null, '重新赋过值的照常');
+});
+
+test('临时赋值、管道和后台里的赋值留不下来，当没赋过（#270 审查 P1-05）', () => {
+  for (const cmd of [
+    'D=/safe env true\nn=x\nrm -rf "$D/$n"',
+    'D=/safe make build; rm -rf "$D/out"',
+    'D=/safe | cat\nn=x\nrm -rf "$D/$n"',
+    'D=/safe & n=x; rm -rf "$D/$n"',
+    'D=/safe |& cat\nn=x\nrm -rf "$D/$n"',
+    'D=/safe && ls & n=x; rm -rf "$D/$n"',
+    'if x; then D=/safe cmd; fi; rm -rf "$D/out"',
+  ])
+    assert.equal(kindOf(cmd), 'rm-unset-var', cmd);
+  assert.equal(kindOf('n=x\ntrue |& D=/safe\nrm -rf "$D/$n"'), 'rm-var-path', '|& 右边也在子 shell 里');
+  // 前面真赋过值的，临时赋值盖不掉它
+  assert.equal(kindOf('D=/w; n=x; D=/tmp env true; rm -rf "$D/$n"'), null);
+  // 独立赋值、一行赋几个、值里带命令替换或重定向的：照常算赋过
+  for (const cmd of [
+    'D=/safe\nn=x\nrm -rf "$D/$n"',
+    'D=/safe n=x; rm -rf "$D/$n"',
+    'export D=/safe n=x; rm -rf "$D/$n"',
+    'D=$(mktemp -d "/w/a b.XXXX"); rm -rf "$D/x"',
+    'D="$(git rev-parse --show-toplevel 2>/dev/null)"; rm -rf "$D/x"',
+    'D=/safe 2>/dev/null; rm -rf "$D/x"',
+    'E=~/Library/Application\\ Support/x/evidence; rm -rf "$E/snap2"', // 真实命令，回放时发现误拦
+  ])
+    assert.equal(kindOf(cmd), null, cmd);
+});
+
+test('第一段有守护不等于后面的通配符安全：还有没守护的变量就拦，全守护的放行（#270 审查 P1-03）', () => {
+  assert.equal(kindOf('D=/; for n in ""; do rm -rf "${D:?}/$n"/*/; done'), 'rm-var-glob');
+  assert.equal(kindOf('D=/w/7; for n in x; do rm -f "${D:?}/$n"/*.png; done'), 'rm-var-glob');
+  assert.equal(kindOf('D=/w/7; for n in x; do rm -f "${D:?}/${n:?}"/*.png; done'), null);
+  // 只有 :? 是守护；${S%/home/*} 这类裁剪里的星号照旧算通配（真实卡过的一条）
+  assert.equal(kindOf('S=/w/home/x; rm -rf "${S%/home/*}"'), 'rm-var-glob');
+});
+
+test('单引号里的 $ 是普通字符，不当变量推（#270 审查 P2-02）', () => {
+  assert.equal(kindOf("p='$D/$n'; rm -rf \"$p\""), null);
+  assert.equal(kindOf('for n in x; do p="$D/$n"; rm -rf "$p"; done'), 'rm-var-path', '双引号照常推');
+});
+
+test('rm-var-path 的说明：守护要写在拼路径那一步，写在 rm 那一步没用', () => {
+  const hit = check('D=/w/b; for n in x y; do p="$D/$n"; rm -rf -- "$p"; done', ENV);
+  const reason = JSON.parse(hookOutput(hit)).hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /"\$D\/\$n"/);
+  assert.match(reason, /\$\{D:\?\}/);
+  assert.match(reason, /拼路径/);
 });
 
 test('分段：引号、$( )、${ } 里的分隔符不切；2>&1 不算分隔符', () => {
@@ -172,6 +304,7 @@ test('宽泛的 pkill -f 各种写法：拦下', () => {
     'nohup pkill -lf x',
     'pkill -u me -f "cargo test"',
     'sleep 1 && pkill -f -- -weird',
+    'for i in 1 2; do pkill -f "cargo test"; done',
   ])
     assert.equal(kindOf(cmd), 'kill-pkill-broad', cmd);
 });
@@ -233,6 +366,8 @@ test('ps 显示环境变量的各种写法、读 /proc/<pid>/environ：拦下', 
     'cat /proc/1/environ',
     "tr '\\0' '\\n' < /proc/$PID/environ",
     'xargs -0 -n1 </proc/self/environ',
+    'for p in 1 2; do ps eww -p $p; done',
+    'if true; then ps -E -p 1; fi',
   ])
     assert.match(kindOf(cmd) ?? '', /^env-/, cmd);
 });
