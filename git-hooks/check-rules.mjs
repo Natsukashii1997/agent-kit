@@ -344,7 +344,10 @@ const isMechanism = line => {
 };
 // 原因不能是凑数的：至少 6 个字、4 种不同的字（挡住 xxxx、。。。。这类）
 const realReason = text => text.length >= 6 && new Set(text).size >= 4;
-// 一段提交说明里的「强制：」行：{ ok: 写清的几行, bad: 没写清的那行怎么不对, textOnly: 申报只靠文字的原因 }。
+// 「只靠文字」光有原因不放行（agent-kit#273，常浩 2026-12-12 批）：一周收了 28 条全是凭一句理由进来的。还要写一样依据：
+// 实测证据在哪（路径、链接或 issue 号），或者常浩哪天批的。是不是真的，机器不验，每周清单（tools/bloat.mjs）照样列出来给人看
+const BASIS = /[，,；;。\s]*(?:证据[：:]\s*(?:https?:\/\/\S+|[^\s，；。]*\/[^\s，；。]+|[\w./-]*#\d+)|常浩\s*\d{4}-\d{2}-\d{2}\s*批(?:准|的)?)/g;
+// 一段提交说明里的「强制：」行：{ ok: 写清的几行, bad: 没写清的那行怎么不对, textOnly: 申报只靠文字的几行，没写依据的也在内 }。
 // 代码块里的是示例，不算：``` 和 ~~~ 两种围栏都认
 export function admissionLines(message) {
   let ok = 0, bad = '';
@@ -358,10 +361,13 @@ export function admissionLines(message) {
   for (const [, raw] of text.matchAll(ENFORCED)) {
     const line = raw.trim();
     const m = line.match(NEEDS_REASON);
-    if (m ? realReason((m[2] || '').trim()) : isMechanism(line)) {
-      ok += 1;
-      if (m?.[1] === '只靠文字') textOnly.push(line);
-    } else if (!bad) bad = `「强制：${line}」没写清：${m ? `「${m[1]}」后面要跟说得清的原因（至少 6 个字）` : '要写出检查、钩子或测试的名字和位置（如 tests/a.test.mjs、check-rules 的 budget 规则）'}`;
+    const reason = (m?.[2] || '').replace(BASIS, '').trim();
+    const reasoned = m ? realReason(reason) : isMechanism(line);
+    const byText = m?.[1] === '只靠文字';
+    if (reasoned && byText) textOnly.push(line);
+    if (reasoned && (!byText || m[2].search(BASIS) >= 0)) ok += 1;
+    else if (reasoned && !bad) bad = `「强制：${line}」没写清：「只靠文字」还要写依据：「证据：实测记录的路径或链接」，或「常浩 YYYY-MM-DD 批」。能转成检查、钩子或测试的先转`;
+    else if (!bad) bad = `「强制：${line}」没写清：${m ? `「${m[1]}」后面要跟说得清的原因（至少 6 个字）` : '要写出检查、钩子或测试的名字和位置（如 tests/a.test.mjs、check-rules 的 budget 规则）'}`;
   }
   return { ok, bad, textOnly };
 }
