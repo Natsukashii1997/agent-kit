@@ -18,12 +18,12 @@ test('取一节正文：标题编号不同也能比', () => {
 
 // 返回假的家目录；状态目录固定在 <home>/state，安装和体检用同一个
 const stateOf = home => path.join(home, 'state');
-function fakeHome({ claudeSection = '内容 A', codexSection = '内容 A', installed = true } = {}) {
+function fakeHome({ installed = true } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-doc-'));
   fs.mkdirSync(path.join(home, '.claude'));
   fs.mkdirSync(path.join(home, '.codex'));
-  fs.writeFileSync(path.join(home, '.claude', 'CLAUDE.md'), `## 7. 跨项目沉淀\n${claudeSection}\n## 8. 别的\n`);
-  fs.writeFileSync(path.join(home, '.codex', 'AGENTS.md'), `## 跨项目沉淀\n${codexSection}\n`);
+  fs.writeFileSync(path.join(home, '.claude', 'CLAUDE.md'), '## 别的\n');
+  fs.writeFileSync(path.join(home, '.codex', 'AGENTS.md'), '## 别的\n');
   if (installed) {
     const log = console.log;
     console.log = () => {};
@@ -47,19 +47,17 @@ test('装好、两份指令一致：hook 检查和指令比对都通过', () => 
   assert.equal(byName(res, '已装的 hook 与仓库一致').status, 'ok');
   assert.equal(byName(res, 'Codex hook').status, 'ok');
   assert.equal(byName(res, 'hook 实跑自检').status, 'ok');
-  assert.equal(byName(res, '两份全局指令').status, 'ok');
   assert.equal(byName(res, 'Claude 自动记忆').status, 'info');
 });
 
-test('没装、两份指令不一致：分别报警告和失败，并指出哪一行不同', () => {
-  const home = fakeHome({ codexSection: '内容 B', installed: false });
+test('没装：报警告', () => {
+  const home = fakeHome({ installed: false });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-state-'));
   const res = runDoctor({ home, env: {}, dir, run: realRun, config: {} });
   assert.equal(byName(res, 'Claude 权限规则').status, 'warn');
   assert.equal(byName(res, 'Codex hook').status, 'warn');
-  const sync = byName(res, '两份全局指令');
-  assert.equal(sync.status, 'fail');
-  assert.ok(sync.detail.some(d => d.includes('内容 B')));
+  // 两份全局指令逐字比对（#160）2026-12-12 去掉：两份都由 global/shared 拼出，「全局指令 … 与仓库版一致」已把关
+  assert.equal(byName(res, '两份全局指令'), undefined);
 });
 
 test('仓库：本地 main 有没推的提交要报；读不了的目录指向 G-05', () => {
