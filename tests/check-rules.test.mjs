@@ -564,15 +564,16 @@ test('checkRules.budgets、ruleFiles 写错了直接报错', t => {
   assert.deepEqual(readConfig(root, names).checkRules.budgets, { ...DEFAULTS.checkRules.budgets, 'LESSONS.md': 9 }, '和默认值合并');
 });
 
-test('「强制：」怎样算写清：要有找得到的机制，或「只靠文字 / 不适用」加说得清的原因；凑数的、代码块里的示例不算（#213 审查 AK209-P2-03）', () => {
+test('「强制：」怎样算写清：要有找得到的机制，或「不适用」加原因，或「只靠文字」加原因和依据；凑数的、代码块里的示例不算（#213 审查 AK209-P2-03）', () => {
   const ok = text => admissionLines(text).ok;
-  for (const good of ['强制：git-hooks/check-rules.mjs 的 budget 规则', '强制: tests/a.test.mjs', '强制：推送前检查的 desktop 规则', '强制：CI 里的 lint', '强制：CI 上的 check-rules 检查', '强制：Makefile 的 check target', '强制：只靠文字，行为变没变要读懂需求才能判', '强制：不适用，加的是文档导航不是规则']) assert.equal(ok(good), 1, good);
+  for (const good of ['强制：git-hooks/check-rules.mjs 的 budget 规则', '强制: tests/a.test.mjs', '强制：推送前检查的 desktop 规则', '强制：CI 里的 lint', '强制：CI 上的 check-rules 检查', '强制：Makefile 的 check target', '强制：只靠文字，行为变没变要读懂需求才能判，证据：docs/history/a.md', '强制：只靠文字，行为变没变要读懂需求才能判，常浩 2026-12-12 批', '强制：不适用，加的是文档导航不是规则']) assert.equal(ok(good), 1, good);
   // 只有泛泛的「检查」「钩子」、没有名字的不算
-  for (const bad of ['强制：check lint', '强制：test target', '强制：hook lint', '强制：CI', '强制：test', '强制：lint', '强制：check', '强制：hook', '强制：test test', '强制：跑一下 test 检查', '强制：abcd', '强制：有', '强制：已经强制了', '强制：提交前检查一遍', '强制：钩子里加一下', '强制：只靠文字', '强制：只靠文字，xxxxxxxx', '强制：只靠文字，没办法', '强制：不适用，。。。。。。', '说明里提到 强制：tests/a.test.mjs']) assert.equal(ok(bad), 0, bad);
+  for (const bad of ['强制：check lint', '强制：test target', '强制：hook lint', '强制：CI', '强制：test', '强制：lint', '强制：check', '强制：hook', '强制：test test', '强制：跑一下 test 检查', '强制：abcd', '强制：有', '强制：已经强制了', '强制：提交前检查一遍', '强制：钩子里加一下', '强制：只靠文字', '强制：只靠文字，xxxxxxxx', '强制：只靠文字，没办法', '强制：只靠文字，行为变没变要读懂需求才能判', '强制：只靠文字，行为变没变要读懂需求才能判，证据：有', '强制：只靠文字，行为变没变要读懂需求才能判，常浩批过', '强制：只靠文字，证据：docs/history/a.md', '强制：只靠文字，常浩 2026-12-12 批', '强制：不适用，。。。。。。', '说明里提到 强制：tests/a.test.mjs']) assert.equal(ok(bad), 0, bad);
   assert.equal(ok('写法示例：\n```\n强制：tests/a.test.mjs\n```\n'), 0, '代码块里的是示例');
   assert.equal(ok('写法示例：\n~~~text\n强制：tests/a.test.mjs\n~~~\n强制：tests/b.test.mjs\n'), 1, '波浪线围栏里的也是示例，围栏外的照认');
-  assert.equal(ok('标题\n\n强制：tests/a.test.mjs\n强制：只靠文字，判断题机器读不懂需求\n'), 2);
-  assert.deepEqual(admissionLines('强制：只靠文字，判断题机器读不懂需求').textOnly, ['只靠文字，判断题机器读不懂需求']);
+  assert.equal(ok('标题\n\n强制：tests/a.test.mjs\n强制：只靠文字，判断题机器读不懂需求，常浩 2026-12-12 批\n'), 2);
+  assert.deepEqual(admissionLines('强制：只靠文字，判断题机器读不懂需求').textOnly, ['只靠文字，判断题机器读不懂需求'], '没写依据的不放行，但每周清单照样列出来（历史提交就是这样写的）');
+  assert.match(admissionLines('强制：只靠文字，判断题机器读不懂需求').bad, /还要写依据：.*证据：.*常浩 YYYY-MM-DD 批/);
   assert.match(admissionLines('强制：abcd').bad, /要写出检查、钩子或测试的名字和位置/);
 });
 
@@ -593,6 +594,8 @@ test('新规则准入：规则文件变大的每个提交都要有一行「强�
   commit('补说明', '强制：只靠文字');
   assert.match(adm()[0], /只有 0 行（「强制：只靠文字」没写清：「只靠文字」后面要跟说得清的原因（至少 6 个字））$/);
   commit('补说明', '强制：只靠文字，行为变没变要读懂需求才能判');
+  assert.match(adm()[0], /只有 0 行（.*还要写依据/, '2026-12-12 收紧：一句理由不再放行');
+  commit('补说明', '强制：只靠文字，行为变没变要读懂需求才能判，常浩 2026-12-12 批');
   assert.deepEqual(adm(), [], '后面补一次提交写清就放行，不用改历史');
   // 同一条分支再加一条规则：前面那一行不能管两条（2026-12-02 自验时发现「分支里有一行就行」会放过第二条）
   write('global/shared/a.md', '甲\n乙：推送前跑规则检查。\n');
@@ -607,7 +610,7 @@ test('新规则准入：规则文件变大的每个提交都要有一行「强�
   write('global/shared/a.md', '甲\n乙：推送前跑规则检查。\n丙：每次改动前先默念三遍需求。\n');
   commit('加丙');
   assert.match(adm()[0], /本分支有 3 个提交让它变大（.*加丙），提交说明里写清的「强制：」只有 2 行/);
-  commit('补说明', '强制：只靠文字，默念没法由机器看见');
+  commit('补说明', '强制：只靠文字，默念没法由机器看见，证据：docs/history/a.md');
   assert.deepEqual(adm(), []);
   // 一进一出（总量没变大）、从一个规则文件挪到另一个、改的不是规则文件：都不查
   rebase();
@@ -654,9 +657,9 @@ test('新规则准入：只沿本分支主线记账。合并 main 不欠账；�
   git('merge', '-q', '--no-ff', '--no-commit', 'b');
   commit('M 合并 b');
   assert.match(adm()[0], /本分支有 2 个提交让它变大（[0-9a-f]+ A1 加乙；[0-9a-f]+ A2 加丙），提交说明里写清的「强制：」只有 0 行/);
-  commit('补 A1', '强制：只靠文字，乙是判断题机器读不懂');
+  commit('补 A1', '强制：只靠文字，乙是判断题机器读不懂，常浩 2026-12-12 批');
   assert.equal(adm().length, 1, '两笔账一行不够');
-  commit('补 A2', '强制：只靠文字，丙也是判断题机器读不懂');
+  commit('补 A2', '强制：只靠文字，丙也是判断题机器读不懂，常浩 2026-12-12 批');
   assert.deepEqual(adm(), []);
 
   // 二、把 main 合进分支：main 上别人加的规则不算本分支的，合并提交不欠账
@@ -705,7 +708,7 @@ test('新规则准入：只沿本分支主线记账。合并 main 不欠账；�
   git('merge', '-q', '--no-ff', '--no-commit', 'c2');
   commit('反向合并 c2');
   assert.match(adm()[0], /本分支有 1 个提交让它变大（[0-9a-f]+ 反向合并 c2），提交说明里写清的「强制：」只有 0 行/);
-  commit('补 c2', '强制：只靠文字，庚和辛都是判断题机器读不懂');
+  commit('补 c2', '强制：只靠文字，庚和辛都是判断题机器读不懂，常浩 2026-12-12 批');
   assert.deepEqual(adm(), []);
   git('switch', '-q', 'c');
 
