@@ -3,7 +3,7 @@
 //   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs report   打印本分支的改动清单（不联网、不写东西）
 //   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs review   把动了原有测试或检查、还没审过的项送另一家模型审
 //       选项：--reviewer codex|claude（默认：Claude 写的交 Codex，Codex 写的交 Claude；指定成写代码的那一家会被拒）；--timeout <分钟>，默认 20
-//       交 Codex 审用 gpt-6.3-astra、max 强度（codex-worker.mjs 的 REVIEW_MODEL / REVIEW_EFFORT）
+//       交 Codex 审用 gpt-6.3-astra、high 强度（codex-worker.mjs 的 REVIEW_MODEL / REVIEW_EFFORT）
 //   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs pr       把改动清单写进当前分支 PR 的正文（原地刷新）
 // 判定都在 git-hooks/change-guard.mjs。合并前 hooks/guard-git.mjs 和合并执行器按 PR 的真实版本重算，不信正文写的结论；
 // 审查结论绑在整个改动的摘要上，改动再变（实现或测试又改了）就要重审。
