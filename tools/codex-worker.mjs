@@ -16,10 +16,11 @@ import { fileURLToPath } from 'node:url';
 // 派写代码的默认模型和强度
 export const MODEL = 'gpt-6-luna';
 export const EFFORT = 'high';
-// 送 Codex 审查（change-review.mjs review）的默认模型和强度，常浩 2026-12-12 定（agent-kit#282）。
+// 送 Codex 审查（change-review.mjs review）的默认模型和强度，常浩 2026-12-12 定（agent-kit#282）；
+// 强度同日从 max 降到 high（agent-kit#284）：max 档在 Plus 额度下几次审查就用完 5 小时额度（personal-ai-os LESSONS L-03）。
 // gpt-6.3-astra 要 Codex CLI 0.177 起：0.166.0 报「not supported when using Codex with a ChatGPT account」，0.177.3 实测可用
 export const REVIEW_MODEL = 'gpt-6.3-astra';
-export const REVIEW_EFFORT = 'max';
+export const REVIEW_EFFORT = 'high';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export const DEFAULT_TIMEOUT_MIN = 60;
 export const EXIT = { OK: 0, CODEX_FAILED: 1, BAD_INPUT: 2, START_FAILED: 3, TIMEOUT: 4, SIGNALED: 5, OUTPUT_MISSING: 6, UNEXPECTED_COMMIT: 7 };

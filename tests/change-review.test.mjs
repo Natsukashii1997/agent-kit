@@ -149,7 +149,7 @@ test('命令行：不认识的子命令和参数直接报错；送审提示词�
   assert.match(p, /1\. 〔申明无法测试〕web\/a\.vue：删改 30 行/);
 });
 
-test('送 Codex 审查默认用 gpt-6.3-astra、max 强度（agent-kit#282）', () => {
+test('送 Codex 审查默认用 gpt-6.3-astra、high 强度（agent-kit#282、#284）', () => {
   const args = codexReviewArgs({ out: '/o.md', timeoutMin: 20, dir: '/wt' });
-  assert.deepEqual(args, ['--out', '/o.md', '--timeout', '20', '--model', 'gpt-6.3-astra', '--effort', 'max', '/wt', '-']);
+  assert.deepEqual(args, ['--out', '/o.md', '--timeout', '20', '--model', 'gpt-6.3-astra', '--effort', 'high', '/wt', '-']);
 });
