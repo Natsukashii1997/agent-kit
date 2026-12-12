@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs, buildArgs, threadId, checkWorktree, cleanEnv, codexEnv, sessionCwd, sessionsDir, judge, errorLines, safetyArgs, profileToml, readRoots, foreignCodexConfigs, gitView, gitPath, snapshot, dotGit, codexTmpDirs, resolveBin, readOwnFile, launchCmd, safePath, hardLinked, MODEL, EFFORT, EXIT } from '../tools/codex-worker.mjs';
+import { parseArgs, buildArgs, threadId, checkWorktree, cleanEnv, codexEnv, sessionCwd, sessionsDir, judge, errorLines, safetyArgs, profileToml, readRoots, foreignCodexConfigs, gitView, gitPath, snapshot, dotGit, codexTmpDirs, resolveBin, readOwnFile, launchCmd, safePath, hardLinked, MODEL, EFFORT, REVIEW_MODEL, REVIEW_EFFORT, EXIT } from '../tools/codex-worker.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../tools/codex-worker.mjs', import.meta.url));
 const ENV = cleanEnv();
@@ -42,6 +42,17 @@ test('参数：新开、追加、另存、超时、缺参', () => {
   assert.match(parseArgs(['--resume']).error, /会话 ID/);
   assert.match(parseArgs(['wt', 'T', '--timeout', '0']).error, /正数/);
   assert.match(parseArgs(['a', 'b', 'c']).error, /用法/);
+});
+
+test('参数：--model、--effort 换模型和强度，不给时用派写代码的默认值（agent-kit#282）', () => {
+  const d = parseArgs(['wt', 'T']);
+  assert.deepEqual([d.model, d.effort], [MODEL, EFFORT]);
+  const r = parseArgs(['--model', REVIEW_MODEL, '--effort', REVIEW_EFFORT, 'wt', 'T']);
+  assert.deepEqual([r.model, r.effort, r.worktree, r.task, r.error], ['gpt-6.3-astra', 'max', 'wt', 'T', null]);
+  assert.match(parseArgs(['wt', 'T', '--model']).error, /模型名/);
+  assert.match(parseArgs(['--effort', 'max" -c x="y', 'wt', 'T']).error, /只能是/);
+  const args = buildArgs({ task: 'T', resume: null, lastFile: '/x/last.md', dir: '/wt', model: r.model, effort: r.effort });
+  assert.ok(args.includes('gpt-6.3-astra') && args.includes('model_reasoning_effort="max"') && !args.includes(MODEL));
 });
 
 test('命令：权限档案（根目录不可读、只放开运行目录、断网）、不读用户配置、关 apps、钩子和子代理、MCP 置空、代理变量不进命令；不混用旧 sandbox_mode', () => {

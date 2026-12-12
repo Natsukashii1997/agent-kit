@@ -9,7 +9,7 @@ import path from 'node:path';
 const STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'change-review-state-'));
 process.env.AGENT_KIT_STATE_DIR = STATE;
 process.on('exit', () => fs.rmSync(STATE, { recursive: true, force: true }));
-const { authorOf, main, parseVerdicts, pickReviewer, pr, review, reviewPrompt } = await import('../tools/change-review.mjs');
+const { authorOf, codexReviewArgs, main, parseVerdicts, pickReviewer, pr, review, reviewPrompt } = await import('../tools/change-review.mjs');
 const { mergeCheck, parseBlock, readVerdicts } = await import('../git-hooks/change-guard.mjs');
 
 const quiet = () => {
@@ -147,4 +147,9 @@ test('命令行：不认识的子命令和参数直接报错；送审提示词�
   const p = reviewPrompt({ repo: 'o/r', branch: 'b', base: 'a1', head: 'b2' }, [{ kind: 'waived', file: 'web/a.vue', line: 0, text: '删改 30 行' }], '');
   assert.match(p, /只读不改/);
   assert.match(p, /1\. 〔申明无法测试〕web\/a\.vue：删改 30 行/);
+});
+
+test('送 Codex 审查默认用 gpt-6.3-astra、max 强度（agent-kit#282）', () => {
+  const args = codexReviewArgs({ out: '/o.md', timeoutMin: 20, dir: '/wt' });
+  assert.deepEqual(args, ['--out', '/o.md', '--timeout', '20', '--model', 'gpt-6.3-astra', '--effort', 'max', '/wt', '-']);
 });

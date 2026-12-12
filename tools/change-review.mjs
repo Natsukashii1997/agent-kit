@@ -3,6 +3,7 @@
 //   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs report   打印本分支的改动清单（不联网、不写东西）
 //   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs review   把动了原有测试或检查、还没审过的项送另一家模型审
 //       选项：--reviewer codex|claude（默认：Claude 写的交 Codex，Codex 写的交 Claude；指定成写代码的那一家会被拒）；--timeout <分钟>，默认 20
+//       交 Codex 审用 gpt-6.3-astra、max 强度（codex-worker.mjs 的 REVIEW_MODEL / REVIEW_EFFORT）
 //   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs pr       把改动清单写进当前分支 PR 的正文（原地刷新）
 // 判定都在 git-hooks/change-guard.mjs。合并前 hooks/guard-git.mjs 和合并执行器按 PR 的真实版本重算，不信正文写的结论；
 // 审查结论绑在整个改动的摘要上，改动再变（实现或测试又改了）就要重审。
@@ -14,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntry } from '../hooks/lib/common.mjs';
+import { REVIEW_MODEL, REVIEW_EFFORT } from './codex-worker.mjs';
 import { KIND, analyze, gitIn, guardDir, logEvent, readVerdicts, renderBlock, upsertBlock } from '../git-hooks/change-guard.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -61,10 +63,13 @@ export function parseVerdicts(text, n) {
   return Array.from({ length: n }, (_, i) => got.get(i + 1) || { verdict: '不通过', reason: '审查回复里没有这一项的结论' });
 }
 
+// 送 Codex 审查时交给 codex-worker 的参数：模型和强度用审查专用的默认值（agent-kit#282），不用派写代码的那组
+export const codexReviewArgs = ({ out, timeoutMin, dir }) => ['--out', out, '--timeout', String(timeoutMin), '--model', REVIEW_MODEL, '--effort', REVIEW_EFFORT, dir, '-'];
+
 // 真正调审查方：结果写进 out 文件。返回 { ok, error }
 function runReviewer({ reviewer, dir, prompt, out, timeoutMin }) {
   if (reviewer === 'codex') {
-    const r = spawnSync(process.execPath, [path.join(HERE, 'codex-worker.mjs'), '--out', out, '--timeout', String(timeoutMin), dir, '-'], { input: prompt, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync(process.execPath, [path.join(HERE, 'codex-worker.mjs'), ...codexReviewArgs({ out, timeoutMin, dir })], { input: prompt, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
     return r.status === 0 ? { ok: true } : { ok: false, error: `codex-worker 退出码 ${r.status}：${(r.stderr || '').trim().split('\n').slice(-3).join(' / ')}` };
   }
   const r = spawnSync('claude', ['-p', '--output-format', 'text', '--permission-mode', 'plan', '--allowedTools', 'Read', 'Grep', 'Glob', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)'], { cwd: dir, input: prompt, encoding: 'utf8', timeout: timeoutMin * 60000, maxBuffer: 64 * 1024 * 1024 });
