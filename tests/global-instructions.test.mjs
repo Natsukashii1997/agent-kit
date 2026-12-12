@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { GLOBAL_RULES_LIMIT, SHARED_DIR, sizeNote, compose, expandShared, firstDiff, inspect, loadReplace, main, parsePersonal, replaceOutsideKeep } from '../tools/global-instructions.mjs';
-import { extractSection, runDoctor } from '../tools/doctor.mjs';
+import { runDoctor } from '../tools/doctor.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const quiet = fn => {
@@ -84,14 +84,6 @@ const composed = tool => {
   return r.text;
 };
 
-test('仓库版两份全局指令拼装后「跨项目沉淀」逐字相同（#160；瘦身 H 节后由共用部分保证）', () => {
-  const a = extractSection(composed('claude'), '跨项目沉淀');
-  const b = extractSection(composed('codex'), '跨项目沉淀');
-  assert.notEqual(a, null, 'Claude 那份找不到「跨项目沉淀」一节');
-  assert.notEqual(b, null, 'Codex 那份找不到「跨项目沉淀」一节');
-  assert.equal(a, b, '两段要一字不差：放在 global/shared/lessons.md，别在某一份里单独改');
-});
-
 test('共用部分：Codex 那份按替换表换掉「我」和 Claude 专有的节号；缺文件报名字', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-shared-'));
   fs.writeFileSync(path.join(dir, 'x.md'), '我定的，按第 15 节办。\n\n');
@@ -129,7 +121,7 @@ test('替换表缺了或不合法：Codex 拼装报错、--apply 不写，不静
     assert.match(loadReplace(dir).error || '', re, name);
     assert.match(expandShared(base, 'codex', dir).error || '', re, name);
     // Claude 那份不用替换表，照常拼
-    assert.equal(expandShared('<!-- shared:lessons -->', 'claude', dir).error, null, name);
+    assert.equal(expandShared('<!-- shared:decided -->', 'claude', dir).error, null, name);
   }
   const { home, dir: state, env } = setup();
   const before = '旧内容\n';
@@ -144,22 +136,23 @@ test('替换表缺了或不合法：Codex 拼装报错、--apply 不写，不静
 test('真实拼装：AI 自己的「我」不换，Codex 专有的说法补上，G-03 两份都在（#181 审查 P1-01、P2-01～03）', () => {
   const codex = composed('codex');
   const claude = composed('claude');
-  for (const keep of ['「下一步我会……」', '「你原话 → 我补了什么、为什么」']) {
-    assert.ok(codex.includes(keep), `Codex 那份应保留 ${keep}`);
-    assert.ok(claude.includes(keep), `Claude 那份应保留 ${keep}`);
-  }
+  for (const keep of ['「下一步我会……」', '「你原话 → 我补了什么、为什么」']) assert.ok(codex.includes(keep), `Codex 那份应保留 ${keep}`);
+  assert.ok(claude.includes('「下一步我会……」'), 'Claude 那份应保留「下一步我会……」');
+  // 2026-12-12 消融后：「先校准问题」只留在 Codex 那份（Claude 由复述钩子管），G-03 所在的「跨项目沉淀」两份都退出
+  assert.ok(!claude.includes('「你原话 → 我补了什么、为什么」'));
   for (const bad of ['常浩补了什么', '常浩顺手改的', '下一步常浩会', '交给子 agent、Codex、Hermes']) assert.ok(!codex.includes(bad), `Codex 那份不该有「${bad}」`);
   assert.ok(codex.includes('交给子 agent、Claude、Hermes 做界面时'));
   assert.ok(codex.includes('安装、更新或启用第三方能力（见「软件项目、Skill 与维护入口」）'));
   for (const text of [codex, claude]) {
-    assert.ok(text.includes('全局坑 G-03 每次都要守'));
+    assert.ok(!text.includes('全局坑 G-03 每次都要守'));
     assert.ok(text.includes('skill 说明、合同）'));
   }
 });
 
 test('钩子认的固定字样还在两份规则里（agent-kit#206 精简重写后加）', () => {
   // wrapup-guard 认「**当前状态**：〔状态词〕」「**下一步**」和「回复『X』」；commit-msg 认「同类：」；这些字样从规则里消失，钩子就没东西可查
-  const fixed = ['**本次完成**：', '**当前状态**：〔状态词〕', '**下一步**：', '**主线**：', '〔已结束〕', '〔等你决定〕', '〔等你操作〕', '〔后台进行中〕', '〔受阻〕', '「回复『X』」', '「同类：」', '先问清单', '替身通过'];
+  const fixed = ['**本次完成**：', '**当前状态**：〔状态词〕', '**下一步**：', '**主线**：', '〔已结束〕', '〔等你决定〕', '〔等你操作〕', '〔后台进行中〕', '〔受阻〕', '「回复『X』」', '先问清单'];
+  // 「同类：」由 commit-msg 钩子自己的报错说明写法，「替身通过」随第 11 节非验收部分退出（2026-12-12 消融）
   for (const tool of ['claude', 'codex']) {
     const text = composed(tool);
     for (const s of fixed) assert.ok(text.includes(s), `${tool} 那份缺固定字样 ${s}`);
@@ -169,10 +162,10 @@ test('钩子认的固定字样还在两份规则里（agent-kit#206 精简重写
 
 test('占位写坏了认不出：两份都报错，不把占位原样装进去（#181 审查 P2-06）', () => {
   for (const tool of ['claude', 'codex']) {
-    const r = expandShared('# A\n<!-- shared:lessons -->\n\n## B\n<!-- shared:lessons-->\n', tool);
+    const r = expandShared('# A\n<!-- shared:decided -->\n\n## B\n<!-- shared:decided-->\n', tool);
     const m = (r.error || '').match(/第 (\d+) 行有认不出的共用部分占位/);
     assert.ok(m, `${tool}：${r.error}`);
-    assert.equal(r.text.split('\n')[Number(m[1]) - 1], '<!-- shared:lessons-->', '行号指向写坏的那一行');
+    assert.equal(r.text.split('\n')[Number(m[1]) - 1], '<!-- shared:decided-->', '行号指向写坏的那一行');
   }
 });
 

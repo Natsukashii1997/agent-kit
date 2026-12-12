@@ -264,23 +264,6 @@ function checkHooks({ home, run, env, dir }) {
   return results;
 }
 
-function checkInstructionSync({ home, env, config }) {
-  const heading = config.instructionSection || '跨项目沉淀';
-  const claudeFile = path.join(home, '.claude', 'CLAUDE.md');
-  const codexFile = path.join(env.CODEX_HOME || path.join(home, '.codex'), 'AGENTS.md');
-  const a = extractSection(readText(claudeFile), heading);
-  const b = extractSection(readText(codexFile), heading);
-  const name = `两份全局指令「${heading}」一致`;
-  if (a === null || b === null)
-    return { name, status: 'warn', detail: [`找不到这一节：${[a === null && claudeFile, b === null && codexFile].filter(Boolean).join('、')}`] };
-  if (a === b) return { name, status: 'ok', detail: [`${a.split('\n').length} 行逐字相同`] };
-  const la = a.split('\n');
-  const lb = b.split('\n');
-  const i = la.findIndex((l, k) => l !== lb[k]);
-  const at = i < 0 ? Math.min(la.length, lb.length) : i;
-  return { name, status: 'fail', detail: [`第 ${at + 1} 行起不同`, `Claude：${la[at] ?? '（没有这一行）'}`, `Codex ：${lb[at] ?? '（没有这一行）'}`, '改成一样后再跑一次体检'] };
-}
-
 // 全局指令进 git（#13）：已装的 CLAUDE.md / AGENTS.md 应等于「仓库版 global/ + 本机个人段」。
 // 不一致多半是有人直接改了已装的文件：改动没进 PR、也没版本记录。
 function checkGlobalInstructions({ home, env, dir }) {
@@ -777,7 +760,6 @@ export function runDoctor(deps = {}) {
   };
   return [
     ...checkHooks(ctx),
-    checkInstructionSync(ctx),
     ...checkGlobalInstructions(ctx),
     checkAutoMemory(ctx),
     checkPostpaneIdentity(ctx),

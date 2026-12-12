@@ -10,7 +10,6 @@ import unittest
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "context_handoff.py"
 EXAMPLE = HERE.parent.parent / "config" / "context-handoff.example.json"
-GLOBAL_RULE = HERE.parent.parent / "global" / "claude" / "CLAUDE.md"
 
 
 def assistant(tokens, sidechain=False):
@@ -48,10 +47,10 @@ class ContextHandoff(unittest.TestCase):
         text = out["additionalContext"]
         self.assertIn("约 52%", text)
         # 2026-12-06：到线只是建议；明确授权无人托管的原地接着做、不另发消息；其余做得完就做完、否则在最近的干净断点交接。
-        # 钩子正文、交接卡格式、全局第 5 节分开核，任何一处单独退回旧口径都要变红（#243 审查 P1-03）
+        # 钩子正文、交接卡格式分开核，任何一处单独退回旧口径都要变红（#243 审查 P1-03；全局第 5 节 2026-12-12 退出全局规则）
         body, _, card = text.partition("\n\n# 交接卡格式与接手开工规则")
         self.assertTrue(card, "交接卡格式要附在提醒正文后面")
-        for where, part in (("钩子正文", body), ("交接卡格式", card), ("全局第 5 节", next(l for l in GLOBAL_RULE.read_text(encoding="utf-8").splitlines() if l.startswith("- 交接：")))):
+        for where, part in (("钩子正文", body), ("交接卡格式", card)):
             self.assertIn("建议", part, where)
             self.assertIn("不是硬性要求", part, where)
             self.assertIn("明确授权本任务无人托管", part, where)

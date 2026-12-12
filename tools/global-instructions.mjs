@@ -31,14 +31,17 @@ export const SHARED_DIR = path.join(KIT, 'global', 'shared');
 //   上限 = min(5% × Codex 最小常用可读范围 × Codex 字节/token, 5% × Claude 最小常用可读范围 × Claude 字节/token, Codex 默认 project_doc_max_bytes)，往下取整到千字节。
 // 2026-12-05 实测：Codex 258,400 × 5% × 3.549 ≈ 45,853；Claude 1,000,000（近 30 天主会话和子会话用到的模型都是 100 万）× 5% × 2.44 = 122,000；Codex 0.166.0 默认 32,768。
 // 起决定作用的是 Codex 默认预算，取整得 32,000。5% 是 Claude Code 判定指令文件过大的系数。
+// 2026-12-12 收紧（agent-kit#272，常浩批「上限收到删后实际大小加一成」）：盲法消融里全量规则没比删掉通用做法的那档做得更好，
+//   删掉后两份装机版是 Claude 18,772、Codex 27,515 字节；目标取较大的那份往上取整到百字节，27,600，上沿 30,300。
+//   上面的公式算出的是能放多少，不是该放多少；以后只在这个数以下找地方，公式变小时取两者中小的。
 // 每 90 天按 docs/机器执行层.md「全局规则篇幅上限」重算一次：算出来变小直接收紧，变大交常浩批。
 // calibrated 按 UTC 日期算天数（Date.parse('YYYY-MM-DD') 是 UTC 零点）。
 // 目标加容许范围（常浩 2026-12-08：「规则的字数上限改成一个范围，可以稍微多或者少，而不是严格的字数，不要因为这个界限导致影响正常使用」）：
 //   target 是按上面公式算出的目标，bytes 是容许范围上沿 = target × (1 + TOLERANCE)，往下取整到百字节。
 //   超过 target、没超 bytes：只提示，照常合并、装机；超过 bytes：仓库版不让合并（tests/anti-bloat.test.mjs），要加先减。
 export const GLOBAL_RULES_TOLERANCE = 0.1;
-const GLOBAL_RULES_TARGET = 32_000;
-export const GLOBAL_RULES_LIMIT = { target: GLOBAL_RULES_TARGET, bytes: Math.floor(GLOBAL_RULES_TARGET * (1 + GLOBAL_RULES_TOLERANCE) / 100) * 100, calibrated: '2026-12-05', everyDays: 90 };
+const GLOBAL_RULES_TARGET = 27_600;
+export const GLOBAL_RULES_LIMIT = { target: GLOBAL_RULES_TARGET, bytes: Math.floor(GLOBAL_RULES_TARGET * (1 + GLOBAL_RULES_TOLERANCE) / 100) * 100, calibrated: '2026-12-12', everyDays: 90 };
 
 // 装机预览里篇幅那一行：没超目标不打；超目标没超上沿打 ℹ（不用处理）；超上沿打 ⚠（照常可装）
 export function sizeNote(tool, size, limit = GLOBAL_RULES_LIMIT) {

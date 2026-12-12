@@ -1,4 +1,4 @@
-// 先复述再动手（只装 Claude Code，agent-kit#261）：全局第 13 节，回常浩亲手发的每条消息，答复第一段固定写
+// 先复述再动手（只装 Claude Code，agent-kit#261）：回常浩亲手发的每条消息，答复第一段固定写
 // 「我的理解」「三问」两项，写完接着做、不停下等确认。常浩 2026-12-08 定「这个写死」。
 //
 // 设计（2026-12-08 改，常浩原话「按推荐改」）：只在开工时提醒、收尾时补查一次，任何时候不在中途拦工具调用。
@@ -20,7 +20,7 @@ import { isEntry, isTurnStart, parseJson, readBackward, readStdin, stateDir } fr
 
 export const OFF_FILE = 'restate-guard.off';
 export const LOG_FILE = 'restate-guard.jsonl';
-export const MARK = '先复述再动手（全局第 13 节';
+export const MARK = '先复述再动手（';
 
 // 格式：一段以「我的理解：」开头（允许空白、加粗、引用号）；「三问：」在这一段里，或者是紧接着的下一段的开头；
 // ①②③（或分行的 1. 2. 3.）都在「三问」所在的那一段里。复述得对不对机器判不了
@@ -121,13 +121,13 @@ const FORMAT = [
 ].join('\n');
 
 export const REMINDER = [
-  `${MARK}，agent-kit#261）：这条消息如果是常浩亲手发的，答复第一段先写下面两项，写完紧接着做，不停下等他确认；小事每项一句即可。`,
+  `${MARK}agent-kit#261）：这条消息如果是常浩亲手发的，答复第一段先写下面两项，写完紧接着做，不停下等他确认；小事每项一句即可。`,
   FORMAT,
   '（驿窗转来的 ChatGPT 回信、后台通知不用写。）',
 ].join('\n');
 
 const BLOCK_REASON = [
-  `${MARK}，agent-kit#261）：这一轮是常浩亲手发的消息，整轮答复里没有以这两项开头的段落。另起一段把这两项写在最前面，再把答复原样重发一遍：`,
+  `${MARK}agent-kit#261）：这一轮是常浩亲手发的消息，整轮答复里没有以这两项开头的段落。另起一段把这两项写在最前面，再把答复原样重发一遍：`,
   FORMAT,
 ].join('\n');
 
