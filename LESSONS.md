@@ -211,11 +211,7 @@
 - 并入的 G-16「Safari「添加到程序坞」网页应用打开时用磁盘里的旧首页：发布换了哈希就黑屏，刷新才好」（2026-10-28 新增）：
   - 现象：打开程序坞里的网页应用是一片空白（只有背景色），按 ⌘R 就正常。（全文见归档）
   - 根因：网页应用恢复窗口时直接用磁盘缓存里的旧首页，首页设 `Cache-Control: no-cache`（或干脆不写缓存头）都拦不住。（全文见归档）
-  - 正确做法：
-    - 首页（含前端路由回落返回的 `index.html`）一律 `Cache-Control: no-store`；带哈希的构建文件不用动。
-    - 加一条测试起真实服务查首页响应头，免得以后改静态服务时丢掉。
-    - 修好后第一次打开仍可能黑一次（磁盘里还有改前存下的旧首页），之后再发布、打开不黑才算验证。
-    - 根治（2026-10-31 补）：程序坞入口改成原生 WKWebView 外壳。外壳每次启动自己加载首页，按正常 HTTP 缓存规则走，不会恢复网页应用磁盘里的旧首页；还能自带图标（不受 G-15 限制），也能用按需下载的系统字体。外壳有自己的网页存储，网页应用里的 localStorage 带不过来，换之前先确认没有未保存草稿。目前只验证过换完后打开不黑，还没经过一次发布，未核实。参考写法：personal-ai-workbench `desktop/app-shell/`（PR #45）、work-desk `desktop/macos/NiumaHome.swift`。
+  - 正确做法：首页一律 `Cache-Control: no-store`，根治是程序坞入口改成原生 WKWebView 外壳。（全文见归档）
   - 来源：personal-ai-workbench 2026-10-28（证据见归档）
   - 出现过的项目：personal-ai-workbench（踩到）；work-desk（同类风险，预防修改）。
 - 出现过的项目：personal-ai-workbench；work-desk。
@@ -681,3 +677,13 @@
 - 出现过的项目：agent-kit（1 次）。
 - 升级：〔提醒〕未升级：评测台不在仓库里，没有可挂检查的地方；那次的评测台已在开跑前检查运行目录不在用户目录内。
 - 触发：`claude -p`、`--append-system-prompt`
+
+## G-52 自动化脚本建的临时浏览器配置目录用完不删，临时目录两天涨了十几 GB（2026-12-12 新增）
+
+- 现象：系统临时目录里两天堆出 424 个 `cdp-*` Chrome 配置目录，共 14.8 GB。
+- 根因：截图、测试脚本用 `mkdtemp` 建 `--user-data-dir` 起浏览器，收尾只杀进程不删目录；macOS 平时不清这里，脚本又被照抄。
+- 正确做法：收尾（含出错路径）等浏览器退出后删掉目录，Node 用 `fs.rmSync(dir, {recursive: true, force: true})` 放进 `finally`；能用 Playwright、Puppeteer 自带的启动方式就让它们自己清。
+- 来源：personal-ai-os 截图脚本（证据见归档）
+- 出现过的项目：personal-ai-os（1 次）。
+- 升级：〔体检〕部分升级：磁盘瘦身（disk-slim#45）自动清临时目录第一层 1 天没动、没人在用的 `cdp-`、`puppeteer_dev_chrome_profile-`、`playwright_chromiumdev_profile-` 配置目录；缺口：别的前缀和位置认不出。
+- 触发：`mkdtempSync`、`--user-data-dir`、`userDataDir`
