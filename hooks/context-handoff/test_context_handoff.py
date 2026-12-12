@@ -74,6 +74,17 @@ class ContextHandoff(unittest.TestCase):
         # 瘦身 B 节：交接卡格式和接手开工规则从全局搬到钩子旁，原文附在提醒后面
         self.assertIn("⑦ 把本文件「接手会话怎么开工」一节原样附在最后", text)
         self.assertIn("## 接手会话怎么开工", text)
+        # 2026-12-12（#286）：交接会话启动后显示出来并移到顶层，免得一层层嵌套埋进侧栏折叠里；钩子正文、交接卡格式分开核
+        for where, part in (("钩子正文", body), ("交接卡格式", card)):
+            self.assertIn("mcp__ccd_window__open_session_in", part, where)
+            self.assertIn("focus", part, where)
+            self.assertIn("split", part, where)
+            self.assertIn("mcp__ccd_session_mgmt__detach_session", part, where)
+            self.assertIn("移到顶层", part, where)
+            self.assertIn("不重试", part, where)
+        self.assertNotIn("新会话会挂在本会话下面", card)
+        self.assertIn("worktree", card)  # 共用 worktree 时移到顶层会被拒，只做显示那一步
+        self.assertIn("并行子任务照旧嵌套", card)
         self.assertIsNone(self.run_hook(), "同一阈值只提醒一次")
         self.write(assistant(720_000))
         self.assertIn("已越过 70% 交接线", self.run_hook(hook_event_name="PostToolUse")["additionalContext"])
