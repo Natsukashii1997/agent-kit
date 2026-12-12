@@ -157,7 +157,9 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   fs.writeFileSync(transcript, `${JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 600000 } } })}\n`);
   const reminded = spawnSync('/bin/sh', ['-c', postHandoff.command], { input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 'h-1', transcript_path: transcript }), encoding: 'utf8' });
   assert.match(reminded.stdout, /会话自己启动，不等常浩点「开始」/);
-  assert.equal(fs.readdirSync(path.join(handoffDir, 'state')).length, 1, '提醒记录写在状态目录');
+  const handoffStateFiles = fs.readdirSync(path.join(handoffDir, 'state'));
+  assert.equal(handoffStateFiles.filter(name => name.endsWith('.json')).length, 1, '提醒记录写在状态目录');
+  assert.equal(handoffStateFiles.filter(name => name.endsWith('.lock')).length, 1, '会话锁写在状态目录');
 
   // 先复述的开工提醒照设置里的命令原样跑：常浩的消息注入提醒，驿窗转来的 ChatGPT 回信不注入
   const restateCmd = after.hooks.UserPromptSubmit[3].hooks[0].command;

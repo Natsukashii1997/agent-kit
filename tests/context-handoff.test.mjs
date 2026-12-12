@@ -9,5 +9,5 @@ test('上下文提醒钩子：Python 单元测试全过', () => {
   const res = spawnSync('python3', ['-B', '-m', 'unittest', '-q'], { cwd: dir, encoding: 'utf8' });
   assert.equal(res.error, undefined, `跑不起 python3：${res.error?.message}`);
   assert.equal(res.status, 0, res.stderr);
-  assert.match(res.stderr, /Ran 6 tests[\s\S]*\nOK/);
+  assert.match(res.stderr, /Ran 9 tests[\s\S]*\nOK/);
 });

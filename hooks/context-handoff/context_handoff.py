@@ -11,10 +11,13 @@ input + cache_read + cache_creation tokens。每个阈值每个会话只提醒�
 不带参数时仍用脚本旁边的 config.json 和 state/。
 """
 import argparse
+import fcntl
 import hashlib
 import json
+import math
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -40,6 +43,53 @@ REMINDER = (
 # 交接卡格式和接手开工规则（瘦身 B 节从原全局第 5 节搬来），原文附在提醒后面；读不到就指路
 FORMAT = HERE / "交接卡格式.md"
 FORMAT_MISSING = "（没读到交接卡格式文件 {path}，请先读 agent-kit hooks/context-handoff/交接卡格式.md 再出卡。）"
+
+
+def save_state(path: Path, value: list) -> None:
+    """在同目录写临时文件并原子替换提醒记录。"""
+    fd, temporary = tempfile.mkstemp(prefix=".context-handoff-", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(value, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def read_state(path: Path) -> list:
+    """坏记录按空列表处理，后续提醒会原子修复它。"""
+    if not path.exists():
+        return []
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(value, list) or any(
+            isinstance(item, bool) or not isinstance(item, (int, float))
+            or not math.isfinite(item) for item in value):
+        return []
+    return value
+
+
+def record_due_thresholds(state_dir: Path, session_id: str, ratio: float,
+                          thresholds: list) -> list:
+    """加锁读取并更新会话记录，返回本次新越过的阈值。"""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(session_id.encode()).hexdigest()[:16]
+    marker = state_dir / (digest + ".json")
+    lock_path = state_dir / (digest + ".lock")
+    lock_fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT, 0o600)
+    with os.fdopen(lock_fd, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        done = read_state(marker)
+        due = [threshold for threshold in thresholds
+               if ratio >= threshold and threshold not in done]
+        if due:
+            save_state(marker, sorted(set(done) | set(due)))
+        return due
 
 
 def reminder_text(**kw):
@@ -86,15 +136,11 @@ def main(argv=None):
             return
         window = config["context_window"]
         ratio = tokens / window
-        state_dir = args.state_dir
-        state_dir.mkdir(parents=True, exist_ok=True)
-        marker = state_dir / (hashlib.sha256(event["session_id"].encode()).hexdigest()[:16] + ".json")
-        done = json.loads(marker.read_text()) if marker.exists() else []
-        due = [t for t in config["thresholds"] if ratio >= t and t not in done]
+        due = record_due_thresholds(args.state_dir, event["session_id"],
+                                    ratio, config["thresholds"])
         if not due:
             return
         th = max(due)
-        marker.write_text(json.dumps(sorted(set(done) | set(due))))
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": event["hook_event_name"],
             "additionalContext": reminder_text(
