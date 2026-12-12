@@ -25,6 +25,7 @@ LESSONS「怎么升级」要求每个项目维护这张表。全局坑 G-xx 的�
 | 改 hooks、git-hooks、config、tools 跑全量测试 | CI `.github/workflows/ci.yml`（`node --test tests/*.test.mjs`） |
 | LESSONS 条目要有「触发」「升级」两行、层级词合法 | `tests/lessons-remind.test.mjs` |
 | 改代码的机器兜底：没有测试保护的代码先补测试再大改；动了原有测试或检查的项由另一家模型审过；PR 改动清单由脚本生成 | 推送前 `git-hooks/check-rules.mjs` 的 untested 规则；合并前 `hooks/guard-git.mjs` 和合并执行器按 PR 真实版本重算核对（`git-hooks/change-guard.mjs`，#210） |
+| 现行文件里引用的全局规则章节（第 N 节、「节名」）都存在 | `tests/global-refs.test.mjs`（#280；历史记录、提案、登记表不查，写成「原全局规则……」的放行） |
 | 规则文件有篇幅上限，超了要加先减（两份全局规则共用一个、`LESSONS.md`、`AGENTS.md`） | `git-hooks/check-rules.mjs` 的 budget 规则（CI）、`tests/anti-bloat.test.mjs` |
 | 规则文件变大时，提交说明写「强制：…」；只靠文字的要写原因和依据（实测证据或常浩哪天批的） | `git-hooks/check-rules.mjs` 的 admission 规则（CI） |
 

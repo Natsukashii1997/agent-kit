@@ -586,7 +586,7 @@ test('新规则准入：规则文件变大的每个提交都要有一行「强�
   write('scripts/hooks.json', JSON.stringify({ checkRules: { ruleFiles: ['global/**/*.md'] } }));
   commit('base');
   rebase();
-  // 构造样本，照常浩 2026-12-02 点名的那类：全局规则第 3 节用两条文字底线兜「改坏已有功能」
+  // 构造样本，照常浩 2026-12-02 点名的那类：原全局规则第 3 节用两条文字底线兜「改坏已有功能」
   write('AGENTS.md', '# 规则\n\n- 改脚本跑全量测试。\n- 改变已有功能的行为，必须先列出来。\n');
   assert.deepEqual(adm(), [], '还没提交的不查');
   commit('加一条规则');
