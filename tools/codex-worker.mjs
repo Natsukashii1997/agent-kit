@@ -2,7 +2,8 @@
 // 把接口已经定死的独立模块派给本机 Codex 写。只在给定的独立工作树里改文件，不提交、不推送、不联网。
 //   node tools/codex-worker.mjs <工作树> "任务"                    新开一次（工作树要干净）
 //   node tools/codex-worker.mjs --resume <会话ID> <工作树> "追加"  接着上一次的会话（必须是同一个工作树）
-//   选项：--out <文件> 最后一条回复另存一份（不能放在工作树或临时目录里）；--timeout <分钟> 超时，默认 60
+//   选项：--out <文件> 最后一条回复另存一份（不能放在工作树或临时目录里）；--timeout <分钟> 超时，默认 60；
+//         --model <模型>、--effort <强度> 换掉默认的模型和强度（change-review 送审时用，见 REVIEW_MODEL）
 // 任务也可以从标准输入读：任务参数写 - 。放后台跑；交回后由派活的一方读 diff、自己跑测试。
 // 退出码：0 成功；1 Codex 非零退出；2 参数或工作树不合格；3 启动失败；4 超时；5 被信号终止；6 没有最后回复；7 工作树 HEAD、分支或 .git 文件被改了，或派活后读不到它的 git 状态。
 import { spawn, spawnSync } from 'node:child_process';
@@ -12,8 +13,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // ChatGPT 账号能用的模型以 ~/.codex/models_cache.json 为准；gpt-6.2-astra、gpt-6.1-sol 实测报「not supported」
+// 派写代码的默认模型和强度
 export const MODEL = 'gpt-6-luna';
 export const EFFORT = 'high';
+// 送 Codex 审查（change-review.mjs review）的默认模型和强度，常浩 2026-12-12 定（agent-kit#282）。
+// gpt-6.3-astra 要 Codex CLI 0.177 起：0.166.0 报「not supported when using Codex with a ChatGPT account」，0.177.3 实测可用
+export const REVIEW_MODEL = 'gpt-6.3-astra';
+export const REVIEW_EFFORT = 'max';
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export const DEFAULT_TIMEOUT_MIN = 60;
 export const EXIT = { OK: 0, CODEX_FAILED: 1, BAD_INPUT: 2, START_FAILED: 3, TIMEOUT: 4, SIGNALED: 5, OUTPUT_MISSING: 6, UNEXPECTED_COMMIT: 7 };
 const PROTECTED = new Set(['main', 'master']);
@@ -171,14 +178,20 @@ export const RULES = [
 ].join('\n');
 
 export function parseArgs(argv) {
-  const opts = { resume: null, out: null, timeoutMin: DEFAULT_TIMEOUT_MIN, rest: [] };
+  const opts = { resume: null, out: null, timeoutMin: DEFAULT_TIMEOUT_MIN, model: MODEL, effort: EFFORT, rest: [] };
+  const NEED = { '--resume': '会话 ID', '--out': '文件路径', '--timeout': '分钟数', '--model': '模型名', '--effort': '强度' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--resume' || a === '--out' || a === '--timeout') {
+    if (a in NEED) {
       const v = i + 1 < argv.length ? argv[i + 1] : null;
-      if (v === null) return { ...opts, error: `${a} 后面要跟${a === '--resume' ? '会话 ID' : a === '--out' ? '文件路径' : '分钟数'}` };
+      if (v === null) return { ...opts, error: `${a} 后面要跟${NEED[a]}` };
       if (a === '--resume') opts.resume = v;
       else if (a === '--out') opts.out = v;
+      else if (a === '--model' || a === '--effort') {
+        // 值会拼进 Codex 的命令行和 -c 配置，只收普通名字
+        if (!NAME_RE.test(v)) return { ...opts, error: `${a} 的值只能是字母、数字和 . _ -` };
+        opts[a.slice(2)] = v;
+      }
       else {
         const n = Number(v);
         if (!(n > 0)) return { ...opts, error: '--timeout 要是正数（分钟）' };
@@ -190,17 +203,17 @@ export function parseArgs(argv) {
   }
   if (opts.help) return { ...opts, error: null };
   const [worktree, task] = opts.rest;
-  if (!worktree || task === undefined || opts.rest.length > 2) return { ...opts, error: '用法：codex-worker [--resume <会话ID>] [--out <文件>] [--timeout <分钟>] <工作树> "任务"' };
+  if (!worktree || task === undefined || opts.rest.length > 2) return { ...opts, error: '用法：codex-worker [--resume <会话ID>] [--out <文件>] [--timeout <分钟>] [--model <模型>] [--effort <强度>] <工作树> "任务"' };
   return { ...opts, worktree, task, error: null };
 }
 
 // 所有选项都放在 exec 这一级、resume 之前：实测 `codex exec -C <B> ... resume <A 的会话>` 会在 B 里续接
 // gitRoots：gitView 给出的 git 数据只读路径（不含原仓库配置和钩子），git status、diff 才能用；不可写，所以提交不了
-export function buildArgs({ task, resume, lastFile, dir, gitRoots = [] }) {
+export function buildArgs({ task, resume, lastFile, dir, gitRoots = [], model = MODEL, effort = EFFORT }) {
   return [
     'exec', ...safetyArgs([...readRoots(), ...gitRoots]),
     '-C', dir,
-    '-m', MODEL, '-c', `model_reasoning_effort="${EFFORT}"`,
+    '-m', model, '-c', `model_reasoning_effort="${effort}"`,
     '--json', '-o', lastFile,
     ...(resume ? ['resume', resume] : []),
     `${RULES}\n\n---\n\n${task}`,
@@ -676,7 +689,7 @@ async function main(argv) {
       console.error(view.error);
       return EXIT.BAD_INPUT;
     }
-    const run = await runCodex(buildArgs({ task, resume: opts.resume, lastFile, dir: wt.root, gitRoots: view.roots }), { cwd: wt.root, timeoutMs: opts.timeoutMin * 60000, env: view.env, bin: codex.bin, writable });
+    const run = await runCodex(buildArgs({ task, resume: opts.resume, lastFile, dir: wt.root, gitRoots: view.roots, model: opts.model, effort: opts.effort }), { cwd: wt.root, timeoutMs: opts.timeoutMin * 60000, env: view.env, bin: codex.bin, writable });
     const last = readOwnFile(lastFile);
     const after = snapshot(wt.root, wt.git);
     const verdict = judge({ run, last, before, after });
@@ -699,7 +712,7 @@ async function main(argv) {
     }
     const id = threadId(run.stdout) || opts.resume;
     console.log(last || '（Codex 没有留下最后一条回复）');
-    console.error(`\n〔Codex ${MODEL} ${EFFORT}｜会话 ${id ?? '未知'}｜${verdict.label}〕`);
+    console.error(`\n〔Codex ${opts.model} ${opts.effort}｜会话 ${id ?? '未知'}｜${verdict.label}〕`);
     console.error(`派活前：${before.branch}@${before.head.slice(0, 7)}${before.status ? `，已有改动：\n${before.status}` : '，干净'}`);
     console.error(after.error ? `派活后：${after.error}` : `派活后：${after.branch}@${after.head.slice(0, 7)}，工作树改动：\n${after.status || '（无）'}`);
     if (verdict.detail) console.error(verdict.detail);
