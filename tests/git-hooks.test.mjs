@@ -278,7 +278,7 @@ test('pre-push 真跑：测试命令找到的 git 和终端里一样，不是 gi
   assert.equal(pushed.status, 0, pushed.stderr);
 });
 
-// 全局规则「代码库归你」的机器兜底（agent-kit#210）：两个故意的改动经转发真推一次
+// 改代码的机器兜底（agent-kit#210）：两个故意的改动经转发真推一次
 test('pre-push 真跑：没有测试保护的已有代码被大改，推不上去；先单独提交测试再改就推得上去', t => {
   const { env, state } = tempRuntime(t);
   const { dir, git } = tempRepo(t, env);

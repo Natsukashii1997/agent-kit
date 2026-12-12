@@ -5,16 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { extractSection, originSlug, runDoctor } from '../tools/doctor.mjs';
+import { originSlug, runDoctor } from '../tools/doctor.mjs';
 import { main as install } from '../tools/install.mjs';
-
-test('取一节正文：标题编号不同也能比', () => {
-  const a = '# 全局\n\n## 7. 跨项目沉淀\n\n第一行\n第二行  \n\n## 8. 其他\nx';
-  const b = '## 跨项目沉淀\n第一行\n第二行\n';
-  assert.equal(extractSection(a, '跨项目沉淀'), extractSection(b, '跨项目沉淀'));
-  assert.equal(extractSection(a, '不存在'), null);
-  assert.equal(extractSection(null, 'x'), null);
-});
 
 // 返回假的家目录；状态目录固定在 <home>/state，安装和体检用同一个
 const stateOf = home => path.join(home, 'state');
