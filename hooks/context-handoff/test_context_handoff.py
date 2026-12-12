@@ -86,13 +86,17 @@ class ContextHandoff(unittest.TestCase):
                   "detach_session", "继续完成交接")
             self.assertIn("mcp__ccd_window__open_session_in", part, where)
             self.assertIn("mcp__ccd_session_mgmt__detach_session", part, where)
-            self.assertIn("SendMessage", part, where)  # 子任务交接：结果交回协调会话
             self.assertIn("不移到顶层", part, where)
+            self.assertIn("留作中继", part, where)  # 有上下游或查询报错：不移到顶层，本会话留作中继（#287 审查第 2 轮 P1-01）
+            self.assertIn("查询报错", part, where)
             self.assertIn("没切换", part, where)  # 工具正常返回但没切换，也要写明没打开
             self.assertNotIn("不重试", part, where)  # 旧写法和「被拒改 split」字面冲突（P2-01）
         self.assertNotIn("新会话会挂在本会话下面", card)
         self.assertIn("parentSessionId", card)  # 本会话是子任务：不移到顶层，回报链交回协调会话
         self.assertIn("startedBy", card)  # 本会话还有没做完的子会话：写进 prompt 交给新会话跟进
+        self.assertIn("ListAgents", card)  # SendMessage 的 to 用 ListAgents 那一行的名字，不拿 sessionId 当地址（第 2 轮 P1-02）
+        self.assertNotIn("to 填协调会话的 sessionId", card)
+        self.assertIn("没送到就在答复里写明", card)
         self.assertIn("worktree", card)  # 共用 worktree 时移到顶层会被拒，只做显示那一步
         self.assertIn("并行子任务照旧嵌套", card)
         self.assertIsNone(self.run_hook(), "同一阈值只提醒一次")
