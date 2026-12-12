@@ -404,3 +404,10 @@ LESSONS.md 里每条 G-xx 只留卡片；「来源」全文、「升级」的完
 - 来源：personal-ai-os L-06（2026-12-05，Natsukashii1997/personal-ai-os#26，agent-kit#234）：同一负载下加这一项前总览 15.7 秒全超时，加后约 5 秒、无报错。
 - 出现过的项目：personal-ai-os（工作台，已修）。本机另有常驻网页服务同样没写：`cn.github-tidings.web`、`cn.niuma-home.server`、`cn.personal-ai-workbench.server`（2026-12-05 查 `~/Library/LaunchAgents`；是否已受影响未核实）。
 - 升级：〔提醒〕未升级（2026-12-05，agent-kit#234，常浩回「都按推荐」）。更高一层可做〔体检〕：my-skills `automation-checkup` 对常驻网页服务查 plist 有没有 `ProcessType`；要先有一份「哪些服务是给人用的」名单，这次没做。personal-ai-os 本项目已〔机检〕（`tests/workbench-service.test.mjs` 断言模板根字典里有这一项）。
+
+## G-51 无头跑 AI 做评测，运行目录在用户目录里，读到了真实的全局规则（2026-12-12 新增）
+
+- 现象：2026-12-11 全局规则消融的三档（全量、仅领域、最简）都写出了收尾三项，最简档本不该会。
+- 根因：`claude -p`（2.1.334）从运行目录往上逐级找 `.claude/CLAUDE.md`，运行目录在 `/Users/nat` 之内就读进 `~/.claude/CLAUDE.md`；加 `--setting-sources project,local` 也一样。对照：同样开关，目录在用户目录内 2/2 次读到全量规则，挪到 `/private/tmp` 下 0/2 次。
+- 来源：agent-kit#272；那次作废，12-12 改评测台重跑（`docs/history/全局规则消融-2026-12-12.md`），18 次开跑前探针全部对上。
+- 升级：〔提醒〕未升级（2026-12-12，agent-kit#278，常浩回「都按推荐」）。评测台在仓库外的证据目录里，它自己在开跑前检查运行目录不在用户目录内。

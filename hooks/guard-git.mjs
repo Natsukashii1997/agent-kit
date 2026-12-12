@@ -11,7 +11,7 @@
 // 跳过钩子（复盘 P6，2026-11-20）：git push --no-verify、git commit --no-verify / -n、git -c core.hooksPath=… push / commit、
 // 命令里用 GIT_CONFIG_* 环境变量改配置的推送和提交、git config 把 core.hooksPath 改成别处或删掉，一律拒绝；
 // 推送、提交前还核对实际生效的钩子目录：仓库带着 scripts/hooks 转发的，生效的必须就是它（#214 第 3 轮 P1-08）。钩子是各仓库的必经检查。
-// 合并前核对（agent-kit#210，全局规则「代码库归你」的机器兜底）：交合并执行器（merge_act.py auto）、gh pr merge、
+// 合并前核对（agent-kit#210，改代码的机器兜底）：交合并执行器（merge_act.py auto）、gh pr merge、
 // gh api 调合并接口之前，在本地仓库里按 PR 的真实基线和当前版本重算改动（不信 PR 正文写的结论）：没有测试保护的大改要已补测试，
 // 动了原有测试或检查的项要已由另一家模型审过且通过，PR 正文的改动清单要和按当前版本重新生成的一字不差；只动文档的 PR 不要求。
 // 合并命令必须锁定核对的那个完整版本（--match-head-commit、-f sha=、@SHA）；自动合并（--auto）、GraphQL 合并接口、

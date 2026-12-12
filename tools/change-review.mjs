@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 改代码的机器兜底（全局规则「代码库归你」，agent-kit#210）的两个动作，在要合并的分支所在的仓库里跑：
+// 改代码的机器兜底（agent-kit#210）的两个动作，在要合并的分支所在的仓库里跑：
 //   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs report   打印本分支的改动清单（不联网、不写东西）
 //   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs review   把动了原有测试或检查、还没审过的项送另一家模型审
 //       选项：--reviewer codex|claude（默认：Claude 写的交 Codex，Codex 写的交 Claude；指定成写代码的那一家会被拒）；--timeout <分钟>，默认 20

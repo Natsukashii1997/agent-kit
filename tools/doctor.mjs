@@ -44,28 +44,6 @@ const jsonOr = (text, fallback = {}) => {
 
 // ---------- 解析函数（单独导出，测试直接测） ----------
 
-// 从 Markdown 里取标题含 heading 的那一节正文（不含标题行本身，到下一个同级或更高级标题为止）
-export function extractSection(text, heading) {
-  if (!text) return null;
-  const lines = text.split('\n');
-  const start = lines.findIndex(l => /^#{1,6}\s/.test(l) && l.includes(heading));
-  if (start < 0) return null;
-  const level = lines[start].match(/^#+/)[0].length;
-  let end = lines.length;
-  for (let i = start + 1; i < lines.length; i++) {
-    const m = lines[i].match(/^(#{1,6})\s/);
-    if (m && m[1].length <= level) {
-      end = i;
-      break;
-    }
-  }
-  return lines
-    .slice(start + 1, end)
-    .map(l => l.replace(/\s+$/, ''))
-    .join('\n')
-    .trim();
-}
-
 // 2026-10-27 那次的形态（#76）：远端 main 有 1 个提交，本地 main 领先 3 个没推，从本地 main 拉分支再加一个自己的提交。
 // 全在临时目录里，git 不读本机的全局和系统配置；用完由调用方删 root。run 同 runDoctor 的 run（测试可注入）。
 export function pushLeakFixture(run = defaultRun, ahead = 3) {
