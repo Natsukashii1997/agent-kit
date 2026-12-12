@@ -28,42 +28,18 @@ import path from 'node:path';
 import { isEntry, stateDir } from '../hooks/lib/common.mjs';
 import { parseLessons, LESSONS_FILE } from '../hooks/lessons-remind.mjs';
 import { cleanupItems, formatCleanup, measure } from './bloat.mjs';
-import { formatReport, runDoctor } from './doctor.mjs';
+import { formatReport, runDoctor, summarizeLessonHits } from './doctor.mjs';
 import { collect as collectWaits, formatSummary as formatWaits, summarize as summarizeWaits, windowOf } from './owner-wait.mjs';
 import { isCode, isTest, parseDiff } from '../git-hooks/change-guard.mjs';
 
-// 真正提醒和关键词匹配分开数（和 doctor「近 7 天坑提醒」同口径，2026-11-21 常浩批）：同一会话同一条只提醒一次，
-// 只看匹配数会把常见词放大几十倍（G-03 一周匹配 3126 次、提醒 127 次）。按提醒次数排，项目按匹配到的目录算。
-export function summarizeHits(text, now, titles = {}) {
-  const since = now - 7 * 864e5;
-  const by = {};
-  const sessions = new Set();
-  for (const line of String(text || '').split('\n')) {
-    if (!line.trim()) continue;
-    let row;
-    try {
-      row = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (Date.parse(row.time) < since) continue;
-    if (row.session) sessions.add(row.session);
-    for (const id of row.ids || []) {
-      const e = (by[id] ||= { matched: 0, reminded: 0, projects: new Set(), sessions: new Set() });
-      e.matched += 1;
-      if (row.cwd) e.projects.add(path.basename(row.cwd));
-    }
-    for (const id of row.reminded || []) {
-      const e = (by[id] ||= { matched: 0, reminded: 0, projects: new Set(), sessions: new Set() });
-      e.reminded += 1;
-      if (row.session) e.sessions.add(row.session);
-    }
-  }
-  const rows = Object.entries(by).sort((a, b) => b[1].reminded - a[1].reminded || b[1].matched - a[1].matched);
-  if (!rows.length) return ['近 7 天没有命中（或 hook 还没装）。'];
-  const total = rows.reduce((n, [, e]) => n + e.reminded, 0);
+// 命中读取、切点与计数由 doctor 的 summarizeLessonHits 共用；周报只负责呈现项目列。
+export function summarizeHits(now, titles = {}, dir = stateDir()) {
+  const { after, head, beforeLine } = summarizeLessonHits({ dir, now });
+  const { list: rows, total, sessions, perSession } = after;
+  if (!rows.length) return [`${head}近 7 天没有命中（或 hook 还没装）。`, ...(beforeLine ? [beforeLine] : [])];
   return [
-    `一共提醒 ${total} 次，${sessions.size} 个会话，平均每会话 ${(total / Math.max(sessions.size, 1)).toFixed(1)} 条。同一会话同一条只提醒一次；匹配是关键词比对上的次数，常见词会被放大。`,
+    `${head}一共提醒 ${total} 次，${sessions} 个会话，平均每会话 ${perSession} 条。同一会话同一条只提醒一次；匹配是关键词比对上的次数，常见词会被放大。`,
+    ...(beforeLine ? [beforeLine] : []),
     '',
     '| 坑 | 提醒次数（会话数） | 匹配次数 | 项目 |',
     '|---|---|---|---|',
@@ -498,11 +474,7 @@ export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWo
   lines.push('## 1. agent-kit 自检', '', '```', ...formatReport(runDoctor({ dir }), new Date(now).toISOString()), '```', '');
 
   const { titles, levels, statuses, merged } = globalLessons();
-  let hits = '';
-  try {
-    hits = fs.readFileSync(path.join(dir, 'lessons-hits.jsonl'), 'utf8');
-  } catch {}
-  lines.push('## 2. 近 7 天全局坑提醒', '', ...summarizeHits(hits, now, titles), '');
+  lines.push('## 2. 近 7 天全局坑提醒', '', ...summarizeHits(now, titles, dir), '');
 
   const files = projectFiles(workRoot);
   lines.push('## 3. 再犯', '', ...summarizeRecurrence(files, titles, levels, statuses, merged), '');
