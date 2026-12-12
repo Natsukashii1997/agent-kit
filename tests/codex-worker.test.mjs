@@ -47,11 +47,13 @@ test('参数：新开、追加、另存、超时、缺参', () => {
 test('参数：--model、--effort 换模型和强度，不给时用派写代码的默认值（agent-kit#282）', () => {
   const d = parseArgs(['wt', 'T']);
   assert.deepEqual([d.model, d.effort], [MODEL, EFFORT]);
-  const r = parseArgs(['--model', REVIEW_MODEL, '--effort', REVIEW_EFFORT, 'wt', 'T']);
-  assert.deepEqual([r.model, r.effort, r.worktree, r.task, r.error], ['gpt-6.3-astra', 'high', 'wt', 'T', null]);
+  // 强度用 xhigh：和默认值（high）不同，才测得出 --effort 真的换掉了默认值
+  const r = parseArgs(['--model', REVIEW_MODEL, '--effort', 'xhigh', 'wt', 'T']);
+  assert.deepEqual([r.model, r.effort, r.worktree, r.task, r.error], ['gpt-6.3-astra', 'xhigh', 'wt', 'T', null]);
+  assert.equal(REVIEW_EFFORT, 'high');
   assert.match(parseArgs(['wt', 'T', '--model']).error, /模型名/);
   assert.match(parseArgs(['--effort', 'max" -c x="y', 'wt', 'T']).error, /只能是/);
-  const args = buildArgs({ task: 'T', resume: null, lastFile: '/x/last.md', dir: '/wt', model: r.model, effort: 'xhigh' });
+  const args = buildArgs({ task: 'T', resume: null, lastFile: '/x/last.md', dir: '/wt', model: r.model, effort: r.effort });
   assert.ok(args.includes('gpt-6.3-astra') && args.includes('model_reasoning_effort="xhigh"') && !args.includes(MODEL));
 });
 
