@@ -758,3 +758,16 @@ test('旧版思维提醒双挂、Codex 只提脚本名或漏掉 apply_patch，�
     assert.match(byName(res, 'Codex hook').detail.join(' '), /guard-git.*lessons-remind/);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+test('Codex 脚本路径对但解释器不存在时不能报配置健康', t => {
+  const home = fakeHome();
+  t.after(() => fs.rmSync(home, { recursive:true, force:true }));
+  const cfg = path.join(home, '.codex/hooks.json');
+  const parsed = JSON.parse(fs.readFileSync(cfg));
+  for (const g of parsed.hooks.PreToolUse) {
+    g.hooks[0].command = g.hooks[0].command.replace(/^"[^"]+"/, '"' + path.join(home, 'missing-node') + '"');
+  }
+  fs.writeFileSync(cfg, JSON.stringify(parsed));
+  const result = runDoctor({ home, env:{}, dir:stateOf(home), run:realRun, config:{} });
+  assert.equal(byName(result,'Codex hook').status,'warn');
+});

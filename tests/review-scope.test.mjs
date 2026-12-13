@@ -17,6 +17,8 @@ test('CI 用 Git 对象核对工作版本，并从两端发现真实删除、改
  fs.unlinkSync(path.join(d,'hooks/guard-git.mjs'));fs.unlinkSync(path.join(d,'tests/a.test.mjs'));
  fs.renameSync(path.join(d,'old.txt'),path.join(d,'new.txt'));
  for(const n of ['global/claude/CLAUDE.md','docs/DECIDED.md','scripts/hooks.json','docs/子agent须知.md','src/tokenizer.mjs','src/换\n行.md','src/café.md'])write(n,'after');
+ const docs=['README.md','docs/机器执行层.md','docs/主线清单.md'];
+ for (const name of docs) write(name,'scope');
  const head=save(),r=scope(d,base,head);
  const row=n=>r.changes.find(x=>x.file===n);
  assert.equal(r.tree,git('rev-parse','HEAD^{tree}'));
@@ -26,6 +28,7 @@ test('CI 用 Git 对象核对工作版本，并从两端发现真实删除、改
  assert.equal(row('tests/a.test.mjs').tags[0],'测试');
  assert.equal(row('scripts/hooks.json').tags[0],'执行与配置');assert.equal(row('docs/子agent须知.md').tags[0],'规则与定稿');
  assert.equal(row('docs/DECIDED.md').tags[0],'规则与定稿');
+ for(const name of docs)assert.ok(row(name).tags.includes('规则与定稿'),name);
  assert.equal(row('global/claude/CLAUDE.md').tags[0],'规则与定稿');
  assert.throws(()=>scope(d,base,'HEAD'));assert.throws(()=>scope(d,base,r.tree));
  const event={pull_request:{base:{sha:base},head:{sha:head},locked:[],priorTests:'unchanged',approved:true}};

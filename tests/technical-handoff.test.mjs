@@ -33,3 +33,28 @@ test('带环境和对象的代跑要求，与本人解锁环境后执行方继�
  }
  for(const msg of ['你在能执行命令的机器上登录，由执行方跑一遍','你只需验收，我用 node 跑测试','你在机器上授权后由助手跑测试','你在命令行不用跑测试','你在测试环境打开页面看一下','请你在本机运行测试版应用'])assert.equal(check(t,'等你操作',msg),null);
 });
+
+test('AK291-P1-01 代跑不随状态、引号或前面的登录动作消失', t => {
+  for (const status of ['等你操作','受阻','已结束','后台进行中','等你决定']) {
+    for (const next of ['请你在本机跑 `npm test`', '请你在测试环境用 node 跑一下项目的测试',
+      '请你在本机用 node 跑一下项目测试', '你登录后运行「node --test」', '请你授权后运行测试',
+      '请你解锁。请你在终端里执行 “npm test”', '你只需在本机执行 npm test', '请你运行「npm test」']) {
+      const r = check(t, status, next, '交付了代码');
+      assert.match(r?.reason || '', /跑测试交给/, status + next);
+    }
+  }
+  for (const next of ['请你在测试环境登录后由我跑测试', '你无需执行 `npm test`', '请你只看结果，AI 跑测试',
+    '你在测试环境试用测试版应用', '请你确认「你运行测试」是误报', '请你登录，接下来由执行方跑测试',
+    '你在命令行不用跑测试','你不必亲自执行命令','你在本机运行测试服客户端']) {
+    assert.equal(check(t,'受阻',next),null,next);
+  }
+});
+test('AK291-P1-02 直接或倒序声明没有测试与已经补跑分开',t=>{
+  for (const phrase of ['未跑测试','测试未运行','测试未跑','尚未执行测试','测试尚未执行','未运行单元测试','未跑过自动化测试','没有执行测试']) {
+    assert.match(check(t,'已结束','结束','代码已改，'+phrase)?.reason||'',/已结束/,phrase);
+    assert.equal(check(t,'受阻','由执行方补验',phrase),null);
+  }
+  for (const done of ['修复了「测试未运行」这条提示，回归通过','之前未跑测试现已补跑通过','无需测试的说明已移除','测试未运行到超时，已通过']) {
+    assert.equal(check(t,'已结束','结束',done),null,done);
+  }
+});
