@@ -113,3 +113,14 @@ test('AK291-P1-01 客气称呼不改变授权、否定、本人查看及执行�
     assert.equal(check(t,'受阻',next), null, next);
   }
 });
+
+test('AK291-P1-01 说话人请本人代跑与本人授权说话人执行分开', t => {
+  for (const next of ['我需要你运行测试','我想请常浩把测试跑一下','我希望您执行 npm test',
+    '我这边要麻烦你帮忙跑一下测试','我还需要请你跑测试']) {
+    assert.match(check(t,'受阻',next)?.reason || '', /跑测试交给/, next);
+  }
+  for (const next of ['我不需要你运行测试','我会帮你执行 npm test','我希望你授权我跑测试',
+    '我需要你验收测试结果','我需要你先登录，之后我把测试跑完']) {
+    assert.equal(check(t,'受阻',next), null, next);
+  }
+});
