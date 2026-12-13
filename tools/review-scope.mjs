@@ -23,7 +23,7 @@ export function scope(cwd,base,head) {
     if(!/^[ADMT]$/.test(op)||!file)throw Error('文件状态不明');
     const tags=[];
     if(file==='scripts/hooks.json'||/^(?:hooks|git-hooks|config|\.github|tools)\//i.test(file))tags.push('执行与配置');
-    if(/^(?:global\/|AGENTS\.md$|CLAUDE\.md$|LESSONS\.md$|docs\/(?:DECIDED|授权分级|子agent须知)\.md$|工程流程\.md$|协同\/)/i.test(file))tags.push('规则与定稿');
+    if(/^(?:global\/|README\.md$|AGENTS\.md$|CLAUDE\.md$|LESSONS\.md$|docs\/(?:DECIDED|授权分级|子agent须知|主线清单|机器执行层)\.md$|工程流程\.md$|协同\/)/i.test(file))tags.push('规则与定稿');
     if(/^(?:tests?|__tests__)\/|\.(test|spec)\./i.test(file))tags.push('测试');
     if(op==='D'||op==='T')tags.push('移除或类型替换');
     changes.push({op,file,tags});

@@ -140,21 +140,29 @@ function checkHooks({ home, run, env, dir }) {
   const bound = (file, matcher) => {
     const script = path.join(runtimeHooks, file);
     const groups = codexHooks.hooks?.PreToolUse || [];
-    const bindings = groups.flatMap(g => (g.hooks || []).filter(h => h.type === 'command' &&
-      /^"[^"]+" "([^"]+)"$/.exec(h.command)?.[1] === script).map(() => g.matcher));
-    return bindings.length === 1 && bindings[0] === matcher;
+    const bindings = groups.flatMap(g => (g.hooks || []).flatMap(h => {
+      const m = /^"([^"]+)" "([^"]+)"$/.exec(h.command);
+      return h.type === 'command' && m?.[2] === script ? [{ matcher:g.matcher, node:m[1] }] : [];
+    }));
+    if (bindings.length !== 1 || bindings[0].matcher !== matcher) return false;
+    // 不运行配置里的命令。只核对解释器与当前 Node 是否是同一可执行文件。
+    try {
+      const node = bindings[0].node;
+      fs.accessSync(node, fs.constants.X_OK);
+      return path.isAbsolute(node) && fs.realpathSync(node) === fs.realpathSync(process.execPath);
+    } catch { return false; }
   };
   const rulesNow = readText(path.join(codexHome, 'rules', 'agent-kit.rules'));
   const rulesSrc = readText(path.join(KIT, 'config', 'codex', 'agent-kit.rules'));
   const codexProblems = [
-    ...(!bound('guard-git.mjs', 'Bash') ? ['guard-git 缺失、重复、位置或匹配范围不符'] : []),
-    ...(!bound('lessons-remind.mjs', 'Bash|apply_patch|Edit|Write') ? ['lessons-remind 缺失、重复、位置或匹配范围不符'] : []),
+    ...(!bound('guard-git.mjs', 'Bash') ? ['guard-git 缺失、重复、解释器、位置或匹配范围不符'] : []),
+    ...(!bound('lessons-remind.mjs', 'Bash|apply_patch|Edit|Write') ? ['lessons-remind 缺失、重复、解释器、位置或匹配范围不符'] : []),
     ...(rulesNow === null ? ['没装 rules/agent-kit.rules'] : rulesNow !== rulesSrc ? ['rules/agent-kit.rules 和仓库里的版本不一致，重跑安装'] : []),
   ];
   results.push(
     codexProblems.length
       ? { name: 'Codex hook 与执行策略', status: 'warn', detail: [...codexProblems, '装法：node tools/install.mjs --apply'] }
-      : { name: 'Codex hook 与执行策略', status: 'ok', detail: ['2 个 hook 和 agent-kit.rules 都在'] },
+      : { name: 'Codex hook 与执行策略', status: 'ok', detail: ['2 个 hook 的解释器、配置和 agent-kit.rules 已核对。宿主信任与触发须另验'] },
   );
 
   // 装的是状态目录 runtime/ 里的副本（hook 脚本、钩子读的 .md 如交接卡格式、LESSONS.md）：仓库里改了 hooks/ 或 LESSONS.md（比如加了新坑的「触发」行），要重装才生效

@@ -235,14 +235,14 @@ export function basisReason(status, problem) {
 // 自己写着「未验证」「没修」「没对比」还标〔已结束〕，等于用状态词把没做完的事收掉（2026-12-07 企微数字人报告：自认三处没修、
 // 没逐屏对比就交付，被常浩整份作废）。只看最后一个「本次完成」到「当前状态」之间那段；返回命中的词，没有返回 null
 const DONE_PART = /\*\*本次完成\*\*[：:]([\s\S]*?)(?=\*\*当前状态\*\*)/g;
-const UNFINISHED = /(?:没跑(?:过)?|测试没跑过|未运行|没有运行)(?:任何)?(?:自动化|单元)?测试|测试没跑|未验证|没验证|没验过|未经验证|尚未验证|还没有?验证|没有验证|未修|没修|尚未修|还没有?修|没改完|没对比|没逐屏|替身通过|没来得及/;
+const UNFINISHED = /(?:尚未|未|还?没有?)(?:跑|运行|执行)(?:过)?(?:任何)?(?:自动化|单元|回归|集成)?测试(?!版|环境|服)|测试(?:尚未|未|还?没有?)(?:跑|运行|执行)(?:过)?(?!到)|未验证|没验证|没验过|未经验证|尚未验证|还没有?验证|没有验证|未修|没修|尚未修|还没有?修|没改完|没对比|没逐屏|替身通过|没来得及/;
 // 同一小句里说的是「已经解决了」：否定（没有未验证的、无未修项）、补完（已补验、已修复）。引号里的字是在引用，不算。
 // 小句按标点，也按转折词（但、不过、然而、可是、却、仍）和并列词切开：「本地已验证但线上未验证」「现已发现线上仍未验证」要拦（#255 审查 P2-02 第 2 轮）
 const RESOLVED = /没有未|无未|不存在未|没有没|已(?:经)?(?:全部|都)?(?:补|修复|修好|修完|验证|验过|通过|处理|关闭)|补齐|补上|补完/;
 // 并列连接（并且、同时、另外、此外、而且）也切开：一件事做完不能替另一件事销掉「未验证」（#255 审查 P2-02 第 3 轮）。
 // 按词判断有边界，判不准的地方 Stop 只拦一次，代价是多写一次收尾
 const CLAUSE = /[。；;！!？?，,\n]|但是|但|不过|然而|可是|却|仍然|仍|并且|同时|另外|此外|而且/;
-const QUOTED_TEXT = /「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/g;
+const QUOTED_TEXT = /`[^`\n]*`|「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/g;
 export function unfinishedClaim(text) {
   if (closing(text)?.status !== '已结束') return null;
   const part = [...String(text).matchAll(DONE_PART)].at(-1)?.[1] || '';
@@ -253,19 +253,32 @@ export function unfinishedClaim(text) {
   return null;
 }
 
-// 本案例只检查把命令/用例/测试直接派给本人。用户明确要求亲手操作时可照原文重发一次。
+// 无论状态词如何，检查下一步中明确把技术测试交给本人的要求。只提示一次。
+// 允许引号标记测试命令。普通引用（包括复述要求）不当作操作。
+const TEST_COMMAND = /^(?:(?:npm|pnpm|yarn)(?:\s+run)?\s+test|node\s+--test|pytest|cargo\s+test|go\s+test)(?:\s|$)/i;
+const DIRECT = /^(?:请\s*)?(?:你|常浩)(?:（[^）]*）)?/;
+const NOT_REQUESTED = /(?:不必|不用|无须|无需|不要|不需要|别|不让|不能|不应|不再|免于)(?:你|常浩)?(?:亲自|自己|再|手动)?\s*$/;
+const WORKER = /(?:由|交给|让|换成)\s*(?:我|执行方|助手|AI|另一个会话)|(?:^|[，,])\s*(?:我|助手|执行方|AI)/i;
+const ACTION = /(?:执行|运行|补跑|跑|写)\s*(?:(?:一下|一遍|几组|项目的?|现有的|个|单元|本地|回归|命令行|自动化)\s*){0,4}(?:命令(?!的)|测试(?!版|服|环境)|用例|node\b|npm\b|pnpm\b|yarn\b|pytest\b|cargo\s+test|go\s+test)/iu;
 export function delegatedTest(text) {
   const c = closing(text);
-  if (c?.status !== '等你操作') return false;
-  const next = c.next.replace(/(运行|执行)[「『](npm test|node --test)[」』]/g,'$1$2').replace(QUOTED_TEXT,'');
-  const agent = /^(?:请)?(?:你|常浩)(?:（[^）]*）)?(?:在[^，。\n]{0,18}?(?:目录|本机|副本|会话|本地|电脑|环境)(?:里|中)?)?(?:用\s*node\s*)?(?:自己|手动|亲自)?(?:跑|执行|运行|补跑|写)(?:一下|一遍|几组|项目的|现有的|个|单元|本地|回归|命令行|\s){0,4}(?:命令|测试(?!版|服|环境)|用例|node\b|npm\b)/iu;
-  // 限于明确指定本人、执行环境和跑用例这三者同时出现的首句。
-  const first = next.split(/[。！？;；\n]/,1)[0].slice(0,180);
-  if (/登录|解锁|授权|只需|不用|不必|无需|不需要|(?:由|交给)(?:执行方|助手|AI)|测试(?:版|环境|服)/i.test(first)) return false;
-  const directed = /^(?:请)?(?:你|常浩)(?:在|或)/.test(first);
-  const shell = /执行命令|跑命令|工作副本|用\s*node/i.test(first);
-  const task = /跑(?:一遍|一次|.{0,20}(?:测试|用例|种情况))/.test(first);
-  return agent.test(next) || (directed && shell && task);
+  if (!c?.next) return false;
+  const next = c.next.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"|`[^`\n]+`|'[^'\n]*'/g, token => {
+    const inner = token.slice(1,-1).trim();
+    return TEST_COMMAND.test(inner) ? inner : '';
+  });
+  for (const sentence of next.split(/[。！？;；\n]|[，,]\s*(?=(?:请)?(?:你|常浩))/)) {
+    const first = sentence.trim().slice(0,240);
+    if (!DIRECT.test(first)) continue;
+    const user = first.split(WORKER,1)[0];
+    const act = ACTION.exec(user);
+    if (act && !NOT_REQUESTED.test(user.slice(0,act.index))) return true;
+    // 保留原试验中“用记录喂给函数跑一遍”和指定环境、组数的表达。
+    if (!/执行命令|跑命令|工作副本|用\s*node/i.test(user)) continue;
+    const run = /跑(?:一遍|一次|.{0,20}(?:测试(?!版|环境|服)|用例|种情况))/.exec(user);
+    if (run && !NOT_REQUESTED.test(user.slice(0,run.index))) return true;
+  }
+  return false;
 }
 
 export function endedReason(word) {
@@ -343,7 +356,7 @@ export function run(input, env = process.env) {
   recordLedger(dir, input, ledgerEntries(text), turn?.id ?? null, env);
   if (input.stop_hook_active) return null;
   if (delegatedTest(text)) {
-    log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status: '等你操作', verdict: 'block:test-handoff' }, env);
+    log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status: closing(text).status, verdict: 'block:test-handoff' }, env);
     return { decision:'block', reason:'下一步似乎把跑测试交给了常浩。请自行补验，缺执行条件写受阻和由哪个环境补验。明确要求本人操作或误判可照原文重发一次。' };
   }
   const unfinished = unfinishedClaim(text);
