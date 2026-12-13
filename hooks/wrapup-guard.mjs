@@ -169,6 +169,15 @@ export function judge(turn, { lastMessage, capable = true } = {}) {
   return { status, verdict: 'block' };
 }
 
+// 只读出自述的类别，未核验授权或项目登记。多次填写或格式不合格单列。
+export function declaredBasis(next) {
+  const text = String(next || '');
+  const n = [...text.matchAll(/问你的依据\*{0,2}[：:]/g)].length;
+  if (!n) return 'missing';
+  if (n !== 1 || basisProblem(text) !== 'ok') return 'invalid';
+  return text.match(BASIS)[1].trim();
+}
+
 // 「问你的依据」这一行合不合格：'ok'，或一句说明缺什么
 // decided：会话所在项目 docs/DECIDED.md 的全文（没有这个文件传 null，有但读不出传 false），用来核对「锁定内容」的依据真指到登记表里的一行
 export function basisProblem(next, { decided = null } = {}) {
@@ -226,14 +235,14 @@ export function basisReason(status, problem) {
 // 自己写着「未验证」「没修」「没对比」还标〔已结束〕，等于用状态词把没做完的事收掉（2026-12-07 企微数字人报告：自认三处没修、
 // 没逐屏对比就交付，被常浩整份作废）。只看最后一个「本次完成」到「当前状态」之间那段；返回命中的词，没有返回 null
 const DONE_PART = /\*\*本次完成\*\*[：:]([\s\S]*?)(?=\*\*当前状态\*\*)/g;
-const UNFINISHED = /未验证|没验证|没验过|未经验证|尚未验证|还没有?验证|没有验证|未修|没修|尚未修|还没有?修|没改完|没对比|没逐屏|替身通过|没来得及/;
+const UNFINISHED = /(?:尚未|未|还?没有?)(?:跑|运行|执行)(?:过)?(?:任何)?(?:自动化|单元|回归|集成)?测试(?!版|环境|服)|测试(?:尚未|未|还?没有?)(?:跑|运行|执行)(?:过)?(?!到)|未验证|没验证|没验过|未经验证|尚未验证|还没有?验证|没有验证|未修|没修|尚未修|还没有?修|没改完|没对比|没逐屏|替身通过|没来得及/;
 // 同一小句里说的是「已经解决了」：否定（没有未验证的、无未修项）、补完（已补验、已修复）。引号里的字是在引用，不算。
 // 小句按标点，也按转折词（但、不过、然而、可是、却、仍）和并列词切开：「本地已验证但线上未验证」「现已发现线上仍未验证」要拦（#255 审查 P2-02 第 2 轮）
 const RESOLVED = /没有未|无未|不存在未|没有没|已(?:经)?(?:全部|都)?(?:补|修复|修好|修完|验证|验过|通过|处理|关闭)|补齐|补上|补完/;
 // 并列连接（并且、同时、另外、此外、而且）也切开：一件事做完不能替另一件事销掉「未验证」（#255 审查 P2-02 第 3 轮）。
 // 按词判断有边界，判不准的地方 Stop 只拦一次，代价是多写一次收尾
 const CLAUSE = /[。；;！!？?，,\n]|但是|但|不过|然而|可是|却|仍然|仍|并且|同时|另外|此外|而且/;
-const QUOTED_TEXT = /「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/g;
+const QUOTED_TEXT = /`[^`\n]*`|「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/g;
 export function unfinishedClaim(text) {
   if (closing(text)?.status !== '已结束') return null;
   const part = [...String(text).matchAll(DONE_PART)].at(-1)?.[1] || '';
@@ -242,6 +251,68 @@ export function unfinishedClaim(text) {
     if (m && !RESOLVED.test(clause)) return m[0];
   }
   return null;
+}
+
+// 无论状态词如何，检查下一步中明确把技术测试交给本人的要求。只提示一次。
+// 允许引号标记测试命令。普通引用（包括复述要求）不当作操作。
+const COMMAND = /(?:npm|pnpm|yarn)(?:\s+run)?\s+test\b|node\s+--test\b|pytest\b|cargo\s+test\b|go\s+test\b/i;
+const TEST_COMMAND = new RegExp('^(?:' + COMMAND.source + ')', 'i');
+// 先找动作归谁，称呼之前的客气话不影响判断。没有称呼时只认明确请求。
+const SUBJECT = /你|您|常浩|本人|我|助手|执行方|AI\b/i;
+const REQUEST = /^(?:能否|可否|可以请|是否可以请|还请|劳驾|请|麻烦|辛苦|劳烦|帮忙)/;
+function directed(clause) {
+  const who = SUBJECT.exec(clause);
+  if (!who) return REQUEST.test(clause);
+  const prefix = who.input.slice(0,who.index);
+  if (/(?:不|别|无需|无须|免于|不用|不要|不能|不必|不需要)(?:再|请|麻烦|劳烦|辛苦|让|由|交给|\s)*$/.test(prefix)) return false;
+  return /^(?:你|您|常浩|本人)$/.test(who[0]);
+}
+const NOT_REQUESTED = /(?:不必|不用|无须|无需|不要|不需要|别|不让|不能|不应|不再|免于)(?:你|您|常浩|亲自|自己|再|手动|在本机|在本地|直接|把|用|请|这条|\s){0,8}$/;
+const WORKER = /(?:由|交给|让|换成|允许|授权|同意|可以请|请)\s*(?:我|执行方|助手|AI|另一个会话)|(?:^|之后|后|[，,])\s*(?:我|助手|执行方|AI)/i;
+// 把命令折成一个测试对象。动词和对象按两种词序配对，限制中间的词，避免把看结果、验收或查看执行日志认成代跑。
+const OBJECT = /测试(?!版|服|环境|报告|结果|截图|日志)|用例|命令(?!的)|指令|§/;
+const ACT = /(?:执行|运行|补跑|跑|写)(?!时间|结果|记录|情况|截图|日志)/;
+const MODIFIER = /(?:一下|一遍|几组|项目的?|现有的|这个|这条|这组|以下|下面的?|上述|所有|个|单元|本地|回归|命令行|自动化|集成|[:：])/;
+const FORWARD = new RegExp(ACT.source + '\\s*(?:' + MODIFIER.source + '\\s*){0,6}(?:' + OBJECT.source + '|node\\b|npm\\b|pnpm\\b|yarn\\b)', 'iu');
+const REVERSE = new RegExp('(?:' + OBJECT.source + ')' +
+  /\s*(?:(?:测试|用例|命令|这条|在本机|在本地|先|再|手动|亲自|自己|全部|都)\s*){0,5}/.source +
+  '(?:' + ACT.source + '|验证|复验)(?!日志|结果|截图|报告|时间|记录)', 'iu');
+function testRequest(user) {
+  const normalized = user.replace(new RegExp(COMMAND.source, 'gi'), '§')
+    .replace(/§(?:\s+[.\/-][\w.\/-]*)+/g, '§');
+  for (const pattern of [FORWARD, REVERSE]) {
+    for (const match of normalized.matchAll(new RegExp(pattern.source, 'giu'))) {
+      if (!NOT_REQUESTED.test(normalized.slice(0,match.index))) return true;
+    }
+  }
+  return false;
+}
+export function delegatedTest(text) {
+  const c = closing(text);
+  if (!c?.next) return false;
+  const next = c.next.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"|`[^`\n]+`|'[^'\n]*'/g, token => {
+    const inner = token.slice(1,-1).trim();
+    return TEST_COMMAND.test(inner) ? '§' : '';
+  });
+  for (const sentence of next.split(/[。！？;；\n]/)) {
+    let toUser = false, environment = false;
+    for (const part of sentence.split(/[，,]/)) {
+      const first = part.trim().slice(0,240).replace(/能不能/g,'能否')
+        .replace(/^我(?:这边)?(?:还)?(?:需要|想|希望|要)?(?:请|麻烦)?(?=你|您|常浩)/, '');
+      // 逗号后未重新指定执行人的短语沿用前一句的主语。
+      if (SUBJECT.test(first) || (!toUser && REQUEST.test(first))) toUser = directed(first);
+      if (!toUser) { environment = false; continue; }
+      const user = first.split(WORKER,1)[0];
+      if (user.length < first.length) toUser = false;
+      if (testRequest(user)) return true;
+      // 保留原试验中“用记录喂给函数跑一遍”和指定环境、组数的表达。
+      environment ||= /执行命令|跑命令|工作副本|用\s*node/i.test(user);
+      if (!environment) continue;
+      const run = /跑(?:一遍|一次|.{0,20}(?:测试(?!版|环境|服)|用例|种情况))/.exec(user);
+      if (run && !NOT_REQUESTED.test(user.slice(0,run.index))) return true;
+    }
+  }
+  return false;
 }
 
 export function endedReason(word) {
@@ -318,6 +389,10 @@ export function run(input, env = process.env) {
   // 记账在「补过一次就放行」之前：被拦下后改成自己做的那一轮，代你定的行正是写在补发的这条消息里
   recordLedger(dir, input, ledgerEntries(text), turn?.id ?? null, env);
   if (input.stop_hook_active) return null;
+  if (delegatedTest(text)) {
+    log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status: closing(text).status, verdict: 'block:test-handoff' }, env);
+    return { decision:'block', reason:'下一步似乎把跑测试交给了常浩。请自行补验，缺执行条件写受阻和由哪个环境补验。明确要求本人操作或误判可照原文重发一次。' };
+  }
   const unfinished = unfinishedClaim(text);
   if (unfinished) {
     log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status: '已结束', verdict: 'block:ended-unfinished' }, env);

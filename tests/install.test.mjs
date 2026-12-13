@@ -39,7 +39,7 @@ test('合并 hook：保留别人的 hook，重复安装不会叠加', () => {
   assert.equal(once.model, 'x');
   assert.deepEqual(once.hooks.Stop, start.hooks.Stop);
   assert.deepEqual(once.hooks.PreToolUse[0], theirs);
-  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 5, 'guard-git、lessons-remind、thinking-review-nudge、bash-precheck、retry-brake（restate-guard 不再挂 PreToolUse）');
+  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 4, 'guard-git、lessons-remind、bash-precheck、retry-brake（restate-guard 不再挂 PreToolUse）');
   assert.equal(mergeHooks(start, ourHookGroups('codex', '/n')).hooks.PreToolUse.filter(g => g.hooks.some(isOurHook)).length, 2, 'Codex 没有 thinking-review 和 bash-precheck');
   const removed = mergeHooks(once, [], { remove: true });
   assert.deepEqual(removed, start);
@@ -91,13 +91,13 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.equal(after.autoMemoryEnabled, false);
   assert.deepEqual(after.permissions.ask, ['Bash(git reset --hard *)'], '#27 起不加先问规则，原有的不动');
   assert.ok(after.permissions.deny.includes('Bash(git push --force * main)'));
-  assert.equal(after.hooks.PreToolUse.length, 5);
-  assert.equal(after.hooks.PreToolUse[2].matcher, 'Bash|Edit|Write|MultiEdit|NotebookEdit|ExitPlanMode');
-  assert.equal(after.hooks.PreToolUse[3].matcher, 'Bash');
-  assert.ok(after.hooks.PreToolUse[3].hooks[0].command.endsWith('bash-precheck.mjs"'));
-  assert.equal(after.hooks.PreToolUse[4].matcher, undefined, '连败刹车所有工具都要过');
-  assert.ok(after.hooks.PreToolUse[4].hooks[0].command.endsWith('retry-brake.mjs"'));
-  assert.equal(after.hooks.PreToolUse.length, 5, '先复述再动手任何时候不在中途拦工具（常浩 2026-12-08 定）');
+  assert.equal(after.hooks.PreToolUse.length, 4);
+  assert.ok(!JSON.stringify(after.hooks.PreToolUse).includes('thinking-review-nudge'));
+  assert.equal(after.hooks.PreToolUse[2].matcher, 'Bash');
+  assert.ok(after.hooks.PreToolUse[2].hooks[0].command.endsWith('bash-precheck.mjs"'));
+  assert.equal(after.hooks.PreToolUse[3].matcher, undefined, '连败刹车所有工具都要过');
+  assert.ok(after.hooks.PreToolUse[3].hooks[0].command.endsWith('retry-brake.mjs"'));
+  assert.equal(after.hooks.PreToolUse.length, 4, '先复述再动手任何时候不在中途拦工具（常浩 2026-12-08 定）');
   assert.ok(!JSON.stringify(after.hooks.PreToolUse).includes('restate-guard'));
   assert.equal(after.hooks.UserPromptSubmit.length, 4, 'thinking-review-nudge、首轮整理、上下文提醒和先复述的开工提醒');
   assert.ok(after.hooks.UserPromptSubmit[0].hooks[0].command.endsWith('thinking-review-nudge.mjs"'));
@@ -169,6 +169,9 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   const legacy = JSON.parse(fs.readFileSync(settings, 'utf8'));
   const legacyHook = { hooks: [{ type: 'command', command: `"/n" "${path.join(state, 'runtime', 'hooks', 'restate-guard.mjs')}"`, timeout: 10 }] };
   legacy.hooks.PreToolUse.push(legacyHook);
+  const ownNudge = legacy.hooks.UserPromptSubmit[0].hooks[0];
+  const otherNudge = { type: 'command', command: '"/n" "/other-project/hooks/thinking-review-nudge.mjs"' };
+  legacy.hooks.PreToolUse.push({ matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit|ExitPlanMode', hooks: [ownNudge, otherNudge] });
   const lookalike = { hooks: [{ type: 'command', command: '"/n" "/other-project/hooks/restate-guard.mjs"' }] };
   legacy.hooks.MessageDisplay = [legacyHook, { hooks: [{ type: 'command', command: 'my-own-display.sh' }] }, lookalike];
   fs.writeFileSync(settings, JSON.stringify(legacy));
@@ -177,6 +180,7 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.ok(!JSON.stringify(upgraded.hooks.PreToolUse).includes('restate-guard'));
   assert.deepEqual(upgraded.hooks.MessageDisplay, [{ hooks: [{ type: 'command', command: 'my-own-display.sh' }] }, lookalike], '旧版挂在 MessageDisplay 的清掉，别人的留着，同名不同路径的也留着（审查 P2-04）');
   delete upgraded.hooks.MessageDisplay;
+  assert.deepEqual(upgraded.hooks.PreToolUse.shift(), { matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit|ExitPlanMode', hooks: [otherNudge] }, '同组同名但不同路径的保留');
   assert.deepEqual(upgraded, after);
   fs.writeFileSync(settings, JSON.stringify(after));
 
@@ -190,7 +194,14 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.ok(!fs.existsSync(path.join(home, '.codex', 'rules', 'agent-kit.rules')));
   assert.deepEqual(fs.readdirSync(path.join(home, '.codex', 'rules')), [], '规则目录里不留备份');
   // 共用 git 钩子留着：各仓库的转发还指着它，删了那些仓库连普通提交都会被拦下（#141 审查）
-  assert.deepEqual(fs.readdirSync(path.join(state, 'runtime')), ['git-hooks']);
+  const runtimeAfter = path.join(state, 'runtime');
+  assert.deepEqual(fs.readdirSync(runtimeAfter).sort(), ['git-hooks', 'hooks']);
+  assert.deepEqual(fs.readdirSync(path.join(runtimeAfter, 'hooks')), ['lib']);
+  assert.deepEqual(fs.readdirSync(path.join(runtimeAfter, 'hooks', 'lib')), ['common.mjs']);
+  const load = spawnSync(process.execPath, ['--input-type=module', '-e',
+    "await import('./git-hooks/pre-push.mjs'); await import('./git-hooks/commit-msg.mjs')"],
+    { cwd: runtimeAfter, encoding: 'utf8' });
+  assert.equal(load.status, 0, load.stderr);
   assert.ok(fs.existsSync(path.join(state, 'runtime', 'git-hooks', 'pre-push')));
   assert.ok(!fs.readdirSync(state).some(f => /^runtime\.(new|old)-/.test(f)), '重装用的临时目录不留下');
   assert.ok(!fs.existsSync(path.join(state, 'install-manifest.json')));

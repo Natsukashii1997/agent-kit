@@ -84,7 +84,9 @@ function checkHooks({ home, run, env, dir }) {
   const hasRemind = hookCmds.some(c => c.includes('hooks/lessons-remind.mjs'));
   const hasSkill = (settings.hooks?.PostToolUse || []).some(g => (g.hooks || []).some(h => (h.command || '').includes('hooks/skill-usage.mjs')));
   const promptCmds = (settings.hooks?.UserPromptSubmit || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
-  const hasNudge = hookCmds.some(c => c.includes('hooks/thinking-review-nudge.mjs')) && promptCmds.some(c => c.includes('hooks/thinking-review-nudge.mjs'));
+  const nudgeScript = path.join(dir, 'runtime', 'hooks', 'thinking-review-nudge.mjs');
+  const isNudge = cmd => /^"[^"]+" "([^"]+)"$/.exec(cmd)?.[1] === nudgeScript;
+  const hasNudge = !hookCmds.some(isNudge) && promptCmds.filter(isNudge).length === 1;
   const hasPrecheck = hookCmds.some(c => c.includes('hooks/bash-precheck.mjs'));
   const hasBrake = hookCmds.some(c => c.includes('hooks/retry-brake.mjs'));
   const inEvent = ev => (settings.hooks?.[ev] || []).some(g => (g.hooks || []).some(h => (h.command || '').includes('hooks/restate-guard.mjs')));
@@ -119,7 +121,7 @@ function checkHooks({ home, run, env, dir }) {
         ...(!hasGuard ? ['没装 guard-git'] : []),
         ...(!hasRemind ? ['没装 lessons-remind'] : []),
         ...(!hasSkill ? ['没装 skill-usage（skill 调用日志）'] : []),
-        ...(!hasNudge ? ['没装 thinking-review-nudge（思维评审准入提醒，改文件前和发消息时两处都要有）'] : []),
+        ...(!hasNudge ? ['thinking-review-nudge 注册不符（只在 UserPromptSubmit 挂一次，PreToolUse 不再挂）'] : []),
         ...(!hasPrecheck ? ['没装 bash-precheck（Bash 预检，防会话卡在没人点的安全检查批准上）'] : []),
         ...(!hasBrake ? ['没装 retry-brake（连败刹车，同一调用连续 3 次同样报错后拒绝第 4 次）'] : []),
         ...(!hasRestate ? ['restate-guard（先复述再动手）没装对：UserPromptSubmit 和 Stop 两处都要有，PreToolUse、MessageDisplay 上不该再有（旧版会中途拦工具）'] : []),
@@ -134,18 +136,33 @@ function checkHooks({ home, run, env, dir }) {
 
   const codexHome = env.CODEX_HOME || path.join(home, '.codex');
   const codexHooks = jsonOr(readText(path.join(codexHome, 'hooks.json')));
-  const codexCmds = (codexHooks.hooks?.PreToolUse || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
+  // 脚本名出现过不能证明会被触发。按安装器生成的命令格式、脚本位置、事件匹配范围核对，不执行设置里的任意命令。
+  const bound = (file, matcher) => {
+    const script = path.join(runtimeHooks, file);
+    const groups = codexHooks.hooks?.PreToolUse || [];
+    const bindings = groups.flatMap(g => (g.hooks || []).flatMap(h => {
+      const m = /^"([^"]+)" "([^"]+)"$/.exec(h.command);
+      return h.type === 'command' && m?.[2] === script ? [{ matcher:g.matcher, node:m[1] }] : [];
+    }));
+    if (bindings.length !== 1 || bindings[0].matcher !== matcher) return false;
+    // 不运行配置里的命令。只核对解释器与当前 Node 是否是同一可执行文件。
+    try {
+      const node = bindings[0].node;
+      fs.accessSync(node, fs.constants.X_OK);
+      return path.isAbsolute(node) && fs.realpathSync(node) === fs.realpathSync(process.execPath);
+    } catch { return false; }
+  };
   const rulesNow = readText(path.join(codexHome, 'rules', 'agent-kit.rules'));
   const rulesSrc = readText(path.join(KIT, 'config', 'codex', 'agent-kit.rules'));
   const codexProblems = [
-    ...(!codexCmds.some(c => c.includes('hooks/guard-git.mjs')) ? ['没装 guard-git'] : []),
-    ...(!codexCmds.some(c => c.includes('hooks/lessons-remind.mjs')) ? ['没装 lessons-remind'] : []),
+    ...(!bound('guard-git.mjs', 'Bash') ? ['guard-git 缺失、重复、解释器、位置或匹配范围不符'] : []),
+    ...(!bound('lessons-remind.mjs', 'Bash|apply_patch|Edit|Write') ? ['lessons-remind 缺失、重复、解释器、位置或匹配范围不符'] : []),
     ...(rulesNow === null ? ['没装 rules/agent-kit.rules'] : rulesNow !== rulesSrc ? ['rules/agent-kit.rules 和仓库里的版本不一致，重跑安装'] : []),
   ];
   results.push(
     codexProblems.length
       ? { name: 'Codex hook 与执行策略', status: 'warn', detail: [...codexProblems, '装法：node tools/install.mjs --apply'] }
-      : { name: 'Codex hook 与执行策略', status: 'ok', detail: ['2 个 hook 和 agent-kit.rules 都在'] },
+      : { name: 'Codex hook 与执行策略', status: 'ok', detail: ['2 个 hook 的解释器、配置和 agent-kit.rules 已核对。宿主信任与触发须另验'] },
   );
 
   // 装的是状态目录 runtime/ 里的副本（hook 脚本、钩子读的 .md 如交接卡格式、LESSONS.md）：仓库里改了 hooks/ 或 LESSONS.md（比如加了新坑的「触发」行），要重装才生效

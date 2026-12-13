@@ -123,8 +123,6 @@ export function ourHookGroups(tool, node = stableNode(), base = KIT) {
   return [
     { matcher: 'Bash', hooks: [{ type: 'command', command: cmd('guard-git.mjs'), timeout: GUARD_TIMEOUT_SEC }] },
     { matcher: remindMatcher, hooks: [{ type: 'command', command: cmd('lessons-remind.mjs'), timeout: TIMEOUT_SEC }] },
-    // thinking-review 准入提醒（#35）：第一次改项目文件前、退出计划模式前。只有 Claude 有 thinking-review
-    ...(tool === 'claude' ? [{ matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit|ExitPlanMode', hooks: [{ type: 'command', command: cmd('thinking-review-nudge.mjs'), timeout: TIMEOUT_SEC }] }] : []),
     // Bash 预检（#49）：提前拦下会触发 Claude Code 内置危险 rm 检查的写法。Codex 没有这个检查
     ...(tool === 'claude' ? [{ matcher: 'Bash', hooks: [{ type: 'command', command: cmd('bash-precheck.mjs'), timeout: TIMEOUT_SEC }] }] : []),
     // 连败刹车（#254）：本轮同一调用连续 3 次同样报错、其间没改过东西，第 4 次拒绝。所有工具都要过，不设 matcher
@@ -528,10 +526,31 @@ export function releaseInstallLock(sd, token, name = 'install.lock') {
   if (mine) fs.rmSync(lock, { recursive: true, force: true });
 }
 
-// 卸载：去掉 runtime/ 里 agent-kit 的 hook 和 LESSONS，留下 git-hooks/。各仓库的转发还指着它，删了连普通提交都会被拦下（#141 审查）
+// pre-push → change-guard → hooks/lib/common.mjs。保留整条导入链。
+function runtimeCleanupPlan(runtime) {
+  const current = fs.lstatSync(runtime, { throwIfNoEntry: false });
+  if (!current) return [];
+  const base = fs.realpathSync(path.dirname(runtime));
+  const root = fs.realpathSync(runtime);
+  const direct = path.join(base, path.basename(runtime));
+  if (root !== direct && path.dirname(root) !== direct + '-versions')
+    throw Error('runtime 指向未知位置，未清理运行目录');
+  // 只在确认是真目录的层级中枚举。既有 runtime 允许指向同级版本目录。
+  const hooks = path.join(root, 'hooks');
+  const lib = path.join(hooks, 'lib');
+  for (const dir of [hooks, lib, path.join(root, 'git-hooks')]) {
+    if (!fs.lstatSync(dir).isDirectory()) throw Error('运行目录不完整，未清理');
+  }
+  if (!fs.lstatSync(path.join(lib, 'common.mjs')).isFile()) throw Error('Git 共用模块异常，未清理');
+  return [[lib, ['common.mjs']], [hooks, ['lib']], [root, ['git-hooks', 'hooks']]];
+}
+
 export function removeRuntimeKeepGitHooks(runtime) {
-  if (!fs.existsSync(runtime)) return;
-  for (const f of fs.readdirSync(runtime)) if (f !== 'git-hooks') fs.rmSync(path.join(runtime, f), { recursive: true, force: true });
+  for (const [dir, keep] of runtimeCleanupPlan(runtime)) {
+    for (const name of fs.readdirSync(dir)) {
+      if (!keep.includes(name)) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+    }
+  }
 }
 
 // 坑提醒的规则（LESSONS.md 的「触发」行和 lessons-remind.mjs）上次真正变化的时间，doctor 按它切开「近 7 天坑提醒」，
@@ -610,6 +629,16 @@ function install(argv, home, env) {
     plan.push(`hook 脚本、钩子读的 .md 和 LESSONS.md 复制到 ${runtime}，设置里指向那里；共用 git 钩子复制到 ${path.join(runtime, 'git-hooks')}，各仓库 scripts/hooks/ 的转发找的是这里。`);
   }
 
+  // 两端一起卸载前先检查目录，避免发现缺依赖时已经改完配置。真正清理时再核一次。
+  if (remove && doClaude && doCodex) {
+    try {
+      runtimeCleanupPlan(runtime);
+    } catch (err) {
+      console.error(`卸载停下，设置文件没改。先检查 runtime 的路径和 Git 共用模块：${err.message}`);
+      return 1;
+    }
+  }
+
   const writes = [];
   if (doClaude) {
     const file = settingsFiles(home, env).claude;
@@ -629,9 +658,15 @@ function install(argv, home, env) {
         nextManifest.claude[key] = [...new Set([...mine.filter(r => had.includes(r) && !dropped.includes(r)), ...cfg[key].filter(r => !had.includes(r))])];
       }
     }
-    after = mergeHooks(after, ourHookGroups('claude', stableNode(), runtime), { remove });
+    // 迁移旧的思维提醒，只认本工具生成的脚本参数。别的项目可能也有同名文件。
+    const mine = h => {
+      if (!h?.command?.includes?.('hooks/thinking-review-nudge.mjs')) return isOurHook(h);
+      const script = /^"[^"]+" "([^"]+)"$/.exec(h.command)?.[1];
+      return [runtime, KIT].some(root => script === path.join(root, 'hooks', 'thinking-review-nudge.mjs'));
+    };
+    after = mergeHooks(after, ourHookGroups('claude', stableNode(), runtime), { remove, mine });
     after = mergeHooks(after, ourPostGroups('claude', stableNode(), runtime, stablePython()), { remove, event: 'PostToolUse' });
-    after = mergeHooks(after, ourPromptGroups('claude', stableNode(), runtime), { remove, event: 'UserPromptSubmit' });
+    after = mergeHooks(after, ourPromptGroups('claude', stableNode(), runtime), { remove, event: 'UserPromptSubmit', mine });
     after = mergeHooks(after, ourStartGroups('claude', stablePython(), runtime), { remove, event: 'SessionStart' });
     after = mergeHooks(after, ourStopGroups('claude', stableNode(), runtime), { remove, event: 'Stop' });
     // 第一版 restate-guard 挂过 MessageDisplay，改设计后不再挂：重装时把旧的清掉（只清不加）。
@@ -642,12 +677,12 @@ function install(argv, home, env) {
     plan.push(`Claude Code：${file}`);
     if (!remove) plan.push(`  ${ensureOrganizeConfig(sd, home)}`, `  ${ensureHandoffConfig(sd, home)}`);
     if (remove) {
-      plan.push(manifest.claude ? `  去掉安装时加的 ${(manifest.claude.deny || []).length} 条 deny、${(manifest.claude.ask || []).length} 条 ask 规则和 14 组 hook；你原有的同名规则不动；首轮整理、上下文提醒的配置和记录，wrapup-guard 的记录和 wrapup-guard.off 开关留在状态目录` : '  找不到安装记录，权限规则不动（只去掉 14 组 hook）');
+      plan.push(manifest.claude ? `  去掉安装时加的 ${(manifest.claude.deny || []).length} 条 deny、${(manifest.claude.ask || []).length} 条 ask 规则和本工具的 hook；你原有的同名规则不动；首轮整理、上下文提醒的配置和记录，wrapup-guard 的记录和 wrapup-guard.off 开关留在状态目录` : '  找不到安装记录，权限规则不动（只去掉本工具的 hook）');
       delete nextManifest.claude;
     } else {
       const n = key => nextManifest.claude[key].filter(r => !(before.permissions?.[key] || []).includes(r)).length;
       const gone = key => (before.permissions?.[key] || []).filter(r => !(after.permissions?.[key] || []).includes(r)).length;
-      plan.push(`  permissions.deny 新增 ${n('deny')} 条、去掉 ${gone('deny')} 条，permissions.ask 新增 ${n('ask')} 条、去掉 ${gone('ask')} 条（已有的不重复加；去掉的是以前装进去、配置里已删的）；hooks.PreToolUse 放入 guard-git、lessons-remind、thinking-review-nudge、bash-precheck、retry-brake，hooks.PostToolUse 放入 skill-usage 和上下文提醒，hooks.UserPromptSubmit 放入 thinking-review-nudge、首轮整理、上下文提醒和 restate-guard，hooks.SessionStart 放入首轮整理，hooks.Stop 放入 wrapup-guard 和 restate-guard（旧的 agent-kit hook 和 ~/.claude/hooks 下的旧首轮整理、旧上下文提醒先去掉）`);
+      plan.push(`  permissions.deny 新增 ${n('deny')} 条、去掉 ${gone('deny')} 条，permissions.ask 新增 ${n('ask')} 条、去掉 ${gone('ask')} 条（已有的不重复加；去掉的是以前装进去、配置里已删的）；hooks.PreToolUse 放入 guard-git、lessons-remind、bash-precheck、retry-brake，hooks.PostToolUse 放入 skill-usage 和上下文提醒，hooks.UserPromptSubmit 放入 thinking-review-nudge、首轮整理、上下文提醒和 restate-guard，hooks.SessionStart 放入首轮整理，hooks.Stop 放入 wrapup-guard 和 restate-guard（旧的 agent-kit hook 和 ~/.claude/hooks 下的旧首轮整理、旧上下文提醒先去掉）`);
     }
     if (JSON.stringify(before) !== JSON.stringify(after)) writes.push([file, `${JSON.stringify(after, null, 2)}\n`]);
     else plan.push('  没有变化');
@@ -697,7 +732,7 @@ function install(argv, home, env) {
     if (!doClaude || !doCodex) plan.push(`只卸了一边，${runtime} 保留给另一边用。`);
     else {
       removeRuntimeKeepGitHooks(runtime);
-      plan.push(`共用 git 钩子 ${path.join(runtime, 'git-hooks')} 留着：各仓库 scripts/hooks/ 的转发还指着它，删了这些仓库连普通提交都会被拦下。要彻底去掉，先把那些仓库的 core.hooksPath 改回去（git -C <仓库> config --unset core.hooksPath），再删这个目录。`);
+      plan.push(`保留 ${path.join(runtime, 'git-hooks')} 和 hooks/lib/common.mjs。仓库的转发入口仍依赖它们。`);
     }
     if (nextManifest.claude) fs.writeFileSync(manifestFile, `${JSON.stringify(nextManifest, null, 2)}\n`);
     else fs.rmSync(manifestFile, { force: true });

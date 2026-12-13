@@ -277,9 +277,9 @@ const FIX = {
 };
 
 const ENV_FIX = [
-  '想知道进程是谁：用命令行参数 `ps -o pid,ppid,command -p <PID>`（不带 `E`），或看程序自己的会话记录、日志。',
-  '只要变量名：当前 shell 的用 `env | cut -d= -f1`（只出名字）；别的进程的，看它的启动配置（launchd plist、启动脚本）里写了哪些名字。',
-  '只想知道某个变量有没有、对不对：`[ -n "${变量:-}" ] && echo 已设置 || echo 未设置`；要比对值就比摘要 `printf %s "$变量" | shasum -a 256 | cut -c1-12`，不打印值。别的进程的，请常浩在自己的终端里查，只回报有没有。',
+  '想知道进程是谁：优先用程序自己的记录，或 `ps -o pid,ppid,comm`，不列完整参数。',
+  '只核实当前环境中指定名称是否存在：`node -p \'Object.hasOwn(process.env,"NAME")\'`（把 NAME 换成待核名称）。不要按行切分环境，值里可能带换行。',
+  '存在不代表非空或有效。核对其他进程或实际生效情况，只看经授权的脱敏状态或只读功能探测结果，不读凭据。',
 ].join('\n- ');
 
 export function reasonFor(hit) {

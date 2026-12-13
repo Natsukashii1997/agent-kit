@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+test('跨行做法取第一条，不把来源当成做法',()=>{
+ const rows=parseLessons('## G-01 标题\n- 正确做法：\n  - 检查对象\n- 来源：a\n## G-02 标题\n- 正确做法：\n- 来源：b');
+ assert.equal(rows[0].fix,'检查对象'); assert.equal(rows[1].fix,'');
+});
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
