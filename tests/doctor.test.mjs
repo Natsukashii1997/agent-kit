@@ -738,3 +738,23 @@ test('仓库钩子：查到一半别的会话删掉了自己的 worktree，这�
   const res7 = doctor(hooking(real(r3), { before: () => rm(r3) }));
   assert.match(res7.detail.join('\n'), /kit3：读不出 core\.hooksPath（退出码 \d+），这处没查（查不全）/);
 });
+
+test('旧版思维提醒双挂、Codex 只提脚本名或漏掉 apply_patch，体检报告不一致', () => {
+  const home = fakeHome();
+  try {
+    const claude = path.join(home, '.claude/settings.json');
+    const codex = path.join(home, '.codex/hooks.json');
+    const a = JSON.parse(fs.readFileSync(claude));
+    a.hooks.PreToolUse.push(a.hooks.UserPromptSubmit.find(g => JSON.stringify(g).includes('thinking-review-nudge.mjs')));
+    fs.writeFileSync(claude, JSON.stringify(a));
+    const b = JSON.parse(fs.readFileSync(codex));
+    b.hooks.PreToolUse[0].hooks[0].command = 'echo hooks/guard-git.mjs';
+    b.hooks.PreToolUse[1].matcher = 'Bash|Edit|Write';
+    fs.writeFileSync(codex, JSON.stringify(b));
+    const res = runDoctor({ home, env: {}, dir: stateOf(home), run: realRun, config: {} });
+    assert.equal(byName(res, 'Claude 权限规则').status, 'warn');
+    assert.match(byName(res, 'Claude 权限规则').detail.join(' '), /thinking-review-nudge/);
+    assert.equal(byName(res, 'Codex hook').status, 'warn');
+    assert.match(byName(res, 'Codex hook').detail.join(' '), /guard-git.*lessons-remind/);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});

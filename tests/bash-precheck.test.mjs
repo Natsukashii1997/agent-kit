@@ -398,17 +398,39 @@ test('平常看进程的写法、只是提到的命令：不管', () => {
     assert.equal(kindOf(cmd), null, cmd);
 });
 
-test('读环境变量的拒绝说明：讲清为什么、给出只看名字和不打印值的改法，不提危险 rm', () => {
+test('读环境变量的拒绝说明：讲清为什么、给出只核指定名称的改法，不提危险 rm', () => {
   const out = JSON.parse(hookOutput(check('ps eww -p 1', ENV)));
   const reason = out.hookSpecificOutput.permissionDecisionReason;
   assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
   assert.match(reason, /env-ps-environment/);
   assert.match(reason, /G-42/);
   assert.match(reason, /登录令牌/);
-  assert.match(reason, /env \| cut -d= -f1/);
-  assert.match(reason, /shasum/);
+  assert.doesNotMatch(reason, /env\s*\|\s*cut/);
+  assert.ok(reason.includes(`node -p 'Object.hasOwn(process.env,"NAME")'`));
   assert.doesNotMatch(reason, /危险 rm/);
   const proc = JSON.parse(hookOutput(check('cat /proc/1/environ', ENV))).hookSpecificOutput.permissionDecisionReason;
   assert.match(proc, /env-proc-environ/);
   assert.match(proc, /\/proc\/1\/environ/);
+});
+
+test('G-42 真实多行假数据：排障建议只回名称存在性，不能把下一行值当成变量名', () => {
+  const marker = 'SYNTHETIC_CONTINUATION';
+  const probe = 'Object.hasOwn(process.env,"NAME")';
+  // 只执行固定表达式，不执行从钩子或 Markdown 中提取的任何代码。
+  const reason = JSON.parse(hookOutput(check('ps eww', ENV))).hookSpecificOutput.permissionDecisionReason;
+  const lessons = fs.readFileSync(path.join(HERE, '..', 'LESSONS.md'), 'utf8');
+  // 只查 G-27 / G-42 的建议字段。事故原文、反例、旧记录不受约束。
+  const fixes = [...lessons.matchAll(/^## (G-27|G-42) [^\n]*\n(?:(?!^## ).)*?^- 正确做法：([^\n]*(?:\n  - [^\n]*)*)/gms)];
+  assert.deepEqual(fixes.map(m => m[1]), ['G-27','G-42']);
+  for (const s of [reason, fixes[1][2]]) {
+    assert.ok(s.includes("node -p '" + probe + "'"));
+    assert.doesNotMatch(s, /\benv\s*\|\s*(?:cut|grep)/);
+  }
+  assert.doesNotMatch(fixes[0][2], /\benv\s*\|\s*grep/);
+  for (const [env, expected] of [[{NAME:'line1\n'+marker}, 'true'], [{},'false'], [{NAME:''},'true']]) {
+    const p = spawnSync(process.execPath, ['-p', probe], {env,encoding:'utf8'});
+    assert.equal(p.status, 0);
+    assert.equal(p.stdout.trim(), expected);
+    assert.ok(!(p.stdout + p.stderr).includes(marker));
+  }
 });

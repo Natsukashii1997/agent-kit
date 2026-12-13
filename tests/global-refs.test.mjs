@@ -61,8 +61,8 @@ test('认得出指向已删章节的三种写法，现有章节和写明「原�
 });
 
 test('本仓库现行文件里引用的全局规则章节都存在', () => {
-  const files = execFileSync('git', ['ls-files'], { cwd: KIT, encoding: 'utf8' })
-    .split('\n').filter(f => /\.(md|mjs|js|py|json|sh)$/.test(f) && !SKIP.test(f) && f !== 'tests/global-refs.test.mjs');
+  const files = execFileSync('git', ['ls-files', '-z'], { cwd: KIT, encoding: 'utf8' })
+    .split('\0').filter(f => /\.(md|mjs|js|py|json|sh)$/.test(f) && !SKIP.test(f) && f !== 'tests/global-refs.test.mjs');
   const bad = files.flatMap(f => staleRefs(read(f), VALID).map(r => `${f}:${r.line} ${r.ref}`));
   assert.deepEqual(bad, [], '这些地方指向的全局规则章节已经不在了：改成现在的出处，或写成「原全局规则……」的历史说明');
 });

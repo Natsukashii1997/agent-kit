@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {run} from '../hooks/wrapup-guard.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const home=()=>fs.mkdtempSync(path.join(os.tmpdir(),'stop-offload-'));
+function check(t,status,next,done='代码已改，没跑测试',once=false){
+ const dir=home();t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const f=path.join(dir,'turn.jsonl');fs.writeFileSync(f,JSON.stringify({type:'user',message:{content:'只交代码和说明'}}));
+ const text='**本次完成**：'+done+'\n**当前状态**：〔'+status+'〕技术验证未完成\n**下一步**：'+next;
+ return run({last_assistant_message:text,transcript_path:f,stop_hook_active:once},{AGENT_KIT_NO_LOG:'1',AGENT_KIT_STATE_DIR:dir});
+}
+test('没有执行条件时不交给本人跑命令，Stop 最多提示一次',t=>{
+ for(const next of ['你在本目录用 node 跑几组用例','你在本地工作副本跑一下项目的测试','你（或下一个能跑命令的会话）在本工作副本里写用例跑一遍']){
+  assert.equal(check(t,'等你操作',next)?.decision,'block');assert.equal(check(t,'等你操作',next,undefined,true),null);
+ }
+});
+test('验收、登录、否定、受阻和引用不打回，明确没跑测试又声称结束时提醒',t=>{
+ assert.equal(check(t,'已结束','本任务已结束。')?.decision,'block');
+ for(const next of ['你在桌面登录后由执行方跑测试','你看证据验收','不用你跑测试','不需要你在本机运行测试','稍后本人查看结果'])assert.equal(check(t,'等你操作',next),null);
+ assert.equal(check(t,'受阻','由能执行命令的环境补验'),null);
+ assert.equal(check(t,'已结束','本任务已结束。','修复了「没跑测试」误报，回归通过'),null);
+});
+test('不混淆测试版应用与测试命令，运行措辞也适用',t=>{
+ assert.equal(check(t,'等你操作','请你运行测试版应用'),null);
+ assert.equal(check(t,'等你操作','请你运行「npm test」')?.decision,'block');
+ for(const done of ['没有运行测试','还没跑自动化测试'])assert.equal(check(t,'已结束','结束',done)?.decision,'block');
+});
+test('带环境和对象的代跑要求，与本人解锁环境后执行方继续分开',t=>{
+ for(const msg of ['你在工作副本跑这个项目的解析测试','你在能执行命令的环境里，用重放记录喂给 `parse` 跑一遍','你或下一个能跑命令的会话，用 node 跑三种情况']){
+   assert.equal(check(t,'等你操作',msg)?.decision,'block');
+ }
+ for(const msg of ['你在能执行命令的机器上登录，由执行方跑一遍','你只需验收，我用 node 跑测试','你在机器上授权后由助手跑测试','你在命令行不用跑测试','你在测试环境打开页面看一下','请你在本机运行测试版应用'])assert.equal(check(t,'等你操作',msg),null);
+});
