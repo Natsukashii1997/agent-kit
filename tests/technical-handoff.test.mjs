@@ -58,3 +58,30 @@ test('AK291-P1-02 直接或倒序声明没有测试与已经补跑分开',t=>{
     assert.equal(check(t,'已结束','结束',done),null,done);
   }
 });
+
+test('AK291-P1-01 本人代跑的命令和动作可以前后互换', t => {
+  const missed = [];
+  const steps = [
+    '请你用 `npm test` 跑一下', '请你把 `npm test` 跑一下', '请你自己把测试跑一下',
+    '请你在本机先执行这条命令：`npm test`', '请你在本机用 `npm test` 验证一下',
+    '请你把这组用例执行一遍', '常浩，请把回归测试补跑一下', '请你运行以下指令：npm test',
+    '请你在本机把 npm test 这条命令执行一下', '请你执行：`node --test`',
+    '请你在本机用 pytest 验证', '请你跑这个项目的所有测试', '你把这条测试命令在本机跑一遍',
+    '请你用「pnpm run test」复验', '请你用 go test ./... 验证一下', '请你先登录，再把单元测试跑完',
+  ];
+  for (const next of steps) {
+    const r = check(t, '受阻', next);
+    if (!r?.reason?.includes('跑测试交给')) missed.push(next);
+  }
+  assert.deepEqual(missed, []);
+});
+test('AK291-P1-01 允许查看测试结果、授权、否定和执行方接手', t => {
+  for (const next of [
+    '请你看一下 `npm test` 的结果', '请你验收测试结果', '请你只需授权，由我用 npm test 验证一下',
+    '你不必把测试跑一遍', '请你不要用 npm test 验证', '你无需在本机运行这条命令：npm test',
+    '请你把测试结果发给我', '你看测试运行截图', '你确认测试报告里是否写了运行时间',
+    '请你在测试环境运行测试版应用', '你只需登录，测试交给执行方跑一下', '你不用自己把测试跑完',
+    '请你确认是否允许我执行这条命令：`npm test`', '请你授权我用 npm test 跑一下',
+    '请你在本机查看 npm test 运行日志', '请你只确认“把测试跑一下”是误报',
+  ]) assert.equal(check(t, '受阻', next), null, next);
+});
