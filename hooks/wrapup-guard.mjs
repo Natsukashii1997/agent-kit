@@ -261,7 +261,7 @@ const TEST_COMMAND = new RegExp('^(?:' + COMMAND.source + ')', 'i');
 const SUBJECT = /你|您|常浩|本人|我|助手|执行方|AI\b/i;
 const REQUEST = /^(?:能否|可否|可以请|是否可以请|还请|劳驾|请|麻烦|辛苦|劳烦|帮忙)/;
 function directed(clause) {
-  const who = SUBJECT.exec(clause.replace(/^我(?:需要|想请|希望|要麻烦)(?=你|您|常浩)/, ''));
+  const who = SUBJECT.exec(clause);
   if (!who) return REQUEST.test(clause);
   const prefix = who.input.slice(0,who.index);
   if (/(?:不|别|无需|无须|免于|不用|不要|不能|不必|不需要)(?:再|请|麻烦|劳烦|辛苦|让|由|交给|\s)*$/.test(prefix)) return false;
@@ -297,7 +297,8 @@ export function delegatedTest(text) {
   for (const sentence of next.split(/[。！？;；\n]/)) {
     let toUser = false, environment = false;
     for (const part of sentence.split(/[，,]/)) {
-      const first = part.trim().slice(0,240).replace(/能不能/g,'能否');
+      const first = part.trim().slice(0,240).replace(/能不能/g,'能否')
+        .replace(/^我(?:这边)?(?:还)?(?:需要|想|希望|要)?(?:请|麻烦)?(?=你|您|常浩)/, '');
       // 逗号后未重新指定执行人的短语沿用前一句的主语。
       if (SUBJECT.test(first) || (!toUser && REQUEST.test(first))) toUser = directed(first);
       if (!toUser) { environment = false; continue; }
