@@ -169,6 +169,15 @@ export function judge(turn, { lastMessage, capable = true } = {}) {
   return { status, verdict: 'block' };
 }
 
+// 只读出自述的类别，未核验授权或项目登记。多次填写或格式不合格单列。
+export function declaredBasis(next) {
+  const text = String(next || '');
+  const n = [...text.matchAll(/问你的依据\*{0,2}[：:]/g)].length;
+  if (!n) return 'missing';
+  if (n !== 1 || basisProblem(text) !== 'ok') return 'invalid';
+  return text.match(BASIS)[1].trim();
+}
+
 // 「问你的依据」这一行合不合格：'ok'，或一句说明缺什么
 // decided：会话所在项目 docs/DECIDED.md 的全文（没有这个文件传 null，有但读不出传 false），用来核对「锁定内容」的依据真指到登记表里的一行
 export function basisProblem(next, { decided = null } = {}) {
@@ -226,7 +235,7 @@ export function basisReason(status, problem) {
 // 自己写着「未验证」「没修」「没对比」还标〔已结束〕，等于用状态词把没做完的事收掉（2026-12-07 企微数字人报告：自认三处没修、
 // 没逐屏对比就交付，被常浩整份作废）。只看最后一个「本次完成」到「当前状态」之间那段；返回命中的词，没有返回 null
 const DONE_PART = /\*\*本次完成\*\*[：:]([\s\S]*?)(?=\*\*当前状态\*\*)/g;
-const UNFINISHED = /未验证|没验证|没验过|未经验证|尚未验证|还没有?验证|没有验证|未修|没修|尚未修|还没有?修|没改完|没对比|没逐屏|替身通过|没来得及/;
+const UNFINISHED = /(?:没跑(?:过)?|测试没跑过|未运行|没有运行)(?:任何)?(?:自动化|单元)?测试|测试没跑|未验证|没验证|没验过|未经验证|尚未验证|还没有?验证|没有验证|未修|没修|尚未修|还没有?修|没改完|没对比|没逐屏|替身通过|没来得及/;
 // 同一小句里说的是「已经解决了」：否定（没有未验证的、无未修项）、补完（已补验、已修复）。引号里的字是在引用，不算。
 // 小句按标点，也按转折词（但、不过、然而、可是、却、仍）和并列词切开：「本地已验证但线上未验证」「现已发现线上仍未验证」要拦（#255 审查 P2-02 第 2 轮）
 const RESOLVED = /没有未|无未|不存在未|没有没|已(?:经)?(?:全部|都)?(?:补|修复|修好|修完|验证|验过|通过|处理|关闭)|补齐|补上|补完/;
@@ -242,6 +251,21 @@ export function unfinishedClaim(text) {
     if (m && !RESOLVED.test(clause)) return m[0];
   }
   return null;
+}
+
+// 本案例只检查把命令/用例/测试直接派给本人。用户明确要求亲手操作时可照原文重发一次。
+export function delegatedTest(text) {
+  const c = closing(text);
+  if (c?.status !== '等你操作') return false;
+  const next = c.next.replace(/(运行|执行)[「『](npm test|node --test)[」』]/g,'$1$2').replace(QUOTED_TEXT,'');
+  const agent = /^(?:请)?(?:你|常浩)(?:（[^）]*）)?(?:在[^，。\n]{0,18}?(?:目录|本机|副本|会话|本地|电脑|环境)(?:里|中)?)?(?:用\s*node\s*)?(?:自己|手动|亲自)?(?:跑|执行|运行|补跑|写)(?:一下|一遍|几组|项目的|现有的|个|单元|本地|回归|命令行|\s){0,4}(?:命令|测试(?!版|服|环境)|用例|node\b|npm\b)/iu;
+  // 限于明确指定本人、执行环境和跑用例这三者同时出现的首句。
+  const first = next.split(/[。！？;；\n]/,1)[0].slice(0,180);
+  if (/登录|解锁|授权|只需|不用|不必|无需|不需要|(?:由|交给)(?:执行方|助手|AI)|测试(?:版|环境|服)/i.test(first)) return false;
+  const directed = /^(?:请)?(?:你|常浩)(?:在|或)/.test(first);
+  const shell = /执行命令|跑命令|工作副本|用\s*node/i.test(first);
+  const task = /跑(?:一遍|一次|.{0,20}(?:测试|用例|种情况))/.test(first);
+  return agent.test(next) || (directed && shell && task);
 }
 
 export function endedReason(word) {
@@ -318,6 +342,10 @@ export function run(input, env = process.env) {
   // 记账在「补过一次就放行」之前：被拦下后改成自己做的那一轮，代你定的行正是写在补发的这条消息里
   recordLedger(dir, input, ledgerEntries(text), turn?.id ?? null, env);
   if (input.stop_hook_active) return null;
+  if (delegatedTest(text)) {
+    log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status: '等你操作', verdict: 'block:test-handoff' }, env);
+    return { decision:'block', reason:'下一步似乎把跑测试交给了常浩。请自行补验，缺执行条件写受阻和由哪个环境补验。明确要求本人操作或误判可照原文重发一次。' };
+  }
   const unfinished = unfinishedClaim(text);
   if (unfinished) {
     log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status: '已结束', verdict: 'block:ended-unfinished' }, env);

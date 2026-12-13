@@ -2,7 +2,7 @@
 
 当前阶段目标：常态维护（不设阶段目标）；日报只报全局指令漂移、doctor 告警等异常。（2026-11-08 常浩确认，digital-twin#114）
 
-Claude 和 Codex 跨项目共用的协作底座：各项目里换个项目也成立的坑，和新项目的起步骨架。只此一份，两边都从这里读；进化就是这个仓库的提交。
+Claude 和 Codex 跨项目共用的协作底座：各项目里换个项目也成立的坑，和起步骨架的入口。只此一份，两边都从这里读；进化就是这个仓库的提交。
 
 ## 里面有什么
 
@@ -22,10 +22,34 @@ Claude 和 Codex 跨项目共用的协作底座：各项目里换个项目也成
 
 ## 怎么接入
 
-- 2026-12-12 起两份全局规则不再写指向这里的那一段（agent-kit#272 消融后退出全局）；排障前搜这份文件，由 `hooks/lessons-remind.mjs` 按关键词提醒。
+- 2026-12-12 起两份全局规则不再写指向这里的那一段（agent-kit#272 消融后退出全局）；排障前搜 LESSONS.md，由 `hooks/lessons-remind.mjs` 按关键词提醒。
 - 两份全局指令本身也在这里：`global/` 是仓库版，改动走 PR；两份都有的规则只写一份，放 `global/shared/`；各节为什么这样定见 `global/来由.md`（不装机）；个人上下文段留在本机状态目录 `personal/`，由 `tools/global-instructions.mjs` 拼装安装。详见 [docs/机器执行层.md](docs/机器执行层.md)。
 
 ## 怎么进化
 
 - 项目 `docs/LESSONS.md` 的第三级升级：换个项目也成立的坑，提议提升到这里的 LESSONS（写法见它开头）。
 - 每次改动都提交，提交说明写来源（项目名 + 条目号或每周整理的提案编号）。只出提案、用户批准才改。
+
+## 检查责任（按需查阅）
+
+全局坑 G-xx 的强制方式写在 LESSONS 各条目的「升级」一行，不在这里重复。
+
+| 规则 | 由谁强制 |
+|---|---|
+| 改 LESSONS 和骨架先出提案、常浩批准才写 | 只靠文字 |
+| 骨架 project-starter 在 my-skills 仓库改，改前先在临时目录试铺 | 只靠文字 |
+| 钩子和 check-rules 只在本仓库 `git-hooks/` 改，别的仓库只留转发和 `scripts/hooks.json` | 只靠文字 |
+| 每次改动单独提交、提交说明写来源 | 只靠文字（本仓库没装 `git-hooks/` 的 commit-msg 钩子） |
+| 不写私人信息、账号或凭据 | 只靠文字 |
+| 主线清单在 CURRENT「主线」节；改已定内容先问 | 只靠文字 |
+| 改 hooks、git-hooks、config、tools 跑全量测试 | CI `.github/workflows/ci.yml`（`node --test tests/*.test.mjs`） |
+| LESSONS 条目要有「触发」「升级」两行、层级词合法 | `tests/lessons-remind.test.mjs` |
+| 改代码的机器兜底：没有测试保护的代码先补测试再大改；动了原有测试或检查的项由另一家模型审过；PR 改动清单由脚本生成 | 推送前 `git-hooks/check-rules.mjs` 的 untested 规则；合并前 `hooks/guard-git.mjs` 和合并执行器按 PR 真实版本重算核对（`git-hooks/change-guard.mjs`，#210） |
+| 现行文件里引用的全局规则章节（第 N 节、「节名」）都存在 | `tests/global-refs.test.mjs`（#280；历史记录、提案、登记表不查，写成「原全局规则……」的放行） |
+| 规则文件有篇幅上限，超了要加先减（两份全局规则共用一个、`LESSONS.md`、`AGENTS.md`） | `git-hooks/check-rules.mjs` 的 budget 规则（CI）、`tests/anti-bloat.test.mjs` |
+| 规则文件变大时，提交说明写「强制：…」；只靠文字的要写原因和依据（实测证据或常浩哪天批的） | `git-hooks/check-rules.mjs` 的 admission 规则（CI） |
+
+| 平台给出的受审提交与检出的合并测试版本一致 | CI 拉取请求步骤调用 tools/review-scope.mjs。异常时检查失败。路径分组只提示核对，不给审批结论 |
+| 规则装配、卡片正文、提醒入口、卸载、等待统计及结果转交 | 见 tests/paired-rules、lesson-contract、bindings、wait-evidence、technical-handoff 等测试 |
+
+仓库钩子的正式来源是本仓库的 git-hooks/，业务项目只放转发和 scripts/hooks.json。起步骨架在 my-skills 的 project-starter，先在临时目录试铺。日常小改单张 issue，按需选技能。查看 [工单说明](docs/agents/issue-tracker.md)、[分流标签](docs/agents/triage-labels.md)、[领域词和架构记录](docs/agents/domain.md)。技能仅点名时调用。

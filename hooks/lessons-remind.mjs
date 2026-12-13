@@ -28,7 +28,8 @@ const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply
 export function parseLessons(text) {
   const entries = [];
   let cur = null;
-  text.split('\n').forEach((raw, i) => {
+  const rows = text.split(/\r?\n/);
+  rows.forEach((raw, i) => {
     const head = raw.match(/^## (G-\d+) (.+?)(?:（\d{4}-\d{2}-\d{2}[^）]*）)?\s*$/);
     if (head) {
       cur = { id: head[1], title: head[2].trim(), line: i + 1, triggers: null, fix: '', level: null, status: null, mergedInto: null };
@@ -45,6 +46,14 @@ export function parseLessons(text) {
     }
     const fix = raw.match(/^- 正确做法：(.+)$/);
     if (fix) cur.fix = fix[1].trim();
+    if (/^- 正确做法：\s*$/.test(raw)) {
+      for (let j=i+1;j<rows.length;j++){
+        if (!rows[j].trim()) continue;
+        const first = rows[j].match(/^\s+(?:[-*]|\d+[.)、])?\s*(\S.*)$/);
+        if (first) cur.fix = first[1].trim();
+        break;
+      }
+    }
     const up = raw.match(/^- 升级：(?:〔(.+?)〕)?\s*(.*)$/);
     if (up) {
       if (LEVELS.includes(up[1])) cur.level = up[1];
@@ -113,11 +122,23 @@ export function haystackOf(input) {
   return parts.join('\n');
 }
 
-const firstSentence = s => {
-  const m = s.match(/^.*?[。；]/);
-  const t = (m ? m[0] : s).trim();
-  return t.length > 140 ? `${t.slice(0, 140)}…` : t;
-};
+// 只展示完整首句。未闭合的引用和超长内容回到原卡，避免截去命令参数或条件。
+function firstSentence(s) {
+  const pairs = { '（':'）', '「':'」', '“':'”', '『':'』', '(' : ')' };
+  const stack = [];
+  const fallback = '请读原卡「正确做法」，不截取片段。';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (i >= 400) return fallback;
+    if (stack.at(-1) === c) { stack.pop(); continue; }
+    if (stack.at(-1) === '`') continue;
+    if (c === '`') stack.push(c);
+    else if (pairs[c]) stack.push(pairs[c]);
+    else if (Object.values(pairs).includes(c)) return fallback;
+    else if (!stack.length && c === '。') return s.slice(0, i+1);
+  }
+  return stack.length ? fallback : s.trim();
+}
 
 export function formatReminder(hits, file = LESSONS_FILE) {
   const lines = hits.map(e => `- ${e.id} ${e.title}（${file} 第 ${e.line} 行）${e.fix ? `：${firstSentence(e.fix)}` : ''}`);

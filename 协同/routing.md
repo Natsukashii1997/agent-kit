@@ -2,7 +2,7 @@
 
 默认用**单 Agent 加现有 Skill**直接做。只有当第二个角色能带来原 Agent 没有的独立判断、不同的执行条件或独立证据时，才进入协同模式（V1.0 第 5 节五个准入判据）。争议的是一个谁都没拿到数据的事实问题时，先去取证，不要多叫几个 Agent 来讨论。
 
-两份全局指令第 1 节指向本文。各模式的主 Skill 写的是自己的边界；本文只回答「该去哪个模式」。2026-11-27 从 multi-agent 并入 agent-kit；文中 V1.0、修订表、候选卡等设计文件留在 multi-agent 归档仓库（`https://github.com/Natsukashii1997/multi-agent`，`docs/design/`、`docs/candidates.md`）。
+各模式的主 Skill 写的是自己的边界；本文只回答「该去哪个模式」。2026-11-27 从 multi-agent 并入 agent-kit；文中 V1.0、修订表、候选卡等设计文件留在 multi-agent 归档仓库（`https://github.com/Natsukashii1997/multi-agent`，`docs/design/`、`docs/candidates.md`）。
 
 ## 1. 模式一览
 

@@ -84,7 +84,9 @@ function checkHooks({ home, run, env, dir }) {
   const hasRemind = hookCmds.some(c => c.includes('hooks/lessons-remind.mjs'));
   const hasSkill = (settings.hooks?.PostToolUse || []).some(g => (g.hooks || []).some(h => (h.command || '').includes('hooks/skill-usage.mjs')));
   const promptCmds = (settings.hooks?.UserPromptSubmit || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
-  const hasNudge = hookCmds.some(c => c.includes('hooks/thinking-review-nudge.mjs')) && promptCmds.some(c => c.includes('hooks/thinking-review-nudge.mjs'));
+  const nudgeScript = path.join(dir, 'runtime', 'hooks', 'thinking-review-nudge.mjs');
+  const isNudge = cmd => /^"[^"]+" "([^"]+)"$/.exec(cmd)?.[1] === nudgeScript;
+  const hasNudge = !hookCmds.some(isNudge) && promptCmds.filter(isNudge).length === 1;
   const hasPrecheck = hookCmds.some(c => c.includes('hooks/bash-precheck.mjs'));
   const hasBrake = hookCmds.some(c => c.includes('hooks/retry-brake.mjs'));
   const inEvent = ev => (settings.hooks?.[ev] || []).some(g => (g.hooks || []).some(h => (h.command || '').includes('hooks/restate-guard.mjs')));
@@ -119,7 +121,7 @@ function checkHooks({ home, run, env, dir }) {
         ...(!hasGuard ? ['没装 guard-git'] : []),
         ...(!hasRemind ? ['没装 lessons-remind'] : []),
         ...(!hasSkill ? ['没装 skill-usage（skill 调用日志）'] : []),
-        ...(!hasNudge ? ['没装 thinking-review-nudge（思维评审准入提醒，改文件前和发消息时两处都要有）'] : []),
+        ...(!hasNudge ? ['thinking-review-nudge 注册不符（只在 UserPromptSubmit 挂一次，PreToolUse 不再挂）'] : []),
         ...(!hasPrecheck ? ['没装 bash-precheck（Bash 预检，防会话卡在没人点的安全检查批准上）'] : []),
         ...(!hasBrake ? ['没装 retry-brake（连败刹车，同一调用连续 3 次同样报错后拒绝第 4 次）'] : []),
         ...(!hasRestate ? ['restate-guard（先复述再动手）没装对：UserPromptSubmit 和 Stop 两处都要有，PreToolUse、MessageDisplay 上不该再有（旧版会中途拦工具）'] : []),
@@ -134,12 +136,19 @@ function checkHooks({ home, run, env, dir }) {
 
   const codexHome = env.CODEX_HOME || path.join(home, '.codex');
   const codexHooks = jsonOr(readText(path.join(codexHome, 'hooks.json')));
-  const codexCmds = (codexHooks.hooks?.PreToolUse || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
+  // 脚本名出现过不能证明会被触发。按安装器生成的命令格式、脚本位置、事件匹配范围核对，不执行设置里的任意命令。
+  const bound = (file, matcher) => {
+    const script = path.join(runtimeHooks, file);
+    const groups = codexHooks.hooks?.PreToolUse || [];
+    const bindings = groups.flatMap(g => (g.hooks || []).filter(h => h.type === 'command' &&
+      /^"[^"]+" "([^"]+)"$/.exec(h.command)?.[1] === script).map(() => g.matcher));
+    return bindings.length === 1 && bindings[0] === matcher;
+  };
   const rulesNow = readText(path.join(codexHome, 'rules', 'agent-kit.rules'));
   const rulesSrc = readText(path.join(KIT, 'config', 'codex', 'agent-kit.rules'));
   const codexProblems = [
-    ...(!codexCmds.some(c => c.includes('hooks/guard-git.mjs')) ? ['没装 guard-git'] : []),
-    ...(!codexCmds.some(c => c.includes('hooks/lessons-remind.mjs')) ? ['没装 lessons-remind'] : []),
+    ...(!bound('guard-git.mjs', 'Bash') ? ['guard-git 缺失、重复、位置或匹配范围不符'] : []),
+    ...(!bound('lessons-remind.mjs', 'Bash|apply_patch|Edit|Write') ? ['lessons-remind 缺失、重复、位置或匹配范围不符'] : []),
     ...(rulesNow === null ? ['没装 rules/agent-kit.rules'] : rulesNow !== rulesSrc ? ['rules/agent-kit.rules 和仓库里的版本不一致，重跑安装'] : []),
   ];
   results.push(

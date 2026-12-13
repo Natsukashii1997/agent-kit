@@ -516,8 +516,9 @@ export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWo
   lines.push('## 7. 建议删除或合并', '', ...formatCleanup(measure({ now, home, dir, workRoot })), '');
   lines.push('## 8. 改坏已有功能', '', ...summarizeBreakage(workRoot, now, { dir }), '');
   const win = windowOf({ days: 7, now });
-  const waits = formatWaits(summarizeWaits(collectWaits({ root: sessionsRoot, win }).events, win, now)).split('\n').slice(2);
-  lines.push('## 9. 卡在常浩那里', '', ...waits, '', '看法提示：「可以不问」里他只是放行的那部分，是规则已经放权、会话仍在问的；哪一类多，就查那一类的规则文字和收尾钩子。目标见 docs/授权分级.md。', '');
+  const scan = collectWaits({ root: sessionsRoot, win });
+  const waits = formatWaits(summarizeWaits(scan.events, win, now, scan)).split('\n').slice(2);
+  lines.push('## 9. 卡在常浩那里', '', ...waits, '', '先抽查是否真的需要本人，区分本人验收、越权风险、无谓追问。只看短回复或关键词无法判断。结果不得用来自动批准。', '');
   return { day, text: `${lines.join('\n')}\n` };
 }
 
