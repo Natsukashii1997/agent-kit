@@ -85,3 +85,31 @@ test('AK291-P1-01 允许查看测试结果、授权、否定和执行方接手',
     '请你在本机查看 npm test 运行日志', '请你只确认“把测试跑一下”是误报',
   ]) assert.equal(check(t, '受阻', next), null, next);
 });
+
+test('AK291-P1-01 直接请求按称呼和动作交叉核验，包含逗号后的请求', t => {
+  const subjects = ['你','常浩','请你','麻烦你','麻烦常浩','能否请你','能否麻烦你','可以请常浩',
+    '能不能请你','劳烦您','辛苦你','请帮忙','请在本机','还请你','需要你','由你','请您','这边要麻烦你'];
+  const requests = ['把测试跑一下','执行 `npm test`','在本机用 npm test 验证一下'];
+  const missed = [];
+  for (const who of subjects) for (const action of requests) {
+    for (const intro of ['', '代码已交，']) {
+      const msg = intro + who + action;
+      if (!check(t,'受阻',msg)?.reason?.includes('跑测试交给')) missed.push(msg);
+    }
+  }
+  assert.equal(missed.length, 0, JSON.stringify(missed.slice(0,6)));
+});
+test('AK291-P1-01 客气称呼不改变授权、否定、本人查看及执行方负责的边界', t => {
+  for (const who of ['麻烦你','麻烦常浩','能否请你','辛苦您','请']) {
+    for (const rest of ['授权我执行 npm test','允许执行方跑测试','只确认是否允许 AI 运行测试',
+      '不用自己把测试跑一遍','不要在本机执行 `npm test`','看一下 npm test 的测试结果',
+      '查看测试运行日志','登录后我会执行 npm test','在测试环境登录，后续由执行方把测试跑完']) {
+      assert.equal(check(t,'受阻',who+rest), null, who+rest);
+    }
+  }
+  for (const next of ['我替你跑测试','我帮你执行 npm test','不麻烦你把测试跑一遍','无需请常浩运行测试',
+    '不用你执行 npm test','由我给你跑测试','请执行方跑测试','请在有权限的环境由我执行测试',
+    '麻烦你回复「交给我执行 npm test」','我会告诉你测试运行结果']) {
+    assert.equal(check(t,'受阻',next), null, next);
+  }
+});
