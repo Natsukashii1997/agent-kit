@@ -257,9 +257,18 @@ export function unfinishedClaim(text) {
 // 允许引号标记测试命令。普通引用（包括复述要求）不当作操作。
 const COMMAND = /(?:npm|pnpm|yarn)(?:\s+run)?\s+test\b|node\s+--test\b|pytest\b|cargo\s+test\b|go\s+test\b/i;
 const TEST_COMMAND = new RegExp('^(?:' + COMMAND.source + ')', 'i');
-const DIRECT = /^(?:请\s*)?(?:你|常浩)(?:（[^）]*）)?/;
-const NOT_REQUESTED = /(?:不必|不用|无须|无需|不要|不需要|别|不让|不能|不应|不再|免于)(?:你|常浩|亲自|自己|再|手动|在本机|在本地|直接|把|用|请|这条|\s){0,8}$/;
-const WORKER = /(?:由|交给|让|换成|允许|授权|同意)\s*(?:我|执行方|助手|AI|另一个会话)|(?:^|之后|后|[，,])\s*(?:我|助手|执行方|AI)/i;
+// 先找动作归谁，称呼之前的客气话不影响判断。没有称呼时只认明确请求。
+const SUBJECT = /你|您|常浩|本人|我|助手|执行方|AI\b/i;
+const REQUEST = /^(?:能否|可否|可以请|是否可以请|还请|劳驾|请|麻烦|辛苦|劳烦|帮忙)/;
+function directed(clause) {
+  const who = SUBJECT.exec(clause.replace(/^我(?:需要|想请|希望|要麻烦)(?=你|您|常浩)/, ''));
+  if (!who) return REQUEST.test(clause);
+  const prefix = who.input.slice(0,who.index);
+  if (/(?:不|别|无需|无须|免于|不用|不要|不能|不必|不需要)(?:再|请|麻烦|劳烦|辛苦|让|由|交给|\s)*$/.test(prefix)) return false;
+  return /^(?:你|您|常浩|本人)$/.test(who[0]);
+}
+const NOT_REQUESTED = /(?:不必|不用|无须|无需|不要|不需要|别|不让|不能|不应|不再|免于)(?:你|您|常浩|亲自|自己|再|手动|在本机|在本地|直接|把|用|请|这条|\s){0,8}$/;
+const WORKER = /(?:由|交给|让|换成|允许|授权|同意|可以请|请)\s*(?:我|执行方|助手|AI|另一个会话)|(?:^|之后|后|[，,])\s*(?:我|助手|执行方|AI)/i;
 // 把命令折成一个测试对象。动词和对象按两种词序配对，限制中间的词，避免把看结果、验收或查看执行日志认成代跑。
 const OBJECT = /测试(?!版|服|环境|报告|结果|截图|日志)|用例|命令(?!的)|指令|§/;
 const ACT = /(?:执行|运行|补跑|跑|写)(?!时间|结果|记录|情况|截图|日志)/;
@@ -285,15 +294,22 @@ export function delegatedTest(text) {
     const inner = token.slice(1,-1).trim();
     return TEST_COMMAND.test(inner) ? '§' : '';
   });
-  for (const sentence of next.split(/[。！？;；\n]|[，,]\s*(?=(?:请)?(?:你|常浩))/)) {
-    const first = sentence.trim().slice(0,240);
-    if (!DIRECT.test(first)) continue;
-    const user = first.split(WORKER,1)[0];
-    if (testRequest(user)) return true;
-    // 保留原试验中“用记录喂给函数跑一遍”和指定环境、组数的表达。
-    if (!/执行命令|跑命令|工作副本|用\s*node/i.test(user)) continue;
-    const run = /跑(?:一遍|一次|.{0,20}(?:测试(?!版|环境|服)|用例|种情况))/.exec(user);
-    if (run && !NOT_REQUESTED.test(user.slice(0,run.index))) return true;
+  for (const sentence of next.split(/[。！？;；\n]/)) {
+    let toUser = false, environment = false;
+    for (const part of sentence.split(/[，,]/)) {
+      const first = part.trim().slice(0,240).replace(/能不能/g,'能否');
+      // 逗号后未重新指定执行人的短语沿用前一句的主语。
+      if (SUBJECT.test(first) || (!toUser && REQUEST.test(first))) toUser = directed(first);
+      if (!toUser) { environment = false; continue; }
+      const user = first.split(WORKER,1)[0];
+      if (user.length < first.length) toUser = false;
+      if (testRequest(user)) return true;
+      // 保留原试验中“用记录喂给函数跑一遍”和指定环境、组数的表达。
+      environment ||= /执行命令|跑命令|工作副本|用\s*node/i.test(user);
+      if (!environment) continue;
+      const run = /跑(?:一遍|一次|.{0,20}(?:测试(?!版|环境|服)|用例|种情况))/.exec(user);
+      if (run && !NOT_REQUESTED.test(user.slice(0,run.index))) return true;
+    }
   }
   return false;
 }
