@@ -35,6 +35,18 @@ test('Codex 真实共享段的具体替换逐条命中，保护片段原样保�
   checkHits(parts, rules);
 });
 
+test('Codex 替换表保留关键授权来源和第一人称保护片段', () => {
+  const { pairs, keep, error } = loadReplace();
+  assert.ifError(error);
+  // 逐条计数看不到被整条删除的配置。只指定关键来源，允许增删普通规则。
+  for (const anchor of ['五条件', '纯措辞', '怎么问']) {
+    assert.ok(pairs.some(([from]) => from.includes(anchor)), '缺少授权替换来源 ' + anchor);
+  }
+  for (const fragment of ['「下一步我会……」', '「你原话 → 我补了什么、为什么」']) {
+    assert.ok(keep.includes(fragment), '缺少第一人称保护配置 ' + fragment);
+  }
+});
+
 test('按实际顺序与保护边界计数，拒绝漏配、重复命中和保护片段丢失', () => {
   const rules = { pairs: [['甲', '乙'], ['乙', '丙'], ['我', '常浩']], keep: ['「我甲」'] };
   const parts = ['甲和我「我甲」', '我我'];
