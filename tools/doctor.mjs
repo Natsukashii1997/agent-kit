@@ -13,10 +13,10 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isEntry, readPause, stateDir } from '../hooks/lib/common.mjs';
 import { inspect } from './global-instructions.mjs';
+import { isOurHook, RETIRED_HOOKS } from './install.mjs';
 import { HOOK_NAMES } from '../git-hooks/config.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -79,12 +79,12 @@ function checkHooks({ home, run, env, dir }) {
   const results = [];
   const settings = jsonOr(readText(path.join(home, '.claude', 'settings.json')));
   if (settings.hooks !== undefined && (!settings.hooks || typeof settings.hooks !== 'object' || Array.isArray(settings.hooks))) {
-    results.push({ name: '上下文提醒实跑', status: 'fail', detail: ['Claude 设置里的 hooks 必须是按事件名分组的对象'] });
+    results.push({ name: 'Claude 设置里的 hooks 结构', status: 'fail', detail: ['hooks 必须是按事件名分组的对象'] });
     return results;
   }
   const malformedHookEvent = Object.entries(settings.hooks || {}).find(([, groups]) => !Array.isArray(groups) || groups.some(group => !Array.isArray(group?.hooks)));
   if (malformedHookEvent) {
-    results.push({ name: '上下文提醒实跑', status: 'fail', detail: [`Claude 设置里的 hooks.${malformedHookEvent[0]} 必须是数组，且每组的 hooks 也必须是数组`] });
+    results.push({ name: 'Claude 设置里的 hooks 结构', status: 'fail', detail: [`hooks.${malformedHookEvent[0]} 必须是数组，且每组的 hooks 也必须是数组`] });
     return results;
   }
   const cfg = JSON.parse(readText(path.join(KIT, 'config', 'claude-permissions.json')));
@@ -94,14 +94,7 @@ function checkHooks({ home, run, env, dir }) {
   const hasRemind = hookCmds.some(c => c.includes('hooks/lessons-remind.mjs'));
   const hasSkill = (settings.hooks?.PostToolUse || []).some(g => (g.hooks || []).some(h => (h.command || '').includes('hooks/skill-usage.mjs')));
   const promptCmds = (settings.hooks?.UserPromptSubmit || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
-  const nudgeScript = path.join(dir, 'runtime', 'hooks', 'thinking-review-nudge.mjs');
-  const isNudge = cmd => /^"[^"]+" "([^"]+)"$/.exec(cmd)?.[1] === nudgeScript;
-  const hasNudge = !hookCmds.some(isNudge) && promptCmds.filter(isNudge).length === 1;
   const hasPrecheck = hookCmds.some(c => c.includes('hooks/bash-precheck.mjs'));
-  const hasBrake = hookCmds.some(c => c.includes('hooks/retry-brake.mjs'));
-  const inEvent = ev => (settings.hooks?.[ev] || []).some(g => (g.hooks || []).some(h => (h.command || '').includes('hooks/restate-guard.mjs')));
-  // 只挂 UserPromptSubmit 和 Stop；PreToolUse、MessageDisplay 上还有它说明是旧版（会中途拦工具），也算没装对
-  const hasRestate = inEvent('UserPromptSubmit') && inEvent('Stop') && !inEvent('PreToolUse') && !inEvent('MessageDisplay');
   // 首轮整理（#65）：启动和发消息两处都要指向 runtime 副本，真实配置要在状态目录
   const ORGANIZE = 'hooks/session-organize-once/session_organize_once.py';
   const startCmds = (settings.hooks?.SessionStart || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
@@ -109,77 +102,15 @@ function checkHooks({ home, run, env, dir }) {
   const organizeOk = cmds => cmds.some(c => c.includes(ORGANIZE) && c.includes(runtimeHooks));
   const hasOrganize = organizeOk(startCmds) && organizeOk(promptCmds);
   const organizeConfig = fs.existsSync(path.join(dir, 'session-organize-once', 'config.json'));
-  // 上下文提醒（#105）：发消息和工具调用后两处都要指向 runtime 副本，配置要在状态目录
-  const HANDOFF = 'hooks/context-handoff/context_handoff.py';
-  const postCmds = (settings.hooks?.PostToolUse || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
-  const handoffOk = cmds => cmds.some(c => c.includes(HANDOFF) && c.includes(runtimeHooks));
-  const hasHandoff = handoffOk(promptCmds) && handoffOk(postCmds);
-  const handoffConfig = fs.existsSync(path.join(dir, 'context-handoff', 'config.json'));
-  const contextEvents = [
-    ['发消息（UserPromptSubmit）', 'UserPromptSubmit'],
-    ['工具调用后（PostToolUse）', 'PostToolUse'],
-  ];
-  const contextProblems = [];
-  const contextCommands = [];
-  for (const [label, event] of contextEvents) {
-    const groups = settings.hooks?.[event];
-    if (!Array.isArray(groups)) {
-      contextProblems.push(`${label}：hooks.${event} 不是数组`);
-      continue;
-    }
-    const commands = groups.flatMap(g => Array.isArray(g?.hooks) ? g.hooks.map(h => h?.command).filter(c => typeof c === 'string' && c.includes('context_handoff.py')) : []);
-    if (groups.some(g => !Array.isArray(g?.hooks))) contextProblems.push(`${label}：hook 组里的 hooks 不是数组`);
-    if (commands.length !== 1) contextProblems.push(`${label}：应有且仅有一条上下文提醒命令，实际 ${commands.length} 条`);
-    else contextCommands.push([label, event, commands[0]]);
-  }
-  if (!contextProblems.length && contextCommands.length === 2) {
-    const configFile = path.join(dir, 'context-handoff', 'config.json');
-    let window = 0;
-    try {
-      const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-      if (!Number.isFinite(config.context_window) || config.context_window <= 0) throw new Error('context_window 不是正数');
-      window = config.context_window;
-    } catch (err) {
-      contextProblems.push(`读取 context-handoff/config.json 失败：${err.message}`);
-    }
-    for (const [label, event, command] of contextCommands) {
-      const stateMatch = /(?:^|\s)--state-dir\s+"([^"]+)"/.exec(command);
-      if (!stateMatch) {
-        contextProblems.push(`${label}：命令缺少可识别的 --state-dir 参数`);
-        continue;
-      }
-      const statePath = path.resolve(stateMatch[1]);
-      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-doctor-context-'));
-      const session = `doctor-context-${Date.now()}-${randomUUID()}`;
-      const transcript = path.join(tmp, 'session.jsonl');
-      // 记录文件名同 context_handoff.py：会话号 sha256 的前 16 位；加锁后还有同名 .lock（#110）
-      const digest = createHash('sha256').update(session).digest('hex').slice(0, 16);
-      try {
-        fs.writeFileSync(transcript, `${JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: window } } })}\n`);
-        const result = run('/bin/sh', ['-c', command], {
-          input: JSON.stringify({ hook_event_name: event, session_id: session, transcript_path: transcript }),
-          env: { AGENT_KIT_STATE_DIR: dir },
-        });
-        if (result.code !== 0) contextProblems.push(`${label}：命令退出码 ${result.code}；${result.stderr || result.stdout || '无错误输出'}`);
-        else if (!result.stdout.includes('【上下文提醒】')) contextProblems.push(`${label}：命令退出码为 0，但输出里没有上下文提醒`);
-      } catch (err) {
-        contextProblems.push(`${label}：执行命令失败：${err.message}`);
-      } finally {
-        for (const ext of ['.json', '.lock']) fs.rmSync(path.join(statePath, digest + ext), { force: true });
-        fs.rmSync(tmp, { recursive: true, force: true });
-      }
-    }
-  }
-  results.push(contextProblems.length
-    ? { name: '上下文提醒实跑', status: 'fail', detail: contextProblems }
-    : { name: '上下文提醒实跑', status: 'ok', detail: ['按设置中的 UserPromptSubmit 和 PostToolUse 命令分别实跑，均在 100% 用量输出提醒；临时记录已清理'] });
-  // 收尾按钮框兜底（#150）
+  // 已经拆掉的 hook 还挂着（装的是旧版，或有人手动加回来）。是不是自家的，和安装时清旧条目用同一个判断：按脚本位置认
+  const retired = Object.values(settings.hooks || {}).flatMap(gs => gs.flatMap(g => g.hooks)).filter(h => isOurHook(h, { state: dir, home })).flatMap(h => RETIRED_HOOKS.filter(f => h.command.includes(`hooks/${f}`)));
+  // 收尾检查（#254、#305）
   const stopCmds = (settings.hooks?.Stop || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
   // 只认安装写进去的那种形状：「"<node>" "<runtime>/hooks/wrapup-guard.mjs"」，脚本路径要是解释器的参数，不能只出现在注释里
   const wrapupScript = path.join(runtimeHooks, 'wrapup-guard.mjs');
   const wrapupCmd = stopCmds.find(c => /^"[^"]+" "([^"]+)"$/.exec(c)?.[1] === wrapupScript);
   const hasWrapup = Boolean(wrapupCmd);
-  if (!missing.length && hasGuard && hasRemind && hasSkill && hasNudge && hasPrecheck && hasBrake && hasRestate && hasOrganize && organizeConfig && hasHandoff && handoffConfig && hasWrapup) results.push({ name: 'Claude 权限规则与 hook', status: 'ok', detail: [`${cfg.deny.length} 条拒绝规则${cfg.ask.length ? `、${cfg.ask.length} 条先问规则` : ''}、10 个 hook 都在，首轮整理和上下文提醒的配置在状态目录`] });
+  if (!missing.length && hasGuard && hasRemind && hasSkill && hasPrecheck && hasOrganize && organizeConfig && hasWrapup && !retired.length) results.push({ name: 'Claude 权限规则与 hook', status: 'ok', detail: [`${cfg.deny.length} 条拒绝规则${cfg.ask.length ? `、${cfg.ask.length} 条先问规则` : ''}、6 个 hook 都在（首轮整理挂启动和发消息两处），首轮整理的配置在状态目录`] });
   else
     results.push({
       name: 'Claude 权限规则与 hook',
@@ -189,15 +120,11 @@ function checkHooks({ home, run, env, dir }) {
         ...(!hasGuard ? ['没装 guard-git'] : []),
         ...(!hasRemind ? ['没装 lessons-remind'] : []),
         ...(!hasSkill ? ['没装 skill-usage（skill 调用日志）'] : []),
-        ...(!hasNudge ? ['thinking-review-nudge 注册不符（只在 UserPromptSubmit 挂一次，PreToolUse 不再挂）'] : []),
         ...(!hasPrecheck ? ['没装 bash-precheck（Bash 预检，防会话卡在没人点的安全检查批准上）'] : []),
-        ...(!hasBrake ? ['没装 retry-brake（连败刹车，同一调用连续 3 次同样报错后拒绝第 4 次）'] : []),
-        ...(!hasRestate ? ['restate-guard（先复述再动手）没装对：UserPromptSubmit 和 Stop 两处都要有，PreToolUse、MessageDisplay 上不该再有（旧版会中途拦工具）'] : []),
-        ...(!hasWrapup ? ['没装 wrapup-guard（收尾按钮框兜底，Stop 钩子），或命令不是「"<node>" "<runtime 副本>/hooks/wrapup-guard.mjs"」'] : []),
+        ...(!hasWrapup ? ['没装 wrapup-guard（收尾检查，Stop 钩子），或命令不是「"<node>" "<runtime 副本>/hooks/wrapup-guard.mjs"」'] : []),
         ...(!hasOrganize ? ['首轮整理钩子没装，或还指向 ~/.claude/hooks 下的旧位置（启动和发消息两处都要指向 runtime 副本）'] : []),
         ...(!organizeConfig ? ['状态目录里没有首轮整理配置 session-organize-once/config.json'] : []),
-        ...(!hasHandoff ? ['上下文提醒钩子没装，或还指向 ~/.claude/hooks 下的旧位置（发消息和工具调用后两处都要指向 runtime 副本）'] : []),
-        ...(!handoffConfig ? ['状态目录里没有上下文提醒配置 context-handoff/config.json'] : []),
+        ...(retired.length ? [`已拆的 hook 还挂着：${[...new Set(retired)].join('、')}`] : []),
         '装法：node tools/install.mjs --apply',
       ],
     });
@@ -233,10 +160,10 @@ function checkHooks({ home, run, env, dir }) {
       : { name: 'Codex hook 与执行策略', status: 'ok', detail: ['2 个 hook 的解释器、配置和 agent-kit.rules 已核对。宿主信任与触发须另验'] },
   );
 
-  // 装的是状态目录 runtime/ 里的副本（hook 脚本、钩子读的 .md 如交接卡格式、LESSONS.md）：仓库里改了 hooks/ 或 LESSONS.md（比如加了新坑的「触发」行），要重装才生效
+  // 装的是状态目录 runtime/ 里的副本（hook 脚本、LESSONS.md）：仓库里改了 hooks/ 或 LESSONS.md（比如加了新坑的「触发」行），要重装才生效
   const runtime = path.join(dir, 'runtime');
   let stale = [];
-  const files = ['LESSONS.md', ...['hooks', 'git-hooks'].flatMap(d => fs.readdirSync(path.join(KIT, d), { recursive: true }).filter(f => (f.endsWith('.mjs') || f.endsWith('.py') || f.endsWith('.md') || f === 'pre-push' || f === 'commit-msg' || f.endsWith(`${path.sep}pre-push`) || f.endsWith(`${path.sep}commit-msg`)) && !f.includes('__pycache__')).map(f => path.join(d, f)))];
+  const files = ['LESSONS.md', ...['hooks', 'git-hooks'].flatMap(d => fs.readdirSync(path.join(KIT, d), { recursive: true }).filter(f => (f.endsWith('.mjs') || f.endsWith('.py') || f === 'pre-push' || f === 'commit-msg' || f.endsWith(`${path.sep}pre-push`) || f.endsWith(`${path.sep}commit-msg`)) && !f.includes('__pycache__')).map(f => path.join(d, f)))];
   // 只要 Claude 或 Codex 的任何一个事件里还有任何一条命令指向 agent-kit 钩子脚本（成对的只剩一处也算），或运行目录还在，就查副本（#181 审查 P2-04）
   // 有意按字符串包含做保守匹配：命令里只是提到脚本路径（注释、echo 的参数）也算装着，最多多报一次副本不一致，不会漏查（#181 审查 P3-04）
   const kitScripts = files.filter(f => f.endsWith('.mjs') || f.endsWith('.py'));
@@ -261,15 +188,14 @@ function checkHooks({ home, run, env, dir }) {
     return c ? run('/bin/sh', ['-c', c], opts) : run(process.execPath, [path.join(KIT, 'hooks', file)], opts);
   };
   const g = runHook('guard-git.mjs', { tool_name: 'Bash', tool_input: { command: 'git push -f origin main' } });
-  // 收尾按钮框兜底（#150）：原样执行设置里 Stop 的那条命令，喂一份缺按钮框的假会话记录，应要求补
+  // 收尾检查（#254）：原样执行设置里 Stop 的那条命令，喂一份写着「未验证」的〔已结束〕，应拦下
   if (wrapupCmd) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-doctor-wrapup-'));
     try {
       const t = path.join(tmp, 't.jsonl');
       fs.writeFileSync(t, [
         { type: 'user', message: { content: 'doctor' } },
-        { type: 'attachment', attachment: { type: 'prompt_snapshot', tools: [{ name: 'mcp__ccd_turn__wrap_up' }] } },
-        { type: 'assistant', message: { id: 'd2', content: [{ type: 'text', text: '**当前状态**：〔等你决定〕doctor\n**下一步**：回复「合并」' }] } },
+        { type: 'assistant', message: { id: 'd2', content: [{ type: 'text', text: '改好了，线上未验证。\n**当前状态**：〔已结束〕doctor' }] } },
       ].map(x => JSON.stringify(x)).join('\n'));
       const w = run('/bin/sh', ['-c', wrapupCmd], { input: JSON.stringify({ hook_event_name: 'Stop', session_id: 'doctor', transcript_path: t }), env: { AGENT_KIT_NO_LOG: '1', AGENT_KIT_STATE_DIR: tmp } });
       let decision = null;
@@ -279,38 +205,9 @@ function checkHooks({ home, run, env, dir }) {
       const off = fs.existsSync(path.join(dir, 'wrapup-guard.off'));
       results.push(w.code === 0 && decision === 'block'
         ? off
-          ? { name: 'wrapup-guard 实跑', status: 'warn', detail: ['按设置里 Stop 的命令实跑能要求补，但状态目录里有 wrapup-guard.off，实际已关闭；要打开就删掉这个文件'] }
-          : { name: 'wrapup-guard 实跑', status: 'ok', detail: ['按设置里 Stop 的命令实跑：缺按钮框的〔等你决定〕被要求补；状态目录里没有关闭开关'] }
-        : { name: 'wrapup-guard 实跑', status: 'fail', detail: [`缺按钮框的〔等你决定〕没被要求补（输出要是 decision 为 block 的 JSON）：${w.stderr || w.stdout || `退出码 ${w.code}`}`] });
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  }
-  // 连败刹车（#309）：原样执行设置里 PreToolUse 的那条命令，喂一份同一调用连续三次同样报错的假会话记录，第 4 次应被拒。
-  // 记录文件长期没有新行时，光看记录分不清是没触发还是没在跑，靠这一项区分。探针不写真实状态目录的记录。
-  const brakeCmd = installed('retry-brake.mjs');
-  if (brakeCmd) {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-doctor-brake-'));
-    try {
-      const t = path.join(tmp, 't.jsonl');
-      const name = 'mcp__doctor__probe';
-      const records = [{ type: 'user', message: { content: 'doctor' } }];
-      for (let i = 1; i <= 3; i++) {
-        records.push({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `d${i}`, name, input: {} }] } });
-        records.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `d${i}`, is_error: true, content: 'doctor probe: same error every time' }] } });
-      }
-      fs.writeFileSync(t, records.map(x => JSON.stringify(x)).join('\n'));
-      const b = run('/bin/sh', ['-c', brakeCmd], { input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'doctor', tool_name: name, tool_input: {}, transcript_path: t }), env: { AGENT_KIT_NO_LOG: '1', AGENT_KIT_STATE_DIR: tmp } });
-      let decision = null;
-      try {
-        decision = JSON.parse(b.stdout).hookSpecificOutput?.permissionDecision;
-      } catch {}
-      const off = fs.existsSync(path.join(dir, 'retry-brake.off'));
-      results.push(b.code === 0 && decision === 'deny'
-        ? off
-          ? { name: 'retry-brake 实跑', status: 'warn', detail: ['按设置里 PreToolUse 的命令实跑能拦，但状态目录里有 retry-brake.off，实际已关闭；要打开就删掉这个文件'] }
-          : { name: 'retry-brake 实跑', status: 'ok', detail: ['按设置里 PreToolUse 的命令实跑：同一调用连续三次同样报错后，第 4 次被拒；状态目录里没有关闭开关'] }
-        : { name: 'retry-brake 实跑', status: 'fail', detail: [`连续三次同样报错后的第 4 次没被拒（输出要含 permissionDecision 为 deny）：${b.stderr || b.stdout || `退出码 ${b.code}`}`] });
+          ? { name: 'wrapup-guard 实跑', status: 'warn', detail: ['按设置里 Stop 的命令实跑能拦，但状态目录里有 wrapup-guard.off，实际已关闭；要打开就删掉这个文件'] }
+          : { name: 'wrapup-guard 实跑', status: 'ok', detail: ['按设置里 Stop 的命令实跑：写着「未验证」的〔已结束〕被拦下；状态目录里没有关闭开关'] }
+        : { name: 'wrapup-guard 实跑', status: 'fail', detail: [`写着「未验证」的〔已结束〕没被拦下（输出要是 decision 为 block 的 JSON）：${w.stderr || w.stdout || `退出码 ${w.code}`}`] });
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -362,8 +259,6 @@ function checkGlobalInstructions({ home, env, dir }) {
   return inspect({ home, env, dir }).map(r => {
     const name = `全局指令 ${r.tool} 与仓库版一致`;
     if (r.status === 'same') return { name, status: 'ok', detail: [`${r.dest} = global/ 仓库版 + 个人段`] };
-    if (r.status === 'bad-shared') return { name, status: 'warn', detail: [`共用部分有问题：${r.error}`] };
-    if (r.status === 'missing-shared') return { name, status: 'warn', detail: [`共用部分缺 ${r.missing.join('、')}，应在 global/shared/`] };
     if (r.status === 'missing-personal') return { name, status: 'warn', detail: [`个人段缺 ${r.missing.join('、')}，应在 ${r.personal}`] };
     if (r.status === 'no-base') return { name, status: 'warn', detail: ['仓库里没有 global/ 仓库版'] };
     return {
@@ -491,8 +386,7 @@ function checkLessonHits({ now, dir }) {
   return { name, status: 'info', detail };
 }
 
-// thinking-review 三层分开看（#35）：钩子提醒了几个会话 → 其中几个调用了 skill → 几个真的发起了「思维评审｜」接力。
-// 提醒了没调用不一定是漏：判成 B / C 本来就不用调用、不用送。这里只给数，漏没漏要回会话里看。
+// thinking-review 的两层（#35）：几个会话调用了 skill，几个真的发起了「思维评审｜」接力。跨模型审核暂停着的话在这里提一句。
 export const HANDOFFS_FILE = home => path.join(home, 'Library', 'Application Support', 'app.postpane.mac', 'chatgpt', 'handoffs.json');
 
 function checkThinkingReview({ now, dir, home, env }) {
@@ -506,24 +400,16 @@ function checkThinkingReview({ now, dir, home, env }) {
         return [];
       }
     });
-  const nudges = rows('thinking-review-nudges.jsonl');
-  const nudged = new Set(nudges.filter(r => r.nudged).map(r => r.session));
-  const signals = {};
-  for (const r of nudges.filter(r => r.nudged)) signals[r.signal] = (signals[r.signal] || 0) + 1;
   const judged = new Set(rows('skill-usage.jsonl').filter(r => /thinking-review$/.test(r.skill || '')).map(r => r.session));
   const handoffs = jsonOr(readText(env.POSTPANE_HANDOFFS || HANDOFFS_FILE(home)));
   const relayed = new Set((Array.isArray(handoffs) ? handoffs : []).filter(h => String(h.title || '').startsWith('思维评审｜') && Number(h.createdAt) >= since).map(h => h.claudeSession));
-  const inter = (a, b) => [...a].filter(x => b.has(x)).length;
-  const off = fs.existsSync(path.join(dir, 'thinking-review-nudge.off'));
   const pause = readPause(path.join(dir, 'change-guard'));
   return {
     name: '近 7 天思维评审触发',
     status: 'info',
     detail: [
-      ...(pause ? [`跨模型审核从 ${pause.since} 起暂停（${pause.reason}）：Claude 写的由另开的 Claude 审，准入提醒不出；常浩说恢复后跑 change-review.mjs resume`] : []),
-      ...(off ? ['准入提醒已手动关闭（删掉状态目录里的 thinking-review-nudge.off 恢复）'] : []),
-      `钩子提醒 ${nudged.size} 个会话${Object.keys(signals).length ? `（${Object.entries(signals).map(([k, n]) => `${k}×${n}`).join('、')}）` : ''}；其中调用了 thinking-review ${inter(nudged, judged)} 个，发起接力 ${inter(nudged, relayed)} 个`,
-      `全部会话：调用 thinking-review ${judged.size} 个，发起「思维评审｜」接力 ${relayed.size} 个`,
+      ...(pause ? [`跨模型审核从 ${pause.since} 起暂停（${pause.reason}）：Claude 写的由另开的 Claude 审；常浩说恢复后跑 change-review.mjs resume`] : []),
+      `调用 thinking-review 的会话 ${judged.size} 个，发起「思维评审｜」接力 ${relayed.size} 个`,
     ],
   };
 }

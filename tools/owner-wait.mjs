@@ -9,7 +9,7 @@
 // 记为「被别的事件接走」，不算他回的。到统计时还没人回的记为「还在等」。
 // 窗口按等待开始的时间算（北京时间整天）。跨文件按停下那条记录的 uuid 去重（分叉、恢复的会话会带着同一段历史）。
 //
-// 明示依据和关键词独立统计。都不能证明授权、送达、本人投入时长或是否本可免问。
+// 原因按关键词估计，不能证明授权、送达、本人投入时长或是否本可免问。
 //   node tools/owner-wait.mjs                 近 14 个整天，摘要打印到屏幕，明细写状态目录
 //   node tools/owner-wait.mjs --days 7        近 7 个整天
 //   node tools/owner-wait.mjs --end 2026-12-02  窗口到这一天 00:00（北京时间，不含）为止
@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isEntry, parseJson, stateDir } from '../hooks/lib/common.mjs';
-import { closing, declaredBasis } from '../hooks/wrapup-guard.mjs';
+import { closing } from '../hooks/wrapup-guard.mjs';
 
 const WRAP = 'mcp__ccd_turn__wrap_up';
 const ASK = 'AskUserQuestion';
@@ -43,6 +43,10 @@ export const REASONS = [
   ['交接启动', /【交接】|交接卡|[「『]开始[」』]|你自己启动/],
 ];
 export const SHOULD_ASK = new Set(['本人动作', '不可撤回或碰外部', '品味', '业务方向', '已定内容']);
+
+// 只有他能办、能给的，回得再短也不算「可以不问」：〔等你操作〕、验收、授权，和上面前五类。
+// 2026-12-23 以前靠收尾里的「问你的依据」认，那一行去掉后改看状态词和原文（#314）
+const onlyHim = e => e.status === '等你操作' || e.reason === '验收' || SHOULD_ASK.has(e.reason) || /授权/.test(`${e.ask || ''}\n${e.next || ''}`);
 
 export function reasonOf(text) {
   for (const [name, re] of REASONS) if (re.test(text)) return name;
@@ -99,7 +103,7 @@ export function waitsOf(lines, file = '') {
     const c = closing(turn.lastText);
     if (!c || !WAITING.has(c.status)) return;
     pending = {
-      kind: '收尾', file, uuid: turn.lastUuid, basis: declaredBasis(c.next), start: turn.lastTs, status: c.status,
+      kind: '收尾', file, uuid: turn.lastUuid, start: turn.lastTs, status: c.status,
       ask: turn.ask, labels: turn.labels, reason: reasonOf(`${turn.ask}\n${c.next}`), next: c.next.slice(0, 300),
     };
     out.push(pending);
@@ -184,7 +188,7 @@ export function summarize(events, win, now = Date.now(), scan = {}) {
   const byId = new Map(), conflict = new Set();
   const evidence = {
     errors: scan.errors || 0, files: scan.files ?? null, badRecords: 0, conflicts: 0, duplicates: 0,
-    declared: {}, invalid: 0, missing: 0, noField: 0, answeredByStatus: {},
+    answeredByStatus: {},
   };
   for (const e of events) {
     if (e.start < win.start || e.start >= win.end) continue;
@@ -203,13 +207,7 @@ export function summarize(events, win, now = Date.now(), scan = {}) {
   const rows = [...byId].filter(([k]) => !conflict.has(k)).map(([,v]) => v.e);
   const answered = rows.filter(e => e.ended === 'owner');
   const add = (map, k) => { map[k] = (map[k] || 0) + 1; };
-  for (const e of answered) {
-    add(evidence.answeredByStatus, e.status);
-    if (e.kind !== '收尾') { evidence.noField++; continue; }
-    if (!e.basis || e.basis === 'missing') evidence.missing++;
-    else if (e.basis === 'invalid') evidence.invalid++;
-    else add(evidence.declared, e.basis);
-  }
+  for (const e of answered) add(evidence.answeredByStatus, e.status);
   const group = list => {
     const waits = list.map(e => e.end - e.start);
     const by = k => list.filter(e => e.replyClass === k).length;
@@ -232,11 +230,11 @@ export function summarize(events, win, now = Date.now(), scan = {}) {
   const open = rows.filter(e => e.end == null);
   return {
     evidence,
-    interpretation: 'v2：旧 avoidable、shouldAsk 仅作关键词兼容统计，禁止据此放权。明示类别为自述。',
+    interpretation: 'v2：旧 avoidable、shouldAsk 仅作关键词兼容统计，禁止据此放权。',
     window: { start: new Date(win.start + TZ_MS).toISOString().slice(0, 10), end: new Date(win.end + TZ_MS).toISOString().slice(0, 10), days: win.days },
     answered: group(answered),
-    avoidable: group(answered.filter(e => (!e.basis || e.basis === 'missing') && !SHOULD_ASK.has(e.reason))),
-    shouldAsk: group(answered.filter(e => SHOULD_ASK.has(e.reason))),
+    avoidable: group(answered.filter(e => !onlyHim(e))),
+    shouldAsk: group(answered.filter(onlyHim)),
     byReason, byDay,
     takenOver: rows.filter(e => e.ended === 'other').length,
     open: { count: open.length, waitHours: hours(open.reduce((a, e) => a + (now - e.start), 0)) },
@@ -256,7 +254,6 @@ export function formatSummary(s) {
     `他回过话的等待 ${s.answered.count} 次（每天 ${perDay} 次），合计等了 ${s.answered.waitHours} 小时，中位 ${s.answered.medianMinutes} 分钟；其中 ${s.answered.rubberStampPct}% 与首项或简短肯定词一致。`,
     `扫描${incomplete ? '不完整，仅列可解析部分，不作趋势判断' : '未发现解析异常'}。文件 ${v.files ?? '未提供'}，读取异常 ${v.errors}，异常事件 ${v.badRecords}，冲突排除 ${v.conflicts}，相同记录去重 ${v.duplicates}。`,
     `有后续回复的记录按来源分为 ${counts(v.answeredByStatus)}。`,
-    `其中收尾自报依据为 ${counts(v.declared)}。缺项 ${v.missing}，格式异常 ${v.invalid}，问答框无此字段 ${v.noField}。`,
     `被别的事件接走 ${s.takenOver} 次；到统计时还在等的 ${s.open.count} 次（已等 ${s.open.waitHours} 小时，含早就没人管的旧会话）。`,
     '',
     '| 关键词估计 | 次数 | 等待小时 | 中位分钟 | 首项或短语 | 其余回复 |',
