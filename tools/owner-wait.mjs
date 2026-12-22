@@ -44,6 +44,10 @@ export const REASONS = [
 ];
 export const SHOULD_ASK = new Set(['本人动作', '不可撤回或碰外部', '品味', '业务方向', '已定内容']);
 
+// 只有他能办、能给的，回得再短也不算「可以不问」：〔等你操作〕、验收、授权，和上面前五类。
+// 2026-12-23 以前靠收尾里的「问你的依据」认，那一行去掉后改看状态词和原文（#314）
+const onlyHim = e => e.status === '等你操作' || e.reason === '验收' || SHOULD_ASK.has(e.reason) || /授权/.test(`${e.ask || ''}\n${e.next || ''}`);
+
 export function reasonOf(text) {
   for (const [name, re] of REASONS) if (re.test(text)) return name;
   return '其他';
@@ -229,8 +233,8 @@ export function summarize(events, win, now = Date.now(), scan = {}) {
     interpretation: 'v2：旧 avoidable、shouldAsk 仅作关键词兼容统计，禁止据此放权。',
     window: { start: new Date(win.start + TZ_MS).toISOString().slice(0, 10), end: new Date(win.end + TZ_MS).toISOString().slice(0, 10), days: win.days },
     answered: group(answered),
-    avoidable: group(answered.filter(e => !SHOULD_ASK.has(e.reason))),
-    shouldAsk: group(answered.filter(e => SHOULD_ASK.has(e.reason))),
+    avoidable: group(answered.filter(e => !onlyHim(e))),
+    shouldAsk: group(answered.filter(onlyHim)),
     byReason, byDay,
     takenOver: rows.filter(e => e.ended === 'other').length,
     open: { count: open.length, waitHours: hours(open.reduce((a, e) => a + (now - e.start), 0)) },

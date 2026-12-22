@@ -46,6 +46,19 @@ test('授权边界、先问清单和锁定保护的原句都在各自那一节',
   for (const [tool, title, text] of MUST) assert.ok(section(RULES[tool], title).includes(text), `${tool}「${title}」缺：${text}`);
 });
 
+test('「结论要有根据」的要点两份都在（agent-kit#246）', () => {
+  // 只查条文没被改没；AI 是否照做机器判不了，靠审查和复盘
+  const line = RULES.codex.split('\n').find(l => l.includes('**结论要有根据**'));
+  assert.ok(line, 'codex 那份缺「结论要有根据」');
+  for (const key of ['推荐理由', '写出处', '本轮重查', '未重新核对', '「推断：', '撑不起推荐', '证据停在哪一级', '承认并更正']) {
+    assert.ok(line.includes(key), `codex 那份「结论要有根据」缺要点 ${key}`);
+  }
+  // Claude 那份 2026-12-23 压缩后写在「最高原则」里
+  for (const key of ['写出处', '以本轮重查的为准', '相关不当因果', '没证实的标「推断」并说缺什么', '第一句就更正']) {
+    assert.ok(section(RULES.claude, '最高原则').includes(key), `claude 那份「最高原则」缺要点 ${key}`);
+  }
+});
+
 test('收尾只有「当前状态」一行必写，五个状态词钩子都认；「下一步」单独成行', () => {
   for (const [tool, text] of Object.entries(RULES)) {
     const ending = section(text, tool === 'claude' ? '收尾' : '交接与收尾');

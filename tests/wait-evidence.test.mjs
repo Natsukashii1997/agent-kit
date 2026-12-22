@@ -10,10 +10,18 @@ const line=(why,id='a',t=1)=>entry(id,'assistant','**当前状态**：〔等你�
 const user=entry('b','user','验收',200);
 const sum=(rows)=>summarize(rows,win,win.end);
 const get=(...x)=>sum(waitsOf(x,'demo'));
-test('摘要按状态列回复来源，不写成「可以不问」或自动批准；没有回复的算还在等',()=>{
-  const s=get(line(''),user);
-  assert.equal(s.evidence.answeredByStatus['等你操作'],1);
-  assert.doesNotMatch(formatSummary(s),/可以不问|常浩花了|自动批准/);
+const ask=(status,word)=>get(entry('a','assistant',`**当前状态**：〔${status}〕\n**下一步**：回复『${word}』。`,1),entry('b','user',word,200));
+test('验收、授权不因短回复变成可代批：〔等你操作〕、验收、授权都不算可以不问',()=>{
+  for (const [status,word] of [['等你操作','验收'],['等你操作','好了'],['等你决定','验收'],['等你决定','授权']]){
+    const s=ask(status,word);
+    assert.equal(s.avoidable.count,0,status+word);
+    assert.equal(s.shouldAsk.count,1,status+word);
+    assert.doesNotMatch(formatSummary(s),/可以不问|常浩花了|自动批准/);
+    assert.equal(s.evidence.answeredByStatus[status],1);
+  }
+  assert.equal(ask('等你决定','合并').avoidable.count,1,'对照：给得出推荐的合并，照旧按关键词算');
+});
+test('没有回复的算还在等',()=>{
   const open=get(line(''));
   assert.equal(open.answered.count,0);assert.equal(open.open.count,1);
 });
