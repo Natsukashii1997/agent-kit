@@ -212,7 +212,7 @@ test('跨模型审核暂停（#311）：开关文件坏了按没暂停算；手�
   const { root } = priceRepo(t);
   const dir = path.join(STATE, 'case-pause-bad');
   fs.mkdirSync(dir, { recursive: true });
-  for (const bad of ['', 'x', '{}', '{"since":1}', 'null']) {
+  for (const bad of ['', 'x', '{}', '{"since":1}', 'null', '{"since":"abc","reason":"x"}', '{"since":"2026-12-22T06:00:00.000Z"}']) {
     fs.writeFileSync(path.join(dir, 'cross-review-paused.json'), bad);
     assert.equal(review(root, { env: { CLAUDECODE: '1' }, reviewer: 'claude', dir, run: () => assert.fail('不该送审'), log: quiet().log }), 2, bad);
   }
@@ -226,4 +226,70 @@ test('跨模型审核暂停（#311）：开关文件坏了按没暂停算；手�
   assert.ok(fs.existsSync(path.join(STATE, 'change-guard', 'cross-review-paused.json')));
   assert.equal(main(['resume'], { log: quiet().log }), 0);
   assert.ok(!fs.existsSync(path.join(STATE, 'change-guard', 'cross-review-paused.json')));
+});
+
+test('跨模型审核暂停（#311）：在终端里跑认不出写代码的是谁，也按同一家算：带标记、恢复后作废、不能改判；Codex 写的不受影响', t => {
+  const { root } = priceRepo(t);
+  const reply = text => ({ out }) => { fs.writeFileSync(out, text); return { ok: true }; };
+  const saved = dir => fs.readFileSync(path.join(dir, 'verdicts.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+
+  const dir = path.join(STATE, 'case-pause-terminal');
+  setPause('额度用完', { dir, log: quiet().log });
+  assert.equal(review(root, { env: {}, dir, run: reply('1 通过 可以'), log: quiet().log }), 0);
+  assert.ok(saved(dir)[0].pause);
+  assert.equal(readVerdicts(dir).size, 1);
+  clearPause({ dir, log: quiet().log });
+  assert.equal(readVerdicts(dir).size, 0);
+
+  const heldDir = path.join(STATE, 'case-pause-terminal-held');
+  assert.equal(review(root, { env: { CLAUDECODE: '1' }, dir: heldDir, run: reply('1 不通过 九折没写进需求'), log: quiet().log }), 1);
+  setPause('额度用完', { dir: heldDir, log: quiet().log });
+  for (const reviewer of [undefined, 'claude']) assert.equal(review(root, { env: {}, reviewer, dir: heldDir, run: () => assert.fail('不该送审'), log: quiet().log }), 2);
+
+  const codexDir = path.join(STATE, 'case-pause-codex-author');
+  setPause('额度用完', { dir: codexDir, log: quiet().log });
+  assert.equal(review(root, { env: { CODEX_THREAD_ID: 'x' }, dir: codexDir, run: reply('1 通过 可以'), log: quiet().log }), 0);
+  assert.equal(saved(codexDir)[0].pause, undefined);
+  clearPause({ dir: codexDir, log: quiet().log });
+  assert.equal(readVerdicts(codexDir).size, 1, '两家审的，恢复后照样算数');
+});
+
+test('跨模型审核暂停（#311）：「无法测试」只改理由、代码没变，不能由 Claude 改判；补了改动可以重审', t => {
+  const { root, git } = priceRepo(t);
+  git('switch', '-q', 'main');
+  fs.writeFileSync(path.join(root, 'src/ui.js'), Array.from({ length: 40 }, (_, i) => `export const a${i} = ${i};\n`).join(''));
+  git('add', '-A'); git('commit', '-qm', 'ui'); git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git('switch', '-qc', 'claude/4-ui');
+  fs.writeFileSync(path.join(root, 'src/ui.js'), Array.from({ length: 40 }, (_, i) => `export const b${i} = ${i};\n`).join(''));
+  git('commit', '-qam', '改界面', '-m', '无法测试：src/ui.js 懒得写');
+  const dir = path.join(STATE, 'case-pause-waived');
+  const claude = { CLAUDECODE: '1' };
+  const reply = text => ({ out }) => { fs.writeFileSync(out, text); return { ok: true }; };
+  assert.equal(review(root, { env: claude, dir, run: reply('1 不通过 理由不成立'), log: quiet().log }), 1);
+  setPause('额度用完', { dir, log: quiet().log });
+  git('commit', '-q', '--amend', '-m', '改界面', '-m', '无法测试：src/ui.js 界面没法跑单元测试');
+  const q = quiet();
+  assert.equal(review(root, { env: claude, dir, run: () => assert.fail('不该送审'), log: q.log }), 2);
+  assert.match(q.out.join('\n'), /不能由同一家模型改判.*理由不成立/);
+  fs.appendFileSync(path.join(root, 'src/ui.js'), '// 改了\n');
+  git('commit', '-q', '-a', '--amend', '--no-edit');
+  assert.equal(review(root, { env: claude, dir, run: reply('1 通过 可以'), log: quiet().log }), 0);
+});
+
+test('跨模型审核暂停（#311）：审的过程中另一家写进了「不通过」，这次的结论不写入；开关文件坏了也能恢复并留记录', t => {
+  const { root } = priceRepo(t);
+  const claude = { CLAUDECODE: '1' };
+  const probe = path.join(STATE, 'case-pause-race-probe');
+  review(root, { env: claude, dir: probe, run: ({ out }) => { fs.writeFileSync(out, '1 不通过 改坏了'); return { ok: true }; }, log: quiet().log });
+  const late = fs.readFileSync(path.join(probe, 'verdicts.jsonl'), 'utf8');
+  const dir = path.join(STATE, 'case-pause-race');
+  setPause('额度用完', { dir, log: quiet().log });
+  const run = ({ out }) => { fs.appendFileSync(path.join(dir, 'verdicts.jsonl'), late); fs.writeFileSync(out, '1 通过 可以'); return { ok: true }; };
+  assert.equal(review(root, { env: claude, dir, run, log: quiet().log }), 2);
+  assert.deepEqual([...readVerdicts(dir).values()].map(v => v.verdict), ['不通过']);
+
+  fs.writeFileSync(path.join(dir, 'cross-review-paused.json'), '坏了');
+  assert.equal(clearPause({ dir, log: quiet().log }), 0);
+  assert.ok(!fs.existsSync(path.join(dir, 'cross-review-paused.json')));
+  assert.match(fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8'), /cross-review-resumed.*开关文件坏了/);
 });

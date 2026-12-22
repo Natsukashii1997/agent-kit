@@ -17,9 +17,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PAUSE_FILE, isEntry, readPause } from '../hooks/lib/common.mjs';
+import { PAUSE_FILE, isEntry, parseJson, readPause } from '../hooks/lib/common.mjs';
 import { REVIEW_MODEL, REVIEW_EFFORT } from './codex-worker.mjs';
-import { KIND, analyze, gitIn, guardDir, logEvent, readVerdicts, renderBlock, upsertBlock } from '../git-hooks/change-guard.mjs';
+import { KIND, analyze, gitIn, guardDir, itemKey, logEvent, readVerdicts, renderBlock, upsertBlock, validVerdict } from '../git-hooks/change-guard.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -85,14 +85,30 @@ function runReviewer({ reviewer, dir, prompt, out, timeoutMin }) {
 
 const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
 
+// 这一项最近一次跨模型审查的结论，是「不通过」且代码没变就返回它。判断代码没变：用当前改动的摘要重算那条记录的指纹，对得上才算。
+// 「申明无法测试」的指纹带着提交说明里的理由，只改理由也会变，所以这一类按文件找，不要求理由一样
+function crossFail(dir, a, r) {
+  let last = null;
+  let text = '';
+  try { text = fs.readFileSync(path.join(dir, 'verdicts.jsonl'), 'utf8'); } catch { return null; }
+  for (const line of text.split('\n')) {
+    const v = parseJson(line);
+    if (!v?.key || v.pause || !validVerdict(v)) continue;
+    const waived = r.kind === 'waived' && v.repo === a.repo && v.item?.kind === 'waived' && v.item.file === r.file && v.key === itemKey(v.repo, v.item, a.digest);
+    if (v.key === r.key || waived) last = v;
+  }
+  return last && last.verdict !== '通过' ? last : null;
+}
+
 // 送审。run 可以换成桩（测试用）
 export function review(root, { env = process.env, reviewer: asked, timeoutMin = 20, dir = guardDir(), run = runReviewer, log = console } = {}) {
   const author = authorOf(env);
   const pause = readPause(dir);
   const reviewer = asked ?? pickReviewer(env, null, pause);
   if (pause && reviewer === 'codex') return fail(log, `跨模型审核从 ${pause.since} 起暂停，不送 Codex：去掉 --reviewer；恢复要常浩说了再跑 resume`);
-  const sameModel = reviewer === author;
-  if (sameModel && !(pause && author === 'claude')) return fail(log, `不能让写代码的 ${author} 自己审：去掉 --reviewer，或换成另一家`);
+  if (!pause && reviewer === author) return fail(log, `不能让写代码的 ${author} 自己审：去掉 --reviewer，或换成另一家`);
+  // 暂停期间 Claude 审的，除非认得出是 Codex 写的，一律按同一家算：在终端里跑认不出写代码的是谁，不能因此漏掉标记
+  const sameModel = Boolean(pause) && author !== 'codex';
   const a = analyze(root, { verdicts: readVerdicts(dir) });
   if (a.error) return fail(log, a.error);
   const items = a.review.filter(r => r.verdict?.verdict !== '通过');
@@ -101,8 +117,12 @@ export function review(root, { env = process.env, reviewer: asked, timeoutMin = 
     return 0;
   }
   // 另一家判过不通过的，代码没变就不能由同一家改判
-  const held = sameModel ? items.filter(r => r.verdict && !r.verdict.pause) : [];
-  if (held.length) return fail(log, `${held.length} 项已由 ${held[0].verdict.reviewer} 判不通过，代码没变，不能由同一家模型改判：先改代码再送审，或等跨模型审核恢复。${held.map(r => `${r.file}${r.line ? `:${r.line}` : ''}（${r.verdict.reason}）`).join('；')}`);
+  const held = () => {
+    const bad = sameModel ? items.flatMap(r => { const v = crossFail(dir, a, r); return v ? [{ r, v }] : []; }) : [];
+    return bad.length ? `${bad.length} 项已由 ${bad[0].v.reviewer} 判不通过，代码没变，不能由同一家模型改判：先改代码再送审，或等跨模型审核恢复。${bad.map(({ r, v }) => `${r.file}${r.line ? `:${r.line}` : ''}（${v.reason}）`).join('；')}` : '';
+  };
+  const before = held();
+  if (before) return fail(log, before);
   const git = gitIn(root);
   const id = `${stamp()}-${process.pid}`;
   const wt = path.join(dir, 'worktrees', id);
@@ -127,6 +147,9 @@ export function review(root, { env = process.env, reviewer: asked, timeoutMin = 
     try { git('worktree', 'remove', '--force', wt); } catch {}
     try { git('branch', '-D', branch); } catch {}
   }
+  // 审的这几分钟里，暂停前送出去的那次审查可能刚写进「不通过」：写结论前再查一次
+  const during = res.ok ? held() : '';
+  if (during) res = { ok: false, error: during };
   if (!res.ok) {
     logEvent({ event: 'review-failed', repo: a.repo, branch: a.branch, head: a.head, reviewer, error: res.error }, dir);
     return fail(log, `送审没成：${res.error}`);
@@ -161,11 +184,12 @@ export function setPause(reason, { dir = guardDir(), log = console, now = new Da
 }
 
 export function clearPause({ dir = guardDir(), log = console } = {}) {
-  const p = readPause(dir);
-  fs.rmSync(path.join(dir, PAUSE_FILE), { force: true });
-  if (!p) { log.log('跨模型审核本来就开着'); return 0; }
-  logEvent({ event: 'cross-review-resumed', since: p.since }, dir);
-  log.log(`跨模型审核已恢复：${p.since} 起由同一家模型审的结论不再算数，没合并的 PR 要重新送审`);
+  const file = path.join(dir, PAUSE_FILE);
+  if (!fs.existsSync(file)) { log.log('跨模型审核本来就开着'); return 0; }
+  const since = readPause(dir)?.since ?? '（开关文件坏了，读不出时间）';
+  fs.rmSync(file);
+  logEvent({ event: 'cross-review-resumed', since }, dir);
+  log.log(`跨模型审核已恢复：${since} 起由同一家模型审的结论不再算数，没合并的 PR 要重新送审`);
   return 0;
 }
 

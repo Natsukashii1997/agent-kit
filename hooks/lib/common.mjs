@@ -36,7 +36,7 @@ export const PAUSE_FILE = 'cross-review-paused.json';
 export function readPause(guardDir) {
   let p = null;
   try { p = parseJson(fs.readFileSync(path.join(guardDir, PAUSE_FILE), 'utf8')); } catch {}
-  return p && typeof p.since === 'string' && p.since ? p : null;
+  return p && typeof p.since === 'string' && Number.isFinite(Date.parse(p.since)) && typeof p.reason === 'string' && p.reason ? p : null;
 }
 
 export function parseJson(text) {

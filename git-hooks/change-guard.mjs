@@ -666,7 +666,7 @@ export function changeDigest(git, base, head, files) {
 }
 
 // 审查结论算不算数：要有审查方，且审查方不是写代码的那一家（author 记的是送审时所在的工具；没记的是人在终端里送的）。
-// 例外（agent-kit#311）：跨模型审核暂停期间，另开的 Claude 审 Claude 写的改动，记录带 pause（那次暂停的开始时间）；readVerdicts 只在同一次暂停还开着时认它
+// 例外（agent-kit#311）：跨模型审核暂停期间，另开的 Claude 审 Claude 写的（或认不出是谁写的）改动，记录带 pause（那次暂停的开始时间）；readVerdicts 只在同一次暂停还开着时认它
 export const validVerdict = v => Boolean(v && v.reviewer && (v.reviewer !== v.author || (v.pause && v.author === 'claude')));
 
 // 送审结论：verdicts.jsonl 每行一条 { key, verdict: 通过|不通过, reason, reviewer, at, ... }，同一项以最后一条为准。
