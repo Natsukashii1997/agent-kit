@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { asksNod, asksOther, asksOwner, claimsConfirm, closing, commandIn, coverage, extraQuestions, loadRoute, logFile, markFile, misusesConfirm, pushesSkip, readReply, routeDigest, speaker, writeTargets } from '../hooks/co-driver/core.mjs';
+import { asksMore, asksNod, asksOwner, claimsConfirm, closing, commandIn, coverage, extraQuestions, loadRoute, logFile, markFile, misusesConfirm, pushesSkip, readReply, routeDigest, speaker, writeTargets } from '../hooks/co-driver/core.mjs';
 import { fault, handle } from '../hooks/co-driver/gate.mjs';
 
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'co-driver');
@@ -156,6 +156,12 @@ test('请他回『确认』的每一处都写明是往下走这一步，才算�
     '领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。\n**下一步**：在这个对话框里回复『确认』即可',
     '领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。\n**下一步**：回复『确认』后我会更新进度表',
     '领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。\n**下一步**：你回『确认』，我来安排后面的事',
+    // 说的是已经做完的事，不是要他这句『确认』去做
+    '**下一步**：在这里看完改后的稿子，同意就回复「确认」，两件事都按推荐办；还要改就直接说。',
+    '口径里已经换成试听人数，也删了 3 条重复的记录，没问题就回『确认』',
+    '上面那份《维度与口径》稿子已经改完，没有等你确认后才改的内容，这次也没再动。\n- 回『确认』：照这份稿子往下走。',
+    '你原话是回「确认」就改，我把这次「确认」当作两件都同意：先改带教反馈那两处。领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。',
+    '请你确认改后的口径。',
     // 别的事用的是另一句话，混不了
     '周报写好了，回『确认发送』我就发给销售组。领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。',
   ];
@@ -175,16 +181,23 @@ test('请他回『确认』的每一处都写明是往下走这一步，才算�
     '回『确认』就把分母改成试听人数，再进入下一步。',
     '请你确认例会时间。领航停在第 2 步「维度与口径」，往下走就回『确认』。',
     '改之前跟你核对。\n**下一步**：回复『确认』，我就改例会',
+    '例会已经改好了，回『确认』我就发到群里。领航停在第 2 步「维度与口径」，往下走也回『确认』。',
+    '通知发过去之前要你回『确认』。领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。',
+    '要把旧文件删掉就回『确认』。领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。',
   ];
   assert.deepEqual(NO.filter(x => asksNod(st, x)), []);
   const unsure = '例会改到 11 点。请回『确认』。领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。';
   assert.equal(asksNod({ ...st, refused: true }, unsure), true, '已经拒过他一次，看不出为了什么的不再计较');
   assert.equal(asksNod({ ...st, refused: true }, '通知写好了，回『确认』我就发到群里。领航停在第 2 步「维度与口径」，往下走也回『确认』。'), false, '写明为了别的事的，照样分不清');
-  assert.equal(asksOther(st, '那我把分母改成试听人数，回『确认』我就改。'), true);
-  assert.equal(asksOther(st, YES.join('\n')), false);
-  assert.equal(asksOther(st, '后台跑完了，请你确认要不要删临时文件。'), true);
+  assert.equal(asksNod({ ...st, refused: true }, '通知发过去之前要你回『确认』。领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。'), false, '「发过去」是还没发，不是发过了');
+  assert.equal(asksMore(st, '', '那我把分母改成试听人数，回『确认』我就改。'), true);
+  assert.equal(misusesConfirm(st, YES.join('\n')), false);
+  assert.equal(asksMore(st, '', '后台跑完了，请你确认要不要删临时文件。'), true);
   assert.equal(misusesConfirm(st, '有三件事请你确认或调整：'), false, '没说回『确认』就改，贴稿时不拦');
   assert.equal(misusesConfirm(st, `${THREE}\n**下一步**：你在本会话回复『确认』，或者说要改哪里`), false, '正常列回法，不打回');
+  assert.equal(misusesConfirm(st, `${THREE}\n**下一步**：在这里看完改后的稿子，同意就回复「确认」，两件事都按推荐办；还要改就直接说。`), false, '真机试跑里打冤过一次');
+  assert.equal(misusesConfirm(st, `${THREE}\n分母已经改好了，回『确认』我就换成试听人数。`), true);
+  for (const x of ['看完请回『确认』或告诉我要改哪里。', '同意就回『确认』或者直接说要改的地方。']) assert.equal(misusesConfirm(st, x), false, x);
 });
 
 test('真点头都认得', () => {
@@ -470,18 +483,49 @@ test('请他点头的那条里别处又写了『确认』：不会一直不认�
   assert.match(q.text(q.say('确认')), /第 3／5 步/, 'AI 不听劝、照原样又写一遍，也不再拒第二次');
 });
 
-test('贴稿之后 AI 又单独问了别的事、没再提这一步：「按推荐」「继续」多半在答那件，不算；「确认」照算', t => {
-  for (const w of ['按推荐', '继续', '开始', '可以', '确认']) {
+test('贴稿之后 AI 又单独为别的事问他、没再提这一步：他回什么都先不算，重新请过再算', t => {
+  const run = (said, w) => {
     const s = open(t);
     drive(s, '维度与口径');
-    s.say('<task-notification> <task-id>1</task-id> 导出完成');
-    s.stop('后台导出跑完了。导出的表要不要也发到你邮箱？推荐发。');
-    if (w !== '确认') {
-      assert.match(s.text(s.say(w)), /分不清他在答哪件/, w);
-      s.stop(`发到邮箱了。${again(2)}`);
-    }
-    assert.match(s.text(s.say(w)), /第 3／5 步/, w);
+    s.say('<task-notification> <task-id>1</task-id> 后台任务完成');
+    s.stop(said);
+    assert.match(s.text(s.say(w)), /分不清他在答哪件/, `${said} → ${w}`);
+    s.stop(`办好了。${again(2)}`);
+    assert.match(s.text(s.say(w)), /第 3／5 步/, `${said} → ${w}`);
+  };
+  for (const w of ['按推荐', '继续', '开始', '可以', '确认']) run('后台导出跑完了。导出的表要不要也发到你邮箱？推荐发。', w);
+  // 要做什么五花八门，靠列动词列不全
+  for (const x of ['清空临时目录', '通知销售组', '取消明天的会', '覆盖上周那份台账', '执行清理脚本', '把定时任务停掉', '重跑一遍并回滚昨天的版本', '删掉旧文件']) run(`后台跑完了。回『确认』我就${x}。`, '确认');
+  run('后台跑完了。请你确认一下预算上限是 5 万。', '确认');
+});
+
+test('AI 换着说法重新请、程序认不出来：最多拒他两次，第二次就让 AI 整份重贴，贴完再回就算', t => {
+  for (const x of ['没问题就回『确认』。', 'OK 的话回复确认即可。', '报告那边还等你一句『确认』。', '看完请回『确认』或告诉我要改哪里。']) {
+    const s = open(t);
+    drive(s, '维度与口径');
+    s.say('明天几点开会');
+    s.stop(`明天十点。${x}`);
+    assert.doesNotMatch(s.text(s.say('确认')), /整份重贴/, x);
+    s.stop(x);
+    assert.match(s.text(s.say('确认')), /整份重贴[\s\S]*三种回法/, x);
+    assert.equal(s.show('维度与口径.md'), null);
+    assert.match(s.text(s.say('确认')), /第 3／5 步/, x);
   }
+  const s = open(t);
+  drive(s, '维度与口径');
+  s.say('明天几点开会');
+  s.stop('明天十点。回到报告：回复 **确认** 就往下走。');
+  assert.match(s.text(s.say('确认')), /第 3／5 步/, '加粗当引号认');
+  // 没聊别的，只是贴稿时顺带问了事：拒两次之后整份重贴，也走得出来
+  const q = open(t);
+  drive(q, '维度与口径开始');
+  q.write('维度与口径.md');
+  q.show('维度与口径.md', `续费率按试听人数算吗？\n${THREE}`);
+  q.say('可以');
+  q.stop('续费率按试听人数算吗？');
+  assert.match(q.text(q.say('可以')), /整份重贴/);
+  q.show('维度与口径.md');
+  assert.match(q.text(q.say('可以')), /第 3／5 步/);
 });
 
 test('只发一张图、没写字，也是他在说话：之后的「可以」分不清在答哪件', t => {
@@ -1197,11 +1241,14 @@ test('没有本人点头的步骤单不启用；点头之后改过也不启用',
   const save = r => fs.writeFileSync(path.join(routes, 'report-page.json'), JSON.stringify(r));
   s.opts.env.CO_DRIVER_ROUTES = routes;
   save({ ...route, approved: { date: '', quote: '', digest: '' } });
-  assert.match(s.start().systemMessage, /还没给本人点头/);
+  assert.deepEqual([s.start(), s.say('/report-page 分析一下'), s.stop('写好了。')], [null, null, null], '没点过头的，装上也什么都不说、什么都不做');
   assert.equal(s.live(), false);
   const ok = { ...route, approved: { date: '2026-12-23', quote: '可以', digest: routeDigest(route) } };
   save({ ...ok, steps: { ...route.steps, 维度与口径: { ...route.steps.维度与口径, pause: false } } });
-  assert.match(told(s.start()), /点头之后又改过/);
+  // 本人打一次命令，应用先后报两次，只说一遍
+  assert.equal(s.fire('start', { command_name: 'report-page' }), null);
+  assert.match(told(s.say('/report-page 分析一下')), /点头之后又改过/);
+  assert.match(told(s.fire('start', { hook_event_name: 'PreToolUse', tool_name: 'Skill', tool_input: { skill: 'report-page' } })), /点头之后又改过/, 'AI 自己调的也说');
   save(ok);
   assert.match(s.text(s.start()), /第 1 步/);
 });
@@ -1346,7 +1393,7 @@ test('步骤单工具：印出来的就是程序照着做的那份；没有原�
 
   for (const args of [['approve', 'report-page'], ['approve', 'report-page', '--quote'], ['approve', 'report-page', '--quote', ' '], ['approve', 'lark-doc', '--quote', '可以'], ['show', 'lark-doc'], []]) assert.equal(cli(s, ...args).status, 1, args.join(' '));
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), blank, '没登记成，步骤单一个字没动');
-  assert.match(s.start().systemMessage, /还没给本人点头/);
+  assert.equal(s.start(), null);
 
   assert.match(cli(s, 'approve', 'report-page', '--quote', '可以，就这么停').stdout, /本人回「可以，就这么停」/);
   const { approved, files, ...rest } = JSON.parse(fs.readFileSync(file, 'utf8'));
