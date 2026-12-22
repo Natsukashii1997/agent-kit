@@ -767,11 +767,14 @@ function install(argv, home, env) {
       const script = /^"[^"]+" "([^"]+)"$/.exec(h.command)?.[1];
       return [runtime, KIT].some(root => script === path.join(root, 'hooks', 'thinking-review-nudge.mjs'));
     };
-    after = mergeHooks(after, ourHookGroups('claude', stableNode(), runtime), { remove, mine });
-    after = mergeHooks(after, ourPostGroups('claude', stableNode(), runtime, stablePython()), { remove, event: 'PostToolUse', roots: hookRoots });
-    after = mergeHooks(after, ourPromptGroups('claude', stableNode(), runtime), { remove, event: 'UserPromptSubmit', mine });
-    after = mergeHooks(after, ourStartGroups('claude', stablePython(), runtime), { remove, event: 'SessionStart', roots: hookRoots });
-    after = mergeHooks(after, ourStopGroups('claude', stableNode(), runtime), { remove, event: 'Stop', roots: hookRoots });
+    // 卸载只按位置删、不放新的，不组命令：组命令要找 Python 固定入口，机器上没有时会抛错，连卸载也做不完（#109）
+    const python = remove ? null : stablePython();
+    const add = make => (remove ? [] : make());
+    after = mergeHooks(after, add(() => ourHookGroups('claude', stableNode(), runtime)), { remove, mine });
+    after = mergeHooks(after, add(() => ourPostGroups('claude', stableNode(), runtime, python)), { remove, event: 'PostToolUse', roots: hookRoots });
+    after = mergeHooks(after, add(() => ourPromptGroups('claude', stableNode(), runtime, python)), { remove, event: 'UserPromptSubmit', mine });
+    after = mergeHooks(after, add(() => ourStartGroups('claude', python, runtime)), { remove, event: 'SessionStart', roots: hookRoots });
+    after = mergeHooks(after, add(() => ourStopGroups('claude', stableNode(), runtime)), { remove, event: 'Stop', roots: hookRoots });
     // 第一版 restate-guard 挂过 MessageDisplay，改设计后不再挂：重装时把旧的清掉（只清不加）。
     // 只认脚本是 runtime 副本的那一条，别处同名的 hooks/restate-guard.mjs 不动（#262 审查 P2-04）
     // 只认脚本是 runtime 副本那一条（node 路径可能随升级变过，不比）
