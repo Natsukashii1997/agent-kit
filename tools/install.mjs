@@ -28,8 +28,6 @@ import { isEntry, stateDir } from '../hooks/lib/common.mjs';
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ORGANIZE = 'session-organize-once/session_organize_once.py';
 const HANDOFF = 'context-handoff/context_handoff.py';
-// 旧路径 ~/.claude/hooks/session-organize-once/…、~/.claude/hooks/context-handoff/… 也带「hooks/<同名>/…」，重装时会被认出来换掉
-const HOOK_FILES = ['guard-git.mjs', 'lessons-remind.mjs', 'skill-usage.mjs', 'thinking-review-nudge.mjs', 'bash-precheck.mjs', 'retry-brake.mjs', 'restate-guard.mjs', 'wrapup-guard.mjs', ORGANIZE, HANDOFF];
 const TIMEOUT_SEC = 10;
 // guard-git 合并前要读 PR、在本地重算改动（agent-kit#210），给足时间：超时等于放行
 const GUARD_TIMEOUT_SEC = 30;
@@ -37,12 +35,34 @@ const ORGANIZE_TIMEOUT_SEC = 5;
 export const ORGANIZE_LEGACY_DIR = home => path.join(home, '.claude', 'hooks', 'session-organize-once');
 export const HANDOFF_LEGACY_DIR = home => path.join(home, '.claude', 'hooks', 'context-handoff');
 
-export const isOurHook = h => typeof h?.command === 'string' && HOOK_FILES.some(f => h.command.includes(`hooks/${f}`));
+function scriptInCommand(command) {
+  if (typeof command !== 'string') return null;
+  const m = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(command);
+  return m ? (m[4] || m[5] || m[6]) : null;
+}
+
+export function isOurHook(h, roots = {}) {
+  const { kit = KIT, state = stateDir(), home = os.homedir() } = roots;
+  const script = scriptInCommand(h?.command);
+  if (!script || !path.isAbsolute(script)) return false;
+  const resolved = path.resolve(script);
+  const inside = (file, root) => file === root || file.startsWith(root + path.sep);
+  const runtime = path.resolve(state, 'runtime', 'hooks');
+  const kitHooks = path.resolve(kit, 'hooks');
+  const worktrees = path.resolve(kit, '.claude', 'worktrees');
+  if (inside(resolved, runtime) || inside(resolved, kitHooks) || (inside(resolved, worktrees) && /[\\/]hooks[\\/]/.test(resolved.slice(worktrees.length)))) return true;
+  const legacyHooks = path.resolve(home, '.claude', 'hooks');
+  if (!inside(resolved, legacyHooks)) return false;
+  return [
+    path.join(legacyHooks, 'session-organize-once', 'session_organize_once.py'),
+    path.join(legacyHooks, 'context-handoff', 'context_handoff.py'),
+  ].includes(resolved);
+}
 
 // Python 也用不随版本变的入口：python.org 安装包的 Versions/Current、Homebrew 的 bin
 export function stablePython(exists = fs.existsSync) {
   for (const p of ['/Library/Frameworks/Python.framework/Versions/Current/bin/python3', '/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3']) if (exists(p)) return p;
-  return 'python3';
+  throw new Error('找不到 Python 3 的固定入口；请安装 Python，或将 python3 安装到 /Library/Frameworks/Python.framework/Versions/Current/bin/python3、/opt/homebrew/bin/python3、/usr/local/bin/python3、/usr/bin/python3 之一');
 }
 
 // 首轮整理钩子的命令：脚本在 runtime 副本里，配置和运行记录在状态目录（base 是状态目录下的 runtime/）
@@ -81,14 +101,99 @@ export function ensureOrganizeConfig(sd, home, { write = false, kit = KIT } = {}
   return src === legacy ? `首轮整理配置从旧位置 ${legacy} 迁移到 ${dest}` : `首轮整理配置还没有，拷示例到 ${dest}（分区和项目要按本机改）`;
 }
 
-// 上下文提醒的配置和提醒记录：配置已有就不动，没有就从旧位置迁移或拷示例；
-// 旧位置的提醒记录一并拷过来（已有的同名记录不覆盖），已经提醒过的会话不会再提醒一次。旧目录不删
+function readThresholds(file) {
+  try {
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(value) && value.every(Number.isFinite) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeThresholdsAtomic(file, values) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`);
+  const fd = fs.openSync(temp, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, JSON.stringify(values));
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(temp, file);
+}
+
+function mergeHandoffState(legacyState, currentState) {
+  if (!fs.existsSync(legacyState) || !fs.statSync(legacyState).isDirectory()) return 0;
+  let merged = 0;
+  fs.mkdirSync(currentState, { recursive: true });
+  for (const name of fs.readdirSync(legacyState).filter(f => f.endsWith('.json'))) {
+    const oldFile = path.join(legacyState, name);
+    const newFile = path.join(currentState, name);
+    const oldValues = readThresholds(oldFile);
+    if (!fs.existsSync(newFile)) {
+      if (oldValues !== null) {
+        writeThresholdsAtomic(newFile, [...new Set(oldValues)].sort((a, b) => a - b));
+        merged++;
+      }
+      continue;
+    }
+    const newValues = readThresholds(newFile);
+    if (oldValues === null && newValues !== null) continue;
+    if (oldValues !== null && newValues === null) {
+      writeThresholdsAtomic(newFile, [...new Set(oldValues)].sort((a, b) => a - b));
+      merged++;
+      continue;
+    }
+    if (oldValues === null && newValues === null) continue;
+    writeThresholdsAtomic(newFile, [...new Set([...newValues, ...oldValues])].sort((a, b) => a - b));
+    merged++;
+  }
+  return merged;
+}
+
+function collectLegacyHandoffState(sd, home, { write = false } = {}) {
+  const legacyState = path.join(HANDOFF_LEGACY_DIR(home), 'state');
+  const currentState = path.join(sd, 'context-handoff', 'state');
+  const notes = [];
+  let legacyInfo;
+  try { legacyInfo = fs.lstatSync(legacyState); } catch { return notes; }
+  if (legacyInfo.isSymbolicLink()) {
+    const target = path.resolve(path.dirname(legacyState), fs.readlinkSync(legacyState));
+    if (target === path.resolve(currentState)) return notes;
+    notes.push(`旧提醒记录路径 ${legacyState} 是指向别处的符号链接，不动`);
+    return notes;
+  }
+  if (!legacyInfo.isDirectory()) {
+    notes.push(`旧提醒记录路径 ${legacyState} 不是目录（文件或其他类型），不动`);
+    return notes;
+  }
+  if (!write) {
+    const count = fs.readdirSync(legacyState).filter(f => f.endsWith('.json')).length;
+    if (count) notes.push(`旧位置有 ${count} 条提醒记录待并入`);
+    return notes;
+  }
+  const count = mergeHandoffState(legacyState, currentState);
+  const backups = path.join(sd, 'backups', `${stamp()}-${Date.now()}`);
+  fs.mkdirSync(backups, { recursive: true });
+  const backup = path.join(backups, 'context-handoff-state');
+  fs.renameSync(legacyState, backup);
+  try {
+    fs.symlinkSync(currentState, legacyState, 'dir');
+  } catch (err) {
+    fs.renameSync(backup, legacyState);
+    throw err;
+  }
+  notes.push(`旧位置的 ${count} 条提醒记录已并入；旧 state 已备份到 ${backup}，原位置改为共用新 state 的符号链接`);
+  return notes;
+}
+
+// 上下文提醒的配置和记录：配置已有就不动，没有就从旧位置迁移或拷示例；同名记录合并阈值后收编旧 state。
 export function ensureHandoffConfig(sd, home, { write = false, kit = KIT } = {}) {
   const dir = path.join(sd, 'context-handoff');
   const dest = path.join(dir, 'config.json');
   const legacy = HANDOFF_LEGACY_DIR(home);
   const legacyState = path.join(legacy, 'state');
-  const marks = fs.existsSync(legacyState) ? fs.readdirSync(legacyState).filter(f => f.endsWith('.json') && !fs.existsSync(path.join(dir, 'state', f))) : [];
   const notes = [];
   if (fs.existsSync(dest)) notes.push(`上下文提醒配置已在 ${dest}，不动`);
   else {
@@ -99,13 +204,7 @@ export function ensureHandoffConfig(sd, home, { write = false, kit = KIT } = {})
     }
     notes.push(src.startsWith(legacy) ? `上下文提醒配置从旧位置 ${legacy} 迁移到 ${dest}` : `上下文提醒配置还没有，拷示例到 ${dest}`);
   }
-  if (marks.length) {
-    if (write) {
-      fs.mkdirSync(path.join(dir, 'state'), { recursive: true });
-      for (const f of marks) fs.copyFileSync(path.join(legacyState, f), path.join(dir, 'state', f));
-    }
-    notes.push(`旧位置的 ${marks.length} 条提醒记录拷过来`);
-  }
+  notes.push(...collectLegacyHandoffState(sd, home, { write }));
   return notes.join('；');
 }
 
@@ -163,8 +262,8 @@ export function ourStopGroups(tool, node = stableNode(), base = KIT) {
 }
 
 // 去掉某个事件下已有的 agent-kit hook（别人的 hook 原样保留），再按需加上新的
-// mine 默认是 isOurHook（命令里出现 hooks/<已知文件名> 就算自己的，旧安装位置也靠它认出来）；只清某一条旧挂载时传更窄的判断
-export function mergeHooks(config, groups, { remove = false, event = 'PreToolUse', mine = isOurHook } = {}) {
+// mine 默认是 isOurHook：按脚本位置认，roots 指明 agent-kit 仓库、状态目录和 home（不传用本机默认）；只清某一条旧挂载时传更窄的判断
+export function mergeHooks(config, groups, { remove = false, event = 'PreToolUse', roots, mine = h => isOurHook(h, roots) } = {}) {
   const out = structuredClone(config || {});
   out.hooks ||= {};
   const kept = (out.hooks[event] || [])
@@ -608,6 +707,7 @@ function install(argv, home, env) {
   const doCodex = !only || only === 'codex';
   const sd = stateDir(env, process.platform, home);
   const runtime = path.join(sd, 'runtime');
+  const hookRoots = { kit: KIT, state: sd, home };
   const manifestFile = path.join(sd, 'install-manifest.json');
   const manifest = readJson(manifestFile);
   const nextManifest = structuredClone(manifest);
@@ -663,15 +763,15 @@ function install(argv, home, env) {
     }
     // 迁移旧的思维提醒，只认本工具生成的脚本参数。别的项目可能也有同名文件。
     const mine = h => {
-      if (!h?.command?.includes?.('hooks/thinking-review-nudge.mjs')) return isOurHook(h);
+      if (!h?.command?.includes?.('hooks/thinking-review-nudge.mjs')) return isOurHook(h, hookRoots);
       const script = /^"[^"]+" "([^"]+)"$/.exec(h.command)?.[1];
       return [runtime, KIT].some(root => script === path.join(root, 'hooks', 'thinking-review-nudge.mjs'));
     };
     after = mergeHooks(after, ourHookGroups('claude', stableNode(), runtime), { remove, mine });
-    after = mergeHooks(after, ourPostGroups('claude', stableNode(), runtime, stablePython()), { remove, event: 'PostToolUse' });
+    after = mergeHooks(after, ourPostGroups('claude', stableNode(), runtime, stablePython()), { remove, event: 'PostToolUse', roots: hookRoots });
     after = mergeHooks(after, ourPromptGroups('claude', stableNode(), runtime), { remove, event: 'UserPromptSubmit', mine });
-    after = mergeHooks(after, ourStartGroups('claude', stablePython(), runtime), { remove, event: 'SessionStart' });
-    after = mergeHooks(after, ourStopGroups('claude', stableNode(), runtime), { remove, event: 'Stop' });
+    after = mergeHooks(after, ourStartGroups('claude', stablePython(), runtime), { remove, event: 'SessionStart', roots: hookRoots });
+    after = mergeHooks(after, ourStopGroups('claude', stableNode(), runtime), { remove, event: 'Stop', roots: hookRoots });
     // 第一版 restate-guard 挂过 MessageDisplay，改设计后不再挂：重装时把旧的清掉（只清不加）。
     // 只认脚本是 runtime 副本的那一条，别处同名的 hooks/restate-guard.mjs 不动（#262 审查 P2-04）
     // 只认脚本是 runtime 副本那一条（node 路径可能随升级变过，不比）
@@ -693,7 +793,7 @@ function install(argv, home, env) {
   if (doCodex) {
     const file = settingsFiles(home, env).codexHooks;
     const before = readJson(file);
-    const after = mergeHooks(before, ourHookGroups('codex', stableNode(), runtime), { remove });
+    const after = mergeHooks(before, ourHookGroups('codex', stableNode(), runtime), { remove, roots: hookRoots });
     plan.push(`Codex：${file}`);
     plan.push(remove ? '  去掉 agent-kit 的 2 个 hook' : '  hooks.PreToolUse 放入 guard-git、lessons-remind');
     if (JSON.stringify(before) !== JSON.stringify(after)) writes.push([file, `${JSON.stringify(after, null, 2)}\n`]);

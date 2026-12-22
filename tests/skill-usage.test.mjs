@@ -38,13 +38,13 @@ test('作为 hook 真跑：写一行日志、不输出、坏输入也退出 0', 
 test('装进 PostToolUse：只给 Claude；重复安装不叠加；卸载只去掉自己的', () => {
   assert.deepEqual(ourPostGroups('codex', '/n'), []);
   const start = { hooks: { PostToolUse: [{ matcher: '', hooks: [{ type: 'command', command: 'other.sh' }] }], PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'x' }] }] } };
-  const once = mergeHooks(start, ourPostGroups('claude', '/n', '/kit'), { event: 'PostToolUse' });
-  const twice = mergeHooks(once, ourPostGroups('claude', '/n', '/kit'), { event: 'PostToolUse' });
+  const once = mergeHooks(start, ourPostGroups('claude', '/n', '/kit'), { event: 'PostToolUse', roots: { kit: '/kit' } });
+  const twice = mergeHooks(once, ourPostGroups('claude', '/n', '/kit'), { event: 'PostToolUse', roots: { kit: '/kit' } });
   assert.deepEqual(once, twice);
   assert.equal(once.hooks.PostToolUse.length, 3, '别人的、skill-usage、上下文提醒（#105）');
   assert.equal(once.hooks.PostToolUse[1].matcher, 'Skill');
   assert.equal(once.hooks.PostToolUse[2].matcher, undefined, '上下文提醒每次工具调用后都跑');
   assert.deepEqual(once.hooks.PreToolUse, start.hooks.PreToolUse);
-  const removed = mergeHooks(once, [], { remove: true, event: 'PostToolUse' });
+  const removed = mergeHooks(once, [], { remove: true, event: 'PostToolUse', roots: { kit: '/kit' } });
   assert.deepEqual(removed, start);
 });
