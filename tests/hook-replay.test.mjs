@@ -57,3 +57,15 @@ test('整体跑一遍：按目录找会话记录，跳过 subagents，只出计�
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('回放改动清单检查：按轮判，改过稿子没列清单的才算会拦（#305）', async () => {
+  const { replayChangeList } = await import('../tools/hook-replay.mjs');
+  const edit = (file, id) => [{ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Edit', input: { file_path: file } }] } }, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } }];
+  const records = [
+    user('a'), ...edit('/p/a.html', 'e1'), ended('都验过了。'),
+    user('b'), ...edit('/p/a.html', 'e2'), { type: 'assistant', message: { content: [{ type: 'text', text: '本轮改动：标题改大\n**本次完成**：x\n**当前状态**：〔已结束〕y\n**下一步**：无' }] } },
+    user('c'), ended('都验过了。'),
+    user('d'), ...edit('/p/a.html', 'e3'), { type: 'assistant', message: { content: [{ type: 'text', text: '改好了' }] } },
+  ];
+  assert.deepEqual(replayChangeList(lines(records)), { closings: 3, edited: 2, blocked: 1 });
+});

@@ -385,3 +385,71 @@ test('〔已结束〕却在「本次完成」里自认没做完：拦一次（#2
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('改过界面文件或 Artifact 却没列「本轮改动」：拦一次（#305）', async () => {
+  const { editedDrafts, missingChangeList, changeListReason } = await import('../hooks/wrapup-guard.mjs');
+  const ended = (extra = '') => `正文\n${extra}\n**本次完成**：改好并在真实页面上验过\n**当前状态**：〔已结束〕都做完了\n**下一步**：本任务已结束，下一步无需任何动作。`;
+  const turnOf = records => lastTurn(lines([snapshot, user('把标题改大'), ...records]));
+  const edit = (file, id = 'u-edit', name = 'Edit') => [used(name, { file_path: file }, id), result(id)];
+  const EDIT_ARTIFACT = 'mcp__claude-artifacts__edit_version';
+  const PUBLISH = 'mcp__claude-artifacts__publish_version';
+  // 认哪些算改稿
+  assert.deepEqual(editedDrafts(turnOf(edit('/p/web/index.html'))), ['index.html']);
+  assert.deepEqual(editedDrafts(turnOf(edit('/p/src/App.tsx', 'u-m', 'MultiEdit'))), ['App.tsx']);
+  assert.deepEqual(editedDrafts(turnOf([used(EDIT_ARTIFACT, { slug: 'abc', edits: [] }, 'u-a'), result('u-a')])), ['Artifact']);
+  assert.deepEqual(editedDrafts(turnOf([used(PUBLISH, { slug: 'abc', content: 'x' }, 'u-p'), result('u-p')])), ['Artifact'], '带 slug 的发布是改已有的');
+  assert.deepEqual(editedDrafts(turnOf([...edit('/p/a.html', 'u-1'), ...edit('/p/a.html', 'u-2')])), ['a.html'], '同一个文件只列一次');
+  // 不算改稿
+  assert.deepEqual(editedDrafts(turnOf(edit('/p/hooks/guard.mjs'))), [], '不是界面文件');
+  assert.deepEqual(editedDrafts(turnOf([used('Edit', { file_path: '/p/a.html' }, 'u-f'), result('u-f', true)])), [], '改失败了');
+  assert.deepEqual(editedDrafts(turnOf([used('Edit', { file_path: '/p/a.html' }, 'u-n')])), [], '没有结果的调用不算');
+  assert.deepEqual(editedDrafts(turnOf([used('Write', { file_path: '/p/new.html' }, 'u-w'), result('u-w'), ...edit('/p/new.html')])), [], '本轮新建的文件');
+  assert.deepEqual(editedDrafts(turnOf([used(PUBLISH, { title: 't', content: 'x' }, 'u-c'), result('u-c'), used(EDIT_ARTIFACT, { slug: 'abc' }, 'u-a'), result('u-a')])), [], '本轮新发布过 Artifact 就整类不查');
+  const bash = (command, id) => [used('Bash', { command }, id), result(id)];
+  assert.deepEqual(editedDrafts(turnOf(bash('D=abc; lark-cli docs +update --doc "$D" --mode replace', 'u-l'))), ['飞书文档']);
+  assert.deepEqual(editedDrafts(turnOf(bash('lark-cli docs +fetch --doc abc', 'u-l'))), [], '只读飞书文档不算');
+  assert.deepEqual(editedDrafts(turnOf([...bash('lark-cli docs +create --title t', 'u-lc'), ...bash('lark-cli docs +update --doc abc', 'u-lu')])), [], '本轮新建过飞书文档就整类不查');
+  assert.deepEqual(editedDrafts(turnOf([used('Bash', { command: 'lark-cli docs +update --doc abc' }, 'u-le'), result('u-le', true)])), [], '命令失败不算');
+  assert.deepEqual(editedDrafts(null), []);
+  // 有没有列
+  const turn = turnOf(edit('/p/web/index.html'));
+  assert.deepEqual(missingChangeList(turn, ended()), ['index.html']);
+  assert.equal(missingChangeList(turn, ended('本轮改动：标题字号 20 改 24，其余没动')), null);
+  assert.equal(missingChangeList(turn, ended('**本轮改动**：标题字号 20 改 24')), null, '加粗的也认');
+  assert.deepEqual(missingChangeList(turn, ended('本轮改动：')), ['index.html'], '只有标签没有内容不算');
+  assert.equal(missingChangeList(turn, '改好了'), null, '没有收尾状态的不查');
+  assert.match(changeListReason(['index.html', 'Artifact']), /本轮改过 index\.html、Artifact/);
+  // 整个钩子：单独命中、补过放行、记录
+  const { dir, transcript, env } = setup([user('把标题改大'), ...edit('/p/web/index.html'), said(ended())]);
+  try {
+    const out = run({ session_id: 's-c', transcript_path: transcript }, env);
+    assert.equal(out?.decision, 'block');
+    assert.match(out.reason, /agent-kit#305/);
+    assert.equal(run({ session_id: 's-c', transcript_path: transcript, stop_hook_active: true }, env), null, '补过一次就放行');
+    const logged = fs.readFileSync(path.join(dir, LOG_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    assert.deepEqual(logged.map(l => l.verdict), ['pass:not-needed', 'block:no-change-list'], '原有判断照记，另记一行改动清单');
+    assert.ok(!JSON.stringify(logged).includes('index.html'), '记录里不写文件名');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('改动清单和别的拦截同时命中：并进同一次拦截，原有理由不丢（#305）', () => {
+  const edit = [used('Edit', { file_path: '/p/web/index.html' }, 'u-edit'), result('u-edit')];
+  const { dir, transcript, env } = setup([user('合并吗'), ...edit, said(close('等你决定'))]);
+  try {
+    const out = run({ session_id: 's-d', transcript_path: transcript }, { ...env, AGENT_KIT_NO_LOG: '1' });
+    assert.equal(out?.decision, 'block');
+    assert.match(out.reason, /问你的依据/, '原有的依据检查还在');
+    assert.match(out.reason, /另外：wrapup-guard（agent-kit#305/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const listed = setup([user('合并吗'), ...edit, said(`本轮改动：标题改大，其余没动\n${close('等你决定')}`)]);
+  try {
+    const out = run({ session_id: 's-d', transcript_path: listed.transcript }, { ...listed.env, AGENT_KIT_NO_LOG: '1' });
+    assert.doesNotMatch(out.reason, /#305/, '列了清单就只剩原有的拦截');
+  } finally {
+    fs.rmSync(listed.dir, { recursive: true, force: true });
+  }
+});

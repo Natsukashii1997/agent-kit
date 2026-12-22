@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isEntry, isTurnStart, parseJson } from '../hooks/lib/common.mjs';
 import { callKey, judge, MAX_BYTES } from '../hooks/retry-brake.mjs';
-import { closing, unfinishedClaim } from '../hooks/wrapup-guard.mjs';
+import { closing, editedDrafts, lastTurn, missingChangeList, unfinishedClaim } from '../hooks/wrapup-guard.mjs';
 
 function files(root, since) {
   const out = [];
@@ -110,6 +110,28 @@ export function replayEnded(lines) {
   return stats;
 }
 
+// 改动清单检查（#305）：每一轮结束时按真实钩子的口径（lastTurn 加本轮最后一段文字）判一次。
+// closings = 有收尾状态的轮，edited = 其中改过稿子的，blocked = 改过稿子却没列「本轮改动」的
+export function replayChangeList(lines) {
+  const stats = { closings: 0, edited: 0, blocked: 0 };
+  const check = end => {
+    const turn = lastTurn(lines.slice(0, end));
+    const text = turn?.texts.at(-1) || '';
+    if (!closing(text)) return;
+    stats.closings += 1;
+    if (editedDrafts(turn).length) stats.edited += 1;
+    if (missingChangeList(turn, text)) stats.blocked += 1;
+  };
+  let open = false;
+  lines.forEach((line, i) => {
+    if (!line.includes('"user"') || !isTurnStart(parseJson(line))) return;
+    if (open) check(i);
+    open = true;
+  });
+  if (open) check(lines.length);
+  return stats;
+}
+
 export function main(argv = process.argv.slice(2)) {
   const arg = name => {
     const i = argv.indexOf(name);
@@ -120,6 +142,7 @@ export function main(argv = process.argv.slice(2)) {
   const list = files(root, since);
   const brake = { calls: 0, denied: 0, deniedButSucceeded: 0, byTool: {} };
   const ended = { ended: 0, blocked: 0 };
+  const changeList = { closings: 0, edited: 0, blocked: 0 };
   for (const f of list) {
     let lines;
     try {
@@ -139,8 +162,10 @@ export function main(argv = process.argv.slice(2)) {
     const e = replayEnded(lines);
     ended.ended += e.ended;
     ended.blocked += e.blocked;
+    const c = replayChangeList(lines);
+    for (const k of Object.keys(changeList)) changeList[k] += c[k];
   }
-  return { files: list.length, brake, ended };
+  return { files: list.length, brake, ended, changeList };
 }
 
 if (isEntry(import.meta.url)) {
@@ -149,4 +174,5 @@ if (isEntry(import.meta.url)) {
   console.log(`连败刹车：工具调用 ${r.brake.calls} 次，会拦 ${r.brake.denied} 次，其中实际会成功（误拦）${r.brake.deniedButSucceeded} 次`);
   for (const [k, v] of Object.entries(r.brake.byTool).sort((a, b) => b[1].denied - a[1].denied)) console.log(`  ${k}：拦 ${v.denied}，误拦 ${v.succeeded}`);
   console.log(`收尾检查：〔已结束〕收尾 ${r.ended.ended} 次（每轮最后一条），会拦 ${r.ended.blocked} 次`);
+  console.log(`改动清单：有收尾状态的轮 ${r.changeList.closings} 次，其中改过界面文件、Artifact 或飞书文档的 ${r.changeList.edited} 次，会拦 ${r.changeList.blocked} 次`);
 }
