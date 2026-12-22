@@ -687,3 +687,23 @@
 - 出现过的项目：personal-ai-os（1 次）。
 - 升级：〔体检〕部分升级：磁盘瘦身（disk-slim#45）自动清临时目录第一层 1 天没动、没人在用的 `cdp-`、`puppeteer_dev_chrome_profile-`、`playwright_chromiumdev_profile-` 配置目录；缺口：别的前缀和位置认不出。
 - 触发：`mkdtempSync`、`--user-data-dir`、`userDataDir`
+
+## G-53 隔离起一份打好的应用做验证，只换数据目录，别家的配置照样被它改掉（2026-11-22 提升）
+
+- 现象：用 `XXX_DATA_DIR=<临时目录>` 另起一份打好的应用来验证，它会把别家工具的登记改成指向自己（动手前读代码发现，没真的改坏）。
+- 根因：别家配置的路径从 `$HOME` 推出来，换数据目录管不到启动时的「修复登记」。
+- 正确做法：连主目录一起换：`env -i HOME=<空文件夹> PATH=/usr/bin:/bin <主程序>`；启动前后比对登记文件的校验值；只按自己记下的进程号停（G-32）。
+- 来源：postpane L-64（证据见归档）
+- 出现过的项目：postpane（1 次）。
+- 升级：〔提醒〕未升级：只有关键词提醒。
+- 触发：`/[A-Z_]*DATA_DIR=\S+[^\n]{0,120}\.app\/Contents\/MacOS\//`
+
+## G-54 浏览器插件的接口替身按想象写，测试全绿、真实 Chrome 对不上（2026-11-24 提升）
+
+- 现象：`chrome.*` 替身每轮全绿，真实浏览器里却走不通，例如标签页回收后换了编号。
+- 根因：替身照「我以为 Chrome 会怎样」写，没有一条测试在真实浏览器里加载过插件。
+- 正确做法：先用 Playwright 加 `--load-extension` 在真实 Chromium 里实测，再写替身；顶替网站用本机服务器加 `--host-resolver-rules`，不用 `context.route`；没实测的标「未实测」。
+- 来源：postpane L-69（证据见归档）
+- 出现过的项目：postpane（2 次）。
+- 升级：〔提醒〕未升级：只有关键词提醒；postpane 的 `chromium.test.mjs` 只管本项目。
+- 触发：`/(globalThis|window)\.chrome\s*=/`、`/const chrome\s*=\s*\{/`、`/--load-extension/`

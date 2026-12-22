@@ -53,7 +53,8 @@ const examples = {
   'G-34':'class FakeRuntime','G-35':'runtime.sendMessage','G-36':'prompt-textarea','G-37':'cghidEventTap',
   'G-38':'resolvingSymlinksInPath','G-39':'allocatedSize','G-40':'验红','G-41':'trashItem(at: target)',
   'G-42':'ps eww','G-43':'ou_999bbb','G-44':'@font-face','G-45':'spawnSync(bin, args, { cwd })',
-  'G-46':'core.hooksPath','G-50':'ProcessType','G-51':'--append-system-prompt-file','G-52':'userDataDir'
+  'G-46':'core.hooksPath','G-50':'ProcessType','G-51':'--append-system-prompt-file','G-52':'userDataDir',
+  'G-53':'APP_DATA_DIR=/tmp/x /Applications/Demo.app/Contents/MacOS/Demo','G-54':'globalThis.chrome = {}'
 };
 test('真实卡片经工具输入送到提醒出口。文档编辑不触发，提醒不放行也不拒绝', () => {
   assert.deepEqual(Object.keys(examples).sort(), active.map(c => c.id).sort());
