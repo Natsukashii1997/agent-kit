@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntry, stateDir } from '../hooks/lib/common.mjs';
+import { gateCommand, MOUNTS, probe } from './co-driver.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ORGANIZE = 'session-organize-once/session_organize_once.py';
@@ -27,6 +28,7 @@ const TIMEOUT_SEC = 10;
 // guard-git 合并前要读 PR、在本地重算改动（agent-kit#210），给足时间：超时等于放行
 const GUARD_TIMEOUT_SEC = 30;
 const ORGANIZE_TIMEOUT_SEC = 5;
+const CO_DRIVER_TIMEOUT_SEC = 20; // 领航要读会话记录和中间稿；超时等于放行
 export const ORGANIZE_LEGACY_DIR = home => path.join(home, '.claude', 'hooks', 'session-organize-once');
 // 已经拆掉的 hook（#314，2026-12-23）。设置改了，开着的会话会自己重读；还没读到的那一小段时间里仍按旧命令跑，
 // 而 python3 找不到脚本时退出码是 2，在 UserPromptSubmit 上等于拦住用户的消息。所以副本里给这几个路径各留一个空文件（退出 0、不输出）。
@@ -136,7 +138,7 @@ export function ourHookGroups(tool, node = stableNode(), base = KIT) {
 // Claude Code 各事件挂的 hook。Codex 只有 PreToolUse 的 guard-git 和 lessons-remind（ourHookGroups）
 export function ourClaudeEvents(node = stableNode(), base = KIT, python = stablePython()) {
   const cmd = file => ({ type: 'command', command: `"${node}" "${path.join(base, 'hooks', file)}"`, timeout: TIMEOUT_SEC });
-  return {
+  const events = {
     PreToolUse: ourHookGroups('claude', node, base),
     // skill 调用日志（Codex 没有 Skill 工具，由 my-skills 月度体检读会话记录补）
     PostToolUse: [{ matcher: 'Skill', hooks: [cmd('skill-usage.mjs')] }],
@@ -146,6 +148,10 @@ export function ourClaudeEvents(node = stableNode(), base = KIT, python = stable
     // 收尾检查：〔已结束〕却自认没做完、改过稿子没列改动清单，另记代你定的账
     Stop: [{ hooks: [cmd('wrapup-guard.mjs')] }],
   };
+  // 领航员（#315）：登记过步骤单的 skill，AI 不能跳步，该停给本人看的必须停。没有领航任务的会话，gate.sh 看一眼标记就退出。
+  // 撤回：删掉这一行重装
+  for (const [event, matcher, at] of MOUNTS) (events[event] ||= []).push({ ...(matcher && { matcher }), hooks: [{ type: 'command', command: gateCommand(node, base, at), timeout: CO_DRIVER_TIMEOUT_SEC }] });
+  return events;
 }
 
 // 去掉某个事件下已有的 agent-kit hook（别人的 hook 原样保留），再按需加上新的
@@ -234,6 +240,8 @@ export function selfTest(base = KIT, node = process.execPath, python = stablePyt
   });
   fs.rmSync(tmp, { recursive: true, force: true });
   if (o.status !== 0 || String(o.stdout).trim() !== '{}') problems.push(`首轮整理钩子跑不起来（${python}，退出码 ${o.status}，${o.stderr || o.stdout}）`);
+  const c = probe((at, state) => gateCommand(node, base, at, state));
+  if (c) problems.push(`领航员：${c}`);
   problems.push(...gitHooksSelfTest(base, node));
   return problems;
 }
@@ -573,7 +581,7 @@ function install(argv, home, env) {
       console.error(`自检没通过，什么都没改：\n- ${problems.join('\n- ')}`);
       return 1;
     }
-    plan.push('自检通过：guard-git 拦下了强推 main，lessons-remind 对写 plist 给出了 G-05 提醒，skill-usage 能跑，bash-precheck 拦下了 rm 变量加通配符，wrapup-guard 拦下了写着「未验证」的〔已结束〕，首轮整理钩子用 Python 跑通，共用 git 钩子拦下了没写「同类：」的修复提交、规则检查抓到了截取 ISO 时间。');
+    plan.push('自检通过：guard-git 拦下了强推 main，lessons-remind 对写 plist 给出了 G-05 提醒，skill-usage 能跑，bash-precheck 拦下了 rm 变量加通配符，wrapup-guard 拦下了写着「未验证」的〔已结束〕，首轮整理钩子用 Python 跑通，领航员给出第 1 步并拦下了提前写的网页，共用 git 钩子拦下了没写「同类：」的修复提交、规则检查抓到了截取 ISO 时间。');
     plan.push(`hook 脚本和 LESSONS.md 复制到 ${runtime}，设置里指向那里；共用 git 钩子复制到 ${path.join(runtime, 'git-hooks')}，各仓库 scripts/hooks/ 的转发找的是这里。`);
   }
 
@@ -619,7 +627,7 @@ function install(argv, home, env) {
     } else {
       const n = key => nextManifest.claude[key].filter(r => !(before.permissions?.[key] || []).includes(r)).length;
       const gone = key => (before.permissions?.[key] || []).filter(r => !(after.permissions?.[key] || []).includes(r)).length;
-      plan.push(`  permissions.deny 新增 ${n('deny')} 条、去掉 ${gone('deny')} 条，permissions.ask 新增 ${n('ask')} 条、去掉 ${gone('ask')} 条（已有的不重复加；去掉的是以前装进去、配置里已删的）；hooks.PreToolUse 放入 guard-git、lessons-remind、bash-precheck，hooks.PostToolUse 放入 skill-usage，hooks.UserPromptSubmit 和 hooks.SessionStart 放入首轮整理，hooks.Stop 放入 wrapup-guard（以前装的 agent-kit hook 先去掉，包括已拆的连败刹车、先复述、思维评审提醒和上下文提醒）`);
+      plan.push(`  permissions.deny 新增 ${n('deny')} 条、去掉 ${gone('deny')} 条，permissions.ask 新增 ${n('ask')} 条、去掉 ${gone('ask')} 条（已有的不重复加；去掉的是以前装进去、配置里已删的）；hooks.PreToolUse 放入 guard-git、lessons-remind、bash-precheck，hooks.PostToolUse 放入 skill-usage，hooks.UserPromptSubmit 和 hooks.SessionStart 放入首轮整理，hooks.Stop 放入 wrapup-guard，领航员挂 ${MOUNTS.length} 处（${[...new Set(MOUNTS.map(([e]) => e))].join('、')}）（以前装的 agent-kit hook 先去掉，包括已拆的连败刹车、先复述、思维评审提醒和上下文提醒）`);
     }
     if (JSON.stringify(before) !== JSON.stringify(after)) writes.push([file, `${JSON.stringify(after, null, 2)}\n`]);
     else plan.push('  没有变化');

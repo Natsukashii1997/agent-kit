@@ -41,7 +41,7 @@ test('装进 PostToolUse：重复安装不叠加；卸载只去掉自己的', ()
   const once = mergeHooks(start, groups, { event: 'PostToolUse', roots: { kit: '/kit' } });
   const twice = mergeHooks(once, groups, { event: 'PostToolUse', roots: { kit: '/kit' } });
   assert.deepEqual(once, twice);
-  assert.equal(once.hooks.PostToolUse.length, 2, '别人的、skill-usage');
+  assert.equal(once.hooks.PostToolUse.length, 4, '别人的、skill-usage、领航员两处（#315）');
   assert.equal(once.hooks.PostToolUse[1].matcher, 'Skill');
   assert.deepEqual(once.hooks.PreToolUse, start.hooks.PreToolUse);
   const removed = mergeHooks(once, [], { remove: true, event: 'PostToolUse', roots: { kit: '/kit' } });

@@ -129,8 +129,8 @@ test('Claude 只剩一处钩子、别的都删了，运行目录也删了：照�
   const dir = stateOf(home);
   const file = path.join(home, '.claude', 'settings.json');
   const s = JSON.parse(fs.readFileSync(file, 'utf8'));
-  s.hooks = { PostToolUse: s.hooks.PostToolUse };
-  assert.equal(s.hooks.PostToolUse.length, 1);
+  s.hooks = { PostToolUse: s.hooks.PostToolUse.slice(0, 1) };
+  assert.match(s.hooks.PostToolUse[0].hooks[0].command, /skill-usage/);
   fs.writeFileSync(file, JSON.stringify(s));
   fs.writeFileSync(path.join(home, '.codex', 'hooks.json'), '{}');
   fs.rmSync(path.join(dir, 'runtime'), { recursive: true });
@@ -236,6 +236,39 @@ test('wrapup-guard（#150）：装好实跑通过；Stop 命令指向别处只�
   original.hooks.Stop[0].hooks[0].command = original.hooks.Stop[0].hooks[0].command.replace(/^"[^"]+"/, '"/no/such/node"');
   fs.writeFileSync(file, JSON.stringify(original));
   assert.equal(byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), 'wrapup-guard 实跑').status, 'fail');
+});
+
+test('领航员（#315）：装好照设置里的命令实跑；少挂一处、换成别的命令都点名；node 路径失效报失败', () => {
+  const home = fakeHome();
+  const dir = stateOf(home);
+  const file = path.join(home, '.claude', 'settings.json');
+  const original = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const check = change => {
+    const s = structuredClone(original);
+    change(s.hooks);
+    fs.writeFileSync(file, JSON.stringify(s));
+    const res = runDoctor({ home, env: {}, dir, run: realRun, config: {} });
+    return { ran: byName(res, '领航员实跑'), mounts: byName(res, 'Claude 权限规则') };
+  };
+  const ok = check(() => {});
+  assert.equal(ok.mounts.status, 'ok', ok.mounts.detail.join('；'));
+  assert.notEqual(ok.ran.status, 'fail', ok.ran.detail.join('；'));
+  assert.match(ok.ran.detail[0], /给出第 1 步，提前写网页被拦下/);
+  assert.ok(!fs.existsSync(path.join(dir, 'co-driver')), '体检的进度落在临时目录，不进真的记录');
+
+  const gate = h => h.command.includes('gate.sh');
+  const missing = check(hooks => (hooks.Stop = hooks.Stop.filter(g => !g.hooks.some(gate))));
+  assert.equal(missing.mounts.status, 'warn');
+  assert.ok(missing.mounts.detail.some(d => d.includes('领航员缺 1 处：Stop stop')), missing.mounts.detail.join('；'));
+  assert.equal(missing.ran, undefined);
+  const forged = check(hooks => hooks.Stop.flatMap(g => g.hooks).filter(gate).forEach(h => (h.command = `true # ${h.command}`)));
+  assert.equal(forged.mounts.status, 'warn', '命令只写在注释里，没被执行，不算装好');
+  const narrowed = check(hooks => (hooks.PreToolUse.find(g => g.hooks.some(gate) && g.matcher !== 'Skill').matcher = 'Bash'));
+  assert.ok(narrowed.mounts.detail.some(d => d.includes('领航员缺 1 处：PreToolUse tool')), '匹配范围被改窄也算缺');
+
+  const dead = check(hooks => Object.values(hooks).flat().flatMap(g => g.hooks).filter(gate).forEach(h => (h.command = h.command.replace(/(gate\.sh") "[^"]+"/, '$1 "/no/such/node"'))));
+  assert.equal(dead.ran.status, 'fail');
+  assert.match(dead.ran.detail[0], /没给出第 1 步/);
 });
 
 test('思维评审分开计数：调用 skill 的会话、发起接力的会话；跨模型审核暂停着就提一句', () => {

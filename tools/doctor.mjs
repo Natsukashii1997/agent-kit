@@ -16,6 +16,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntry, readPause, stateDir } from '../hooks/lib/common.mjs';
 import { inspect } from './global-instructions.mjs';
+import { drift, findSkill, loadRoute } from '../hooks/co-driver/core.mjs';
+import { MOUNTS, probe } from './co-driver.mjs';
 import { isOurHook, RETIRED_HOOKS } from './install.mjs';
 import { HOOK_NAMES } from '../git-hooks/config.mjs';
 
@@ -110,7 +112,15 @@ function checkHooks({ home, run, env, dir }) {
   const wrapupScript = path.join(runtimeHooks, 'wrapup-guard.mjs');
   const wrapupCmd = stopCmds.find(c => /^"[^"]+" "([^"]+)"$/.exec(c)?.[1] === wrapupScript);
   const hasWrapup = Boolean(wrapupCmd);
-  if (!missing.length && hasGuard && hasRemind && hasSkill && hasPrecheck && hasOrganize && organizeConfig && hasWrapup && !retired.length) results.push({ name: 'Claude 权限规则与 hook', status: 'ok', detail: [`${cfg.deny.length} 条拒绝规则${cfg.ask.length ? `、${cfg.ask.length} 条先问规则` : ''}、6 个 hook 都在（首轮整理挂启动和发消息两处），首轮整理的配置在状态目录`] });
+  // 领航员（#315）：几处都要挂上，同样只认安装写进去的那种命令
+  const gate = path.join(runtimeHooks, 'co-driver', 'gate.sh');
+  const gateState = path.join(dir, 'co-driver');
+  const gates = new Map(Object.entries(settings.hooks || {}).flatMap(([event, gs]) => gs.flatMap(g => g.hooks.flatMap(h => {
+    const m = /^sh "([^"]+)" "[^"]+" "([^"]+)" (\w+)$/.exec(h.command || '');
+    return m?.[1] === gate && m[2] === gateState ? [[`${event} ${g.matcher || ''} ${m[3]}`, h.command]] : [];
+  }))));
+  const noGate = MOUNTS.filter(m => !gates.has(m.join(' ')));
+  if (!missing.length && hasGuard && hasRemind && hasSkill && hasPrecheck && hasOrganize && organizeConfig && hasWrapup && !noGate.length && !retired.length) results.push({ name: 'Claude 权限规则与 hook', status: 'ok', detail: [`${cfg.deny.length} 条拒绝规则${cfg.ask.length ? `、${cfg.ask.length} 条先问规则` : ''}、7 个 hook 都在（首轮整理挂启动和发消息两处，领航员挂 ${MOUNTS.length} 处），首轮整理的配置在状态目录`] });
   else
     results.push({
       name: 'Claude 权限规则与 hook',
@@ -122,6 +132,7 @@ function checkHooks({ home, run, env, dir }) {
         ...(!hasSkill ? ['没装 skill-usage（skill 调用日志）'] : []),
         ...(!hasPrecheck ? ['没装 bash-precheck（Bash 预检，防会话卡在没人点的安全检查批准上）'] : []),
         ...(!hasWrapup ? ['没装 wrapup-guard（收尾检查，Stop 钩子），或命令不是「"<node>" "<runtime 副本>/hooks/wrapup-guard.mjs"」'] : []),
+        ...(noGate.length ? [`领航员缺 ${noGate.length} 处：${noGate.map(([e, , at]) => `${e} ${at}`).join('、')}`] : []),
         ...(!hasOrganize ? ['首轮整理钩子没装，或还指向 ~/.claude/hooks 下的旧位置（启动和发消息两处都要指向 runtime 副本）'] : []),
         ...(!organizeConfig ? ['状态目录里没有首轮整理配置 session-organize-once/config.json'] : []),
         ...(retired.length ? [`已拆的 hook 还挂着：${[...new Set(retired)].join('、')}`] : []),
@@ -163,10 +174,10 @@ function checkHooks({ home, run, env, dir }) {
   // 装的是状态目录 runtime/ 里的副本（hook 脚本、LESSONS.md）：仓库里改了 hooks/ 或 LESSONS.md（比如加了新坑的「触发」行），要重装才生效
   const runtime = path.join(dir, 'runtime');
   let stale = [];
-  const files = ['LESSONS.md', ...['hooks', 'git-hooks'].flatMap(d => fs.readdirSync(path.join(KIT, d), { recursive: true }).filter(f => (f.endsWith('.mjs') || f.endsWith('.py') || f === 'pre-push' || f === 'commit-msg' || f.endsWith(`${path.sep}pre-push`) || f.endsWith(`${path.sep}commit-msg`)) && !f.includes('__pycache__')).map(f => path.join(d, f)))];
+  const files = ['LESSONS.md', ...['hooks', 'git-hooks'].flatMap(d => fs.readdirSync(path.join(KIT, d), { recursive: true }).filter(f => (/\.(?:mjs|py|sh|json)$/.test(f) || f === 'pre-push' || f === 'commit-msg' || f.endsWith(`${path.sep}pre-push`) || f.endsWith(`${path.sep}commit-msg`)) && !f.includes('__pycache__')).map(f => path.join(d, f)))];
   // 只要 Claude 或 Codex 的任何一个事件里还有任何一条命令指向 agent-kit 钩子脚本（成对的只剩一处也算），或运行目录还在，就查副本（#181 审查 P2-04）
   // 有意按字符串包含做保守匹配：命令里只是提到脚本路径（注释、echo 的参数）也算装着，最多多报一次副本不一致，不会漏查（#181 审查 P3-04）
-  const kitScripts = files.filter(f => f.endsWith('.mjs') || f.endsWith('.py'));
+  const kitScripts = files.filter(f => /\.(?:mjs|py|sh)$/.test(f));
   const everyCmd = obj => Object.values(obj?.hooks || {}).flatMap(gs => (Array.isArray(gs) ? gs : []).flatMap(g => (g.hooks || []).map(h => h.command || '')));
   const anyKitHook = [...everyCmd(settings), ...everyCmd(codexHooks)].some(c => kitScripts.some(f => c.includes(f)));
   if (anyKitHook || fs.existsSync(runtime)) {
@@ -211,6 +222,20 @@ function checkHooks({ home, run, env, dir }) {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  }
+  // 领航员（#315）：照设置里的命令走两步，进度换到临时目录；顺带看步骤单本人点过头没有、原 skill 后来改过没有
+  if (!noGate.length) {
+    const cmdAt = at => gates.get(MOUNTS.find(m => m[2] === at && m[0] !== 'UserPromptExpansion').join(' '));
+    const bad = probe((at, state) => cmdAt(at).replace(`"${gateState}"`, `"${state}"`), (command, opts) => run('/bin/sh', ['-c', command], opts));
+    const routes = fs.readdirSync(path.join(KIT, 'hooks', 'co-driver', 'routes')).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5));
+    const notes = routes.flatMap(name => {
+      const route = loadRoute(name, { env: {} });
+      const changed = drift(route, findSkill(name, home, home));
+      return [...(route.ready ? [] : [`${name} 的步骤单还没给本人点头，或点头后又改过，没有启用`]), ...(changed.length ? [`${name} 的 ${changed.join('、')} 在步骤单点头之后改过，要复核`] : [])];
+    });
+    results.push(bad
+      ? { name: '领航员实跑', status: 'fail', detail: [bad] }
+      : { name: '领航员实跑', status: notes.length ? 'warn' : 'ok', detail: ['按设置里的命令实跑：调用 report-page 给出第 1 步，提前写网页被拦下', ...notes] });
   }
   // 推送前检查（#76）：在临时仓库里摆出 10-27 的形态，推分支应被拦下
   let leak;

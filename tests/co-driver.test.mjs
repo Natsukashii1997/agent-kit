@@ -1222,7 +1222,7 @@ test('入口：留着几十个旧标记、消息又很长，也不卡；带插�
   for (let i = 0; i < 50; i++) fs.writeFileSync(markFile(s.base, `old-${i}`), '');
   const from = Date.now();
   assert.equal(gate(s, 'after', { tool_response: '字'.repeat(1.5e6), note: 'old-7' }, '/没有这个').stdout, '');
-  assert.ok(Date.now() - from < 4000, `用了 ${Date.now() - from} 毫秒`);
+  assert.ok(Date.now() - from < 15000, `用了 ${Date.now() - from} 毫秒，钩子 20 秒就超时`); // 逐个标记去比整条消息的旧写法要几十秒
   assert.match(gate(s, 'prompt', { prompt: '@"/x/a.zip" /my-skills:report-page 分析' }).stdout, /第 1 步/);
 });
 

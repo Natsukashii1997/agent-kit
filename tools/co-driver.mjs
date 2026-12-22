@@ -3,11 +3,49 @@
 //   node tools/co-driver.mjs show <skill>                   把步骤单印成给本人看的样子（直接从那份 JSON 生成）
 //   node tools/co-driver.mjs approve <skill> --quote "原话"  本人看过、点头之后登记：日期、原话、步骤内容和原 skill 的指纹
 //   node tools/co-driver.mjs status                         正在领航的会话走到第几步
+// 装进设置的几处和实跑自检也在这里，给 install.mjs、doctor.mjs 用
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { clock, drift, fileDigest, findSkill, fold, lineName, loadRoute, places, readLog, routeDigest, routeFile, stepName } from '../hooks/co-driver/core.mjs';
 import { isEntry, stateDir } from '../hooks/lib/common.mjs';
+
+// 会写东西的工具：改文件、跑命令、发布，还有名字里带这些词的连接器
+const WRITERS = 'Bash|Write|Edit|MultiEdit|NotebookEdit|Artifact|mcp__.*(?:write|edit|create|save|move|copy|rename|upload|publish|export|append|update|put|download|process).*';
+// [设置里的事件, 匹配哪些工具或来源, 交给 gate.sh 的时机]
+export const MOUNTS = [
+  ['UserPromptExpansion', '', 'start'],
+  ['UserPromptSubmit', '', 'prompt'],
+  ['SessionStart', 'compact|resume', 'session'],
+  ['PreToolUse', 'Skill', 'start'],
+  ['PreToolUse', `${WRITERS}|AskUserQuestion`, 'tool'],
+  ['PostToolUse', `${WRITERS}|Agent|Task`, 'after'],
+  ['PostToolUse', 'AskUserQuestion', 'asked'],
+  ['Stop', '', 'stop'],
+];
+export const gateCommand = (node, runtime, at, base = path.join(path.dirname(runtime), 'co-driver')) => `sh "${path.join(runtime, 'hooks', 'co-driver', 'gate.sh')}" "${node}" "${base}" ${at}`;
+
+const sh = (command, { input, env }) => {
+  const r = spawnSync('/bin/sh', ['-c', command], { input, encoding: 'utf8', env: { ...process.env, ...env }, timeout: 10000 });
+  return { code: r.status, stdout: r.stdout || '', stderr: r.stderr || (r.error ? String(r.error.message) : '') };
+};
+// 装机自检和体检共用：照给的命令真走两步。调用 skill 要给出第 1 步，这时写成品网页要被拦。
+// 进度和中间稿都落在临时目录。没问题返回空串
+export function probe(commandAt, run = sh) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-codriver-probe-'));
+  const env = { CLAUDE_PROJECT_DIR: tmp, CO_DRIVER_UNAPPROVED: '1', CO_DRIVER_HEADLESS: '1' };
+  const at = (event, input) => run(commandAt(event, path.join(tmp, 'state')), { env, input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'probe', cwd: tmp, ...input }) });
+  const said = r => r.stderr || r.stdout || `退出码 ${r.code}，没有输出`;
+  try {
+    const a = at('start', { tool_name: 'Skill', tool_input: { skill: 'report-page' } });
+    if (a.code !== 0 || !a.stdout.includes('第 1 步')) return `调用 report-page 没给出第 1 步（${said(a)}）`;
+    const b = at('tool', { tool_name: 'Write', tool_input: { file_path: path.join(tmp, 'x.html'), content: '' } });
+    return b.code === 0 && b.stdout.includes('"deny"') ? '' : `第 1 步就能写成品网页，没拦下（${said(b)}）`;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
 
 const CHECKS = f => [
   f.min > 1 && `不少于 ${f.min} 字`,
