@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isTurnStart, parseJson, readBackward, segments, splitHeredocs, stripWrappers, tokenize } from '../lib/common.mjs';
+import { isTurnStart, parseJson, segments, splitHeredocs, stripWrappers, tokenize } from '../lib/common.mjs';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const FIRST = '问题定义';
@@ -221,16 +221,33 @@ export function typedIsOwner(home) {
 
 // ———— 看 AI 的回复 ————
 
+// 会话记录的末尾几兆，够装下一轮的收尾。读到半行的那一行不要
+function tailLines(file, max = 4 * 1024 * 1024) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const { size } = fs.fstatSync(fd);
+    const buf = Buffer.alloc(Math.min(size, max));
+    fs.readSync(fd, buf, 0, buf.length, size - buf.length);
+    return buf.toString('utf8').split('\n').slice(size > max ? 1 : 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // 本轮最后一次真干活之后 AI 说的话。有的会话答完还要调收尾按钮再重发末三行，只看最后一条会以为它没贴稿
 const NOT_WORK = /^mcp__ccd_turn__/;
 export function closing(input) {
   const last = String(input.last_assistant_message || '');
   const texts = [];
   try {
-    const row = line => (/"type":"(?:user|assistant)"/.test(line) ? parseJson(line) : null);
-    const from = rows => rows.findLastIndex(r => isTurnStart(r) || (r?.type === 'assistant' && !r.isSidechain && r.message?.content?.some?.(b => b.type === 'tool_use' && !NOT_WORK.test(b.name))));
-    const rows = readBackward(input.transcript_path, row, r => from(r) >= 0, { chunk: 512 * 1024, maxBytes: 8 * 1024 * 1024 });
-    for (const r of rows.slice(from(rows) + 1)) if (r?.type === 'assistant' && !r.isSidechain) texts.push(...r.message.content.filter(b => b.type === 'text').map(b => b.text));
+    for (const line of tailLines(input.transcript_path).reverse()) {
+      const r = /"type":"(?:user|assistant)"/.test(line) ? parseJson(line) : null;
+      if (isTurnStart(r)) break;
+      if (r?.type !== 'assistant' || r.isSidechain) continue;
+      const blocks = r.message.content;
+      if (blocks.some(b => b.type === 'tool_use' && !NOT_WORK.test(b.name))) break;
+      texts.unshift(...blocks.filter(b => b.type === 'text').map(b => b.text));
+    }
   } catch {}
   return texts.includes(last) ? texts.join('\n\n') : [...texts, last].join('\n\n');
 }
