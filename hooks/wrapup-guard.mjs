@@ -346,15 +346,72 @@ const ARTIFACT_EDIT = 'mcp__claude-artifacts__edit_version';
 const str = v => (typeof v === 'string' ? v : '');
 
 // 命令里真正执行的 lark-cli docs 子命令（+update、+create）：按 shell 拆段分词后看命令本身，
-// 不认 echo / printf 里的文字、heredoc 正文和只看帮助的调用（AK305-P2-02）
-function larkDocsActions(command) {
+// 不认 echo / printf 里的文字、普通 heredoc 正文和只看帮助的调用（AK305-P2-02）。
+// 会被执行的嵌套内容也要看（AK305-P1-03），+update 和 +create 同一口径：
+//   命令替换 $(…) 和反引号（单引号里的不展开，不算）；bash / sh / zsh -c '…' 的那段脚本。
+// 不做完整的 shell 解释：最多嵌套 3 层，eval、管道喂给 shell 的 heredoc、脚本文件里的命令看不到。
+const SHELLS = new Set(['bash', 'sh', 'zsh']);
+
+// 取出命令里会执行的命令替换正文：$(…) 按括号配对，`…` 到下一个反引号；单引号里的原样跳过，$((…)) 是算术不算
+export function substitutions(command) {
+  const out = [];
+  const s = String(command);
+  let single = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (single) {
+      if (ch === "'") single = false;
+      continue;
+    }
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      single = true;
+      continue;
+    }
+    if (ch === '`') {
+      const end = s.indexOf('`', i + 1);
+      if (end < 0) break;
+      out.push(s.slice(i + 1, end));
+      i = end;
+      continue;
+    }
+    if (ch === '$' && s[i + 1] === '(' && s[i + 2] !== '(') {
+      let depth = 1;
+      let j = i + 2;
+      for (; j < s.length && depth > 0; j++) {
+        if (s[j] === '(') depth += 1;
+        else if (s[j] === ')') depth -= 1;
+      }
+      // 整段正文跳过，里面再嵌套的替换由调用方递归处理；括号没配上就取到末尾
+      const end = depth === 0 ? j - 1 : s.length;
+      out.push(s.slice(i + 2, end));
+      i = end;
+    }
+  }
+  return out;
+}
+
+export function larkDocsActions(command, depth = 0) {
   const out = new Set();
-  for (const seg of segments(splitHeredocs(command).text)) {
-    const [cmd = '', group = '', action = '', ...rest] = stripWrappers(tokenize(seg));
-    if (cmd.split('/').pop() !== 'lark-cli' || group !== 'docs') continue;
+  const text = splitHeredocs(String(command)).text;
+  const nested = depth < 3 ? substitutions(text) : [];
+  for (const seg of segments(text)) {
+    const tokens = stripWrappers(tokenize(seg));
+    const [cmd = '', group = '', action = '', ...rest] = tokens;
+    const name = cmd.split('/').pop();
+    if (SHELLS.has(name) && depth < 3) {
+      const i = tokens.findIndex((t, k) => k > 0 && /^-[a-z]*c[a-z]*$/.test(t));
+      if (i > 0 && typeof tokens[i + 1] === 'string') nested.push(tokens[i + 1]);
+      continue;
+    }
+    if (name !== 'lark-cli' || group !== 'docs') continue;
     if (rest.includes('--help') || rest.includes('-h')) continue;
     out.add(action);
   }
+  for (const inner of nested) for (const action of larkDocsActions(inner, depth + 1)) out.add(action);
   return out;
 }
 

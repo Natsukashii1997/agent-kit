@@ -516,3 +516,37 @@ test('改动清单第 1 轮审查返修（#305）：标签要独占行且有内�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('飞书命令在命令替换或嵌套 shell 里执行也要认（AK305-P1-03）', async () => {
+  const { editedDrafts, larkDocsActions, substitutions } = await import('../hooks/wrapup-guard.mjs');
+  const acts = command => [...larkDocsActions(command)].sort();
+  const U = 'lark-cli docs +update --doc abc --mode replace';
+  const C = 'lark-cli docs +create --title t';
+  // 会执行的
+  assert.deepEqual(acts(U), ['+update']);
+  assert.deepEqual(acts(`out=$(${U})`), ['+update'], '命令替换');
+  assert.deepEqual(acts(`out="$(${U})"`), ['+update'], '双引号里的命令替换照样展开');
+  assert.deepEqual(acts(`out=\`${U}\``), ['+update'], '反引号');
+  assert.deepEqual(acts(`bash -c '${U}'`), ['+update'], 'bash -c');
+  assert.deepEqual(acts(`zsh -lc "${U}"`), ['+update'], '合写的 -lc');
+  assert.deepEqual(acts(`echo "$(echo "$(${U})")"`), ['+update'], '嵌套两层');
+  assert.deepEqual(acts(`bash -c 'x=$(${U}); echo $x'`), ['+update'], 'shell 脚本里再套命令替换');
+  assert.deepEqual(acts(`doc=$(${C}); ${U}`), ['+create', '+update'], '新建和更新同一口径');
+  assert.deepEqual(acts(`cd /p && D=abc ${U}`), ['+update']);
+  // 不会执行的
+  assert.deepEqual(acts("printf 'lark-cli docs +update'"), [], '只是打印');
+  assert.deepEqual(acts(`echo '$(${U})'`), [], '单引号里的命令替换不展开');
+  assert.deepEqual(acts(`cat <<EOF\n${U}\nEOF`), [], '普通 heredoc 正文');
+  assert.deepEqual(acts('lark-cli docs +update --help'), [], '只看帮助');
+  assert.deepEqual(acts(`out=$(lark-cli docs +update -h)`), [], '命令替换里只看帮助');
+  assert.deepEqual(acts('echo $((1 + 2))'), [], '算术展开不是命令替换');
+  assert.deepEqual(acts('echo "$(lark-cli docs +fetch'), ['+fetch'], '括号没配上也不抛错');
+  assert.deepEqual(substitutions("a $(b $(c)) 'x $(d)' `e`"), ['b $(c)', 'e']);
+  // 接到钩子的判断上：审查复现的那张表
+  const turnOf = command => lastTurn(lines([snapshot, user('x'), used('Bash', { command }, 'b'), result('b')]));
+  assert.deepEqual(editedDrafts(turnOf(`out=$(${U})`)), ['飞书文档']);
+  assert.deepEqual(editedDrafts(turnOf(`out="$(${U})"`)), ['飞书文档']);
+  assert.deepEqual(editedDrafts(turnOf(`bash -c '${U}'`)), ['飞书文档']);
+  assert.deepEqual(editedDrafts(turnOf(`doc=$(${C}); ${U}`)), [], '本轮新建过就整类不查');
+  assert.deepEqual(editedDrafts(turnOf("printf 'lark-cli docs +update'")), []);
+});
