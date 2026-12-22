@@ -5,24 +5,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RULES } from '../git-hooks/check-rules.mjs';
 import { readConfig } from '../git-hooks/config.mjs';
-import { GLOBAL_RULES_LIMIT, expandShared } from '../tools/global-instructions.mjs';
+import { GLOBAL_RULES_LIMIT, targets } from '../tools/global-instructions.mjs';
 
 // 防臃肿（#209，常浩 2026-12-02「彻底解决只加不减」）里只管 agent-kit 自己的部分。
 // 各仓库共用的预算和准入规则的用例在 check-rules.test.mjs，每周清理清单的在 bloat.test.mjs。
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// 两份全局规则共用一个篇幅上限 GLOBAL_RULES_LIMIT（tools/global-instructions.mjs，怎么算的写在那里）。
-// 这里量仓库里拼装后的版本；含本机个人段的装机版由装机预览和每周清单（tools/bloat.mjs）量。
-const composed = tool => {
-  const rel = tool === 'claude' ? 'global/claude/CLAUDE.md' : 'global/codex/AGENTS.md';
-  const r = expandShared(fs.readFileSync(path.join(KIT, rel), 'utf8'), tool);
-  assert.deepEqual(r.missing, []);
-  return Buffer.byteLength(r.text);
-};
-for (const tool of ['claude', 'codex']) {
-  test(`篇幅上限：拼装后的 ${tool} 全局规则不超过上限`, () => {
-    const limit = GLOBAL_RULES_LIMIT.bytes;
-    const size = composed(tool);
+// 两份全局规则各有一个篇幅上限 GLOBAL_RULES_LIMIT（tools/global-instructions.mjs，怎么定的写在那里）。
+// 这里量仓库版；含本机个人段的装机版由装机预览和每周清单（tools/bloat.mjs）量。
+for (const [tool, { base }] of Object.entries(targets())) {
+  test(`篇幅上限：${tool} 全局规则不超过上限`, () => {
+    const limit = GLOBAL_RULES_LIMIT[tool].bytes;
+    const size = fs.statSync(base).size;
     assert.ok(size <= limit, `${tool} 全局规则 ${size} 字节，超过上限 ${limit}：要加先减，把过期、重复、已由机器强制的内容删掉或合并`);
   });
 }
