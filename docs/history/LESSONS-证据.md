@@ -421,3 +421,28 @@ LESSONS.md 里每条 G-xx 只留卡片；「来源」全文、「升级」的完
 
 - 来源：personal-ai-os 会话写的截图脚本 `cdp.mjs`，在 `~/Library/Application Support/personal-ai-os/evidence/` 下至少 10 份拷贝（2026-12-10、12-11 两天）；第 6 行 `fs.mkdtempSync(path.join(os.tmpdir(),'cdp-'))` 建目录，第 29 行 `close` 只 `ws.close()`、`p.kill()`，10 份里没有一份删目录（`grep rmSync` 无结果）。424 个目录 12-10 16:07 到 12-11 23:11 成批出现，单小时最多 138 个。查实过程见 disk-slim `CURRENT.md` 2026-12-12「第三轮」一节和 disk-slim#45。
 - 升级：〔体检〕部分升级（2026-12-12，常浩回「做 A」：源头补规矩 + 磁盘瘦身兜底清理）。没升〔机检〕：这类脚本多写在项目仓库外的证据目录里，推送前检查看不到。
+
+## G-53（2026-12-22 归档，原文写于 2026-11-22）
+
+- 现象：不想动正在用的那份，就用 `XXX_DATA_DIR=<临时目录>` 另起一份打好的包来验证。这份隔离实例启动时照样读真实 `~/` 下别的工具的配置（插件登记、钩子、MCP 设置），把它们改成指向自己的临时目录；验完关掉，正在用的那份就收不到东西了。
+- 根因：应用的数据目录可以用环境变量换，但别家配置的路径是从 `$HOME` 推出来的（`~/.claude`、`~/.codex` 等）。启动时「修复登记」「认领钩子」这类自动动作，在隔离实例眼里，正在用的那份装在「别的目录」，就会被它改装。
+- 正确做法：隔离验证连主目录一起换：`env -i HOME=<证据目录下的空文件夹> PATH=/usr/bin:/bin:/usr/sbin:/sbin <包里的主程序>`。启动前后各记一次会被改的登记文件的校验值（如 `shasum ~/.claude/plugins/installed_plugins.json`），确认没变；停它只按自己记下的进程号 `kill`，不用 `pkill -f`（G-32）。写明这样只验得了不依赖真实数据和登记的行为。
+- 来源：postpane L-64（2026-11-20；动手前读代码拦下，没有真的改坏；证据 `~/Library/Application Support/postpane/evidence/2026-11-20-486-app-log/iso-run1-postpane.log`，验证前后插件登记校验值都是 `8c45e265e598`）。
+- 出现过的项目：postpane。
+- 升级：〔提醒〕未升级（2026-11-22，agent-kit#119，常浩批）：只有关键词提醒。驿窗把这一步写进了自己的装机 skill（E-24），只算项目内的做法。
+- 触发：`/[A-Z_]*DATA_DIR=\S+[^\n]{0,120}\.app\/Contents\/MacOS\//`
+
+## G-54（2026-12-22 归档，原文写于 2026-11-24）
+
+- 现象：插件测试里的 `chrome.*` 替身每一轮都全绿，审查却一轮轮指出真实浏览器里走不通：被回收的标签页重载后换了编号，按旧编号重载的路径根本走不到；用来判断「页面在不在写」的缓存字段只在加载、换页、切前后台时更新，开始写和写完都不刷新。
+- 根因：替身是照「我以为 Chrome 会怎样」写的（回收后编号不变、`chrome.tabs.get` 对不存在的标签页返回空值），没有一条测试在真实浏览器里加载插件本身；缓存字段有人存、没人读，也就没人发现它不准。
+- 正确做法：
+  - 方案依赖浏览器对标签页做了什么（回收、崩溃、冻结、替换、注入被拒）时，先在真实 Chromium 里加载插件实测，再写替身和实现。做法：Playwright `launchPersistentContext` 加 `--load-extension`，用后台的 `worker.evaluate` 直接调插件自己的函数。
+  - 这类测试里顶替真实网站不要用 Playwright 的 `context.route`：插件自己 `chrome.tabs.create` 开的标签页，第一次加载发生在路由生效之前，会真的连出去。改用本机 HTTPS 服务器加 `--host-resolver-rules=MAP * 127.0.0.1:<端口>`、`--no-proxy-server`（本机有系统代理时不加会被代理接走）、`--ignore-certificate-errors`。
+  - 用一个缓存字段做判断之前，先搜它在哪些时刻被写；存了没人读的字段删掉。
+  - 判断「标签页里还有没有活页面」用 Chrome 自己的说法（如崩溃后 `tabs.get` 给 `status: "unloaded"`），不从报错反推；「注入被拒」只说明这一刻注不进去。
+  - 无头 Chromium 造不出真冻结（CDP `Page.setWebLifecycleState`、`chrome://discards` 的 Freeze 都没让 `tab.frozen` 变真），冻结相关的结论标「未实测」，规则写成不依赖它的具体表现。
+- 来源：postpane L-69（2026-11-22，#507；证据 `~/Library/Application Support/postpane/evidence/2026-11-22-507-tab-revive/real-chromium/`，真实 Chromium 测试 `src/apps/chrome-extension/test/chromium.test.mjs`）。
+- 出现过的项目：postpane（ChatGPT 通道 Chrome 插件，#507、#509 两次审查都在真实 Chromium 里查出替身测不出的问题）。
+- 升级：〔提醒〕未升级（2026-11-24，agent-kit#125，常浩批）：只有关键词提醒。项目内的〔机检〕是 postpane 的 `chromium.test.mjs`（第一条断言「回收后编号会换」，Chrome 改了行为会先红），不算全局机检。
+- 触发：`/(globalThis|window)\.chrome\s*=/`、`/const chrome\s*=\s*\{/`、`/--load-extension/`
