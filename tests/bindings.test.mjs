@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { copyRuntime, main, ourHookGroups, ourPromptGroups, removeRuntimeKeepGitHooks } from '../tools/install.mjs';
+import { copyRuntime, main, ourHookGroups, removeRuntimeKeepGitHooks } from '../tools/install.mjs';
 
 const kit = fileURLToPath(new URL('../', import.meta.url));
 const temp = t => {
@@ -43,25 +43,6 @@ test('装到隔离目录后，Codex 两个命令按配置匹配，普通查看�
   assert.deepEqual(call('apply_patch', patch('notes.md')), [null]);
   assert.equal(fs.readFileSync(path.join(env.CODEX_HOME, 'rules/agent-kit.rules'), 'utf8'),
     fs.readFileSync(path.join(kit, 'config/codex/agent-kit.rules'), 'utf8'));
-});
-
-test('思维提醒只挂发消息时，工具调用不再启动，点名或质疑才提醒，明确不用时静默', t => {
-  const { run, runtime } = temp(t);
-  copyRuntime(runtime, kit);
-  const script = path.join(runtime, 'hooks/thinking-review-nudge.mjs');
-  const count = groups => groups.flatMap(g => g.hooks).filter(h => h.command.includes(script)).length;
-  assert.equal(count(ourHookGroups('claude', process.execPath, runtime)), 0);
-  assert.equal(count(ourPromptGroups('claude', process.execPath, runtime)), 1);
-  const fire = (hook_event_name, prompt, tool_name) => {
-    const r = run(process.execPath, [script], JSON.stringify({ hook_event_name, prompt, tool_name }));
-    assert.equal(r.status, 0, r.stderr);
-    return r.stdout;
-  };
-  for (const tool of ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'ExitPlanMode'])
-    assert.equal(fire('PreToolUse', '先思维评审', tool), '');
-  assert.match(fire('UserPromptSubmit', '先思维评审'), /thinking-review/);
-  assert.match(fire('UserPromptSubmit', '这个方向对吗'), /thinking-review/);
-  assert.equal(fire('UserPromptSubmit', '不用思维评审'), '');
 });
 
 test('整套卸载两次，推送与提交说明检查都能真跑、都仍能拦住不合格输入', t => {

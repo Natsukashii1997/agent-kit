@@ -42,44 +42,34 @@ test('装好、两份指令一致：hook 检查和指令比对都通过', () => 
   assert.equal(byName(res, 'Claude 自动记忆').status, 'info');
 });
 
-test('doctor 按设置原样实跑两处上下文提醒命令并清理体检记录', () => {
-  const home = fakeHome();
-  const dir = stateOf(home);
-  const records = path.join(dir, 'context-handoff', 'state');
-  const result = runDoctor({ home, env: {}, dir, run: realRun, config: {} });
-  const check = byName(result, '上下文提醒实跑');
-  assert.equal(check.status, 'ok', check.detail.join('；'));
-  assert.deepEqual(fs.readdirSync(records), [], '真实记录目录没有留下体检会话记录');
-});
-
-test('doctor 上下文提醒：设置命令中的 Python 路径失效时报 ✗ 并清理临时记录', () => {
+test('Claude 设置里的 hooks 结构坏了：报 ✗，不往下查', () => {
   const home = fakeHome();
   const dir = stateOf(home);
   const file = path.join(home, '.claude', 'settings.json');
   const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
-  for (const event of ['UserPromptSubmit', 'PostToolUse']) {
-    for (const group of settings.hooks[event]) for (const hook of group.hooks) {
-      if (hook.command.includes('context_handoff.py')) hook.command = hook.command.replace(/^"[^"]+"/, '"/no/such/python3"');
-    }
+  for (const [hooks, said] of [[[], /按事件名分组的对象/], [{ Stop: {} }, /hooks\.Stop 必须是数组/], [{ Stop: [{}] }, /hooks\.Stop 必须是数组/]]) {
+    fs.writeFileSync(file, JSON.stringify({ ...settings, hooks }));
+    const check = byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), 'Claude 设置里的 hooks 结构');
+    assert.equal(check.status, 'fail');
+    assert.match(check.detail[0], said);
   }
-  fs.writeFileSync(file, JSON.stringify(settings));
-  const check = byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), '上下文提醒实跑');
-  assert.equal(check.status, 'fail');
-  assert.ok(check.detail.some(d => d.includes('退出码') || d.includes('执行命令失败')));
-  const records = path.join(dir, 'context-handoff', 'state');
-  assert.deepEqual(fs.existsSync(records) ? fs.readdirSync(records) : [], []);
 });
 
-test('doctor 上下文提醒：hooks 结构损坏时报 ✗', () => {
+test('拆掉的 hook 还挂在设置里（#314）：报 ⚠ 并点名，别处的同名脚本不算', () => {
   const home = fakeHome();
   const dir = stateOf(home);
   const file = path.join(home, '.claude', 'settings.json');
   const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
-  settings.hooks = [];
-  fs.writeFileSync(file, JSON.stringify(settings));
-  const check = byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), '上下文提醒实跑');
-  assert.equal(check.status, 'fail');
-  assert.ok(check.detail[0].includes('hooks'));
+  const check = command => {
+    const s = structuredClone(settings);
+    s.hooks.UserPromptSubmit.push({ hooks: [{ type: 'command', command }] });
+    fs.writeFileSync(file, JSON.stringify(s));
+    return byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), 'Claude 权限规则');
+  };
+  const old = check(`"/n" "${path.join(dir, 'runtime', 'hooks', 'restate-guard.mjs')}"`);
+  assert.equal(old.status, 'warn');
+  assert.ok(old.detail.some(d => d.includes('已拆的 hook 还挂着：restate-guard.mjs')), old.detail.join('；'));
+  assert.equal(check('"/n" "/other-project/hooks/restate-guard.mjs"').status, 'ok');
 });
 
 test('没装：报警告', () => {
@@ -119,22 +109,6 @@ test('已装的副本落后于仓库：提示重装', () => {
   assert.ok(r.detail[0].includes('LESSONS.md'));
 });
 
-test('只留上下文提醒钩子、别的都删了：运行目录里的交接卡格式缺了照样报（#181 审查 P2-04 第 2 轮）', () => {
-  const home = fakeHome();
-  const dir = stateOf(home);
-  const file = path.join(home, '.claude', 'settings.json');
-  const s = JSON.parse(fs.readFileSync(file, 'utf8'));
-  for (const ev of Object.keys(s.hooks)) {
-    s.hooks[ev] = s.hooks[ev].map(g => ({ ...g, hooks: g.hooks.filter(h => h.command.includes('context-handoff')) })).filter(g => g.hooks.length);
-    if (!s.hooks[ev].length) delete s.hooks[ev];
-  }
-  fs.writeFileSync(file, JSON.stringify(s));
-  fs.rmSync(path.join(dir, 'runtime', 'hooks', 'context-handoff', '交接卡格式.md'));
-  const r = byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), '已装的 hook 与仓库一致');
-  assert.equal(r?.status, 'warn');
-  assert.ok(r.detail[0].includes('交接卡格式.md'));
-});
-
 test('只剩 Codex 的钩子、Claude 的都删了，运行目录也删了：照样报（#181 审查 P2-04 第 3 轮）', () => {
   const home = fakeHome();
   const dir = stateOf(home);
@@ -148,28 +122,18 @@ test('只剩 Codex 的钩子、Claude 的都删了，运行目录也删了：照
   assert.equal(r?.status, 'warn');
 });
 
-test('Claude 上下文提醒只剩工具调用后一处、别的都删了，运行目录也删了：照样报（#181 审查 P2-04 第 3 轮）', () => {
+test('Claude 只剩一处钩子、别的都删了，运行目录也删了：照样报（#181 审查 P2-04 第 3 轮）', () => {
   const home = fakeHome();
   const dir = stateOf(home);
   const file = path.join(home, '.claude', 'settings.json');
   const s = JSON.parse(fs.readFileSync(file, 'utf8'));
-  s.hooks = { PostToolUse: s.hooks.PostToolUse.map(g => ({ ...g, hooks: g.hooks.filter(h => h.command.includes('context-handoff')) })).filter(g => g.hooks.length) };
+  s.hooks = { PostToolUse: s.hooks.PostToolUse };
   assert.equal(s.hooks.PostToolUse.length, 1);
   fs.writeFileSync(file, JSON.stringify(s));
   fs.writeFileSync(path.join(home, '.codex', 'hooks.json'), '{}');
   fs.rmSync(path.join(dir, 'runtime'), { recursive: true });
   const r = byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), '已装的 hook 与仓库一致');
   assert.equal(r?.status, 'warn');
-});
-
-test('钩子读的 .md（交接卡格式）在运行目录里缺了或过期：也提示重装（#181 审查 P2-04）', () => {
-  const home = fakeHome();
-  const dir = stateOf(home);
-  const fmt = path.join(dir, 'runtime', 'hooks', 'context-handoff', '交接卡格式.md');
-  fs.rmSync(fmt);
-  const r = byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), '已装的 hook 与仓库一致');
-  assert.equal(r.status, 'warn');
-  assert.ok(r.detail[0].includes('交接卡格式.md'));
 });
 
 test('命令行跑一次：存报告，第一行开始时间，最后一行 exit N', () => {
@@ -272,42 +236,31 @@ test('wrapup-guard（#150）：装好实跑通过；Stop 命令指向别处只�
   assert.equal(byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), 'wrapup-guard 实跑').status, 'fail');
 });
 
-test('思维评审三层分开计数：提醒的会话、其中调用 skill 的、其中发起接力的', () => {
+test('思维评审分开计数：调用 skill 的会话、发起接力的会话；跨模型审核暂停着就提一句', () => {
   const home = fakeHome({ installed: false });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-state-'));
   const now = Date.parse('2026-11-07T12:00:00Z');
   const t = h => new Date(now - h * 3600e3).toISOString();
   const jsonl = rows => `${rows.map(r => JSON.stringify(r)).join('\n')}\n`;
-  fs.writeFileSync(path.join(dir, 'thinking-review-nudges.jsonl'), jsonl([
-    { time: t(1), session: 'a', event: 'prompt', signal: 'handoff', nudged: true },
-    { time: t(1), session: 'a', event: 'edit', signal: 'first-edit', nudged: false, skip: 'judged' },
-    { time: t(2), session: 'b', event: 'edit', signal: 'first-edit', nudged: true },
-    { time: t(3), session: 'c', event: 'prompt', signal: 'asked', nudged: true },
-    { time: t(24 * 9), session: 'old', event: 'prompt', signal: 'handoff', nudged: true },
-  ]));
   fs.writeFileSync(path.join(dir, 'skill-usage.jsonl'), jsonl([
     { time: t(1), session: 'a', skill: 'thinking-review' },
     { time: t(3), session: 'c', skill: 'thinking-review' },
     { time: t(3), session: 'd', skill: 'other' },
+    { time: t(24 * 9), session: 'old', skill: 'thinking-review' },
   ]));
   const handoffs = path.join(dir, 'handoffs.json');
   fs.writeFileSync(handoffs, JSON.stringify([
     { title: '思维评审｜x｜y', claudeSession: 'a', createdAt: String(now - 3600e3) },
     { title: '驿窗｜工程审查', claudeSession: 'b', createdAt: String(now - 3600e3) },
   ]));
-  const r = byName(runDoctor({ home, env: { POSTPANE_HANDOFFS: handoffs }, dir, run: realRun, config: {}, now }), '近 7 天思维评审触发');
+  const probe = () => byName(runDoctor({ home, env: { POSTPANE_HANDOFFS: handoffs }, dir, run: realRun, config: {}, now }), '近 7 天思维评审触发');
+  const r = probe();
   assert.equal(r.status, 'info');
-  assert.match(r.detail[0], /钩子提醒 3 个会话（handoff×1、first-edit×1、asked×1）；其中调用了 thinking-review 2 个，发起接力 1 个/);
-  assert.match(r.detail[1], /调用 thinking-review 2 个，发起「思维评审｜」接力 1 个/);
-
-  fs.writeFileSync(path.join(dir, 'thinking-review-nudge.off'), '');
-  const off = byName(runDoctor({ home, env: { POSTPANE_HANDOFFS: handoffs }, dir, run: realRun, config: {}, now }), '近 7 天思维评审触发');
-  assert.match(off.detail[0], /已手动关闭/);
+  assert.deepEqual(r.detail, ['调用 thinking-review 的会话 2 个，发起「思维评审｜」接力 1 个']);
 
   fs.mkdirSync(path.join(dir, 'change-guard'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'change-guard', 'cross-review-paused.json'), '{"since":"2026-11-07T01:00:00.000Z","reason":"额度用完"}');
-  const paused = byName(runDoctor({ home, env: { POSTPANE_HANDOFFS: handoffs }, dir, run: realRun, config: {}, now }), '近 7 天思维评审触发');
-  assert.match(paused.detail[0], /跨模型审核从 2026-11-07T01:00:00.000Z 起暂停（额度用完）/);
+  assert.match(probe().detail[0], /跨模型审核从 2026-11-07T01:00:00.000Z 起暂停（额度用完）/);
 });
 
 test('仓库钩子查真生效（#133）：目录不在、不能执行报 ✗，带钩子没设、旧副本报 ⚠；冻结项目不报副本；旧 worktree 按仓库合成一行', () => {
@@ -784,21 +737,15 @@ test('仓库钩子：查到一半别的会话删掉了自己的 worktree，这�
   assert.match(res7.detail.join('\n'), /kit3：读不出 core\.hooksPath（退出码 \d+），这处没查（查不全）/);
 });
 
-test('旧版思维提醒双挂、Codex 只提脚本名或漏掉 apply_patch，体检报告不一致', () => {
+test('Codex 只提脚本名或漏掉 apply_patch，体检报告不一致', () => {
   const home = fakeHome();
   try {
-    const claude = path.join(home, '.claude/settings.json');
     const codex = path.join(home, '.codex/hooks.json');
-    const a = JSON.parse(fs.readFileSync(claude));
-    a.hooks.PreToolUse.push(a.hooks.UserPromptSubmit.find(g => JSON.stringify(g).includes('thinking-review-nudge.mjs')));
-    fs.writeFileSync(claude, JSON.stringify(a));
     const b = JSON.parse(fs.readFileSync(codex));
     b.hooks.PreToolUse[0].hooks[0].command = 'echo hooks/guard-git.mjs';
     b.hooks.PreToolUse[1].matcher = 'Bash|Edit|Write';
     fs.writeFileSync(codex, JSON.stringify(b));
     const res = runDoctor({ home, env: {}, dir: stateOf(home), run: realRun, config: {} });
-    assert.equal(byName(res, 'Claude 权限规则').status, 'warn');
-    assert.match(byName(res, 'Claude 权限规则').detail.join(' '), /thinking-review-nudge/);
     assert.equal(byName(res, 'Codex hook').status, 'warn');
     assert.match(byName(res, 'Codex hook').detail.join(' '), /guard-git.*lessons-remind/);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
@@ -815,28 +762,4 @@ test('Codex 脚本路径对但解释器不存在时不能报配置健康', t => 
   fs.writeFileSync(cfg, JSON.stringify(parsed));
   const result = runDoctor({ home, env:{}, dir:stateOf(home), run:realRun, config:{} });
   assert.equal(byName(result,'Codex hook').status,'warn');
-});
-
-test('retry-brake 实跑（#309）：装好通过；有关闭开关给 ⚠；node 路径失效报失败；没装不出这一项', () => {
-  const home = fakeHome();
-  const dir = stateOf(home);
-  const probe = () => byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), 'retry-brake 实跑');
-  assert.equal(probe().status, 'ok');
-  assert.ok(!fs.existsSync(path.join(dir, 'retry-brake.jsonl')), '探针不写真实状态目录的记录');
-  fs.writeFileSync(path.join(dir, 'retry-brake.off'), '');
-  const off = probe();
-  assert.equal(off.status, 'warn');
-  assert.ok(off.detail.some(d => d.includes('retry-brake.off')));
-  fs.rmSync(path.join(dir, 'retry-brake.off'));
-  const file = path.join(home, '.claude', 'settings.json');
-  const original = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const swap = edit => {
-    const s = structuredClone(original);
-    for (const g of s.hooks.PreToolUse) for (const h of g.hooks) if (h.command.includes('hooks/retry-brake.mjs')) edit(g, h);
-    fs.writeFileSync(file, JSON.stringify(s));
-  };
-  swap((g, h) => { h.command = h.command.replace(/^"[^"]+"/, '"/nonexistent/node"'); });
-  assert.equal(probe().status, 'fail', 'node 路径失效');
-  swap(g => { g.hooks = g.hooks.filter(h => !h.command.includes('hooks/retry-brake.mjs')); });
-  assert.equal(probe(), undefined, '没装时不出这一项，未装由权限规则那一项报告');
 });

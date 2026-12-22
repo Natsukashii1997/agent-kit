@@ -4,31 +4,18 @@ import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {collect,waitsOf,windowOf,summarize,formatSummary} from '../tools/owner-wait.mjs';
-import {BASIS_KINDS} from '../hooks/wrapup-guard.mjs';
 const win=windowOf({days:1,end:'2026-12-10'});
 const entry=(uuid,type,text,t)=>JSON.stringify({type,timestamp:new Date(win.start+t).toISOString(),uuid,message:{content:[{type:'text',text}]}});
 const line=(why,id='a',t=1)=>entry(id,'assistant','**当前状态**：〔等你操作〕\n**下一步**：回复『验收』。'+why,t);
 const user=entry('b','user','验收',200);
 const sum=(rows)=>summarize(rows,win,win.end);
 const get=(...x)=>sum(waitsOf(x,'demo'));
-test('先看明示类别，验收、授权不因短回复变成可代批',()=>{
-  for (const kind of BASIS_KINDS){
-    const detail=kind==='锁定内容'?'2026-12-02「验收条目」':kind==='品味'?'预览：https://example.invalid/':'具体个人验收动作';
-    const s=get(line('问你的依据：'+kind+'｜'+detail),user);
-    assert.equal(s.evidence.declared[kind],1);
-    assert.equal(s.avoidable.count,0);
-    assert.doesNotMatch(formatSummary(s),/可以不问|常浩花了|自动批准/);
-    assert.equal(s.evidence.answeredByStatus['等你操作'],1);
-  }
-});
-test('有两条、伪类别、空依据、无依据、没有回复各自可辨',()=>{
-  for(const why of ['问你的依据：许可｜权限改动','问你的依据：硬清单｜空','问你的依据：硬清单｜先不要做\n问你的依据：本人操作｜本人验收']){
-    assert.equal(get(line(why),user).evidence.invalid,1);
-  }
-  assert.equal(get(line(''),user).evidence.missing,1);
-  const s=get(line('问你的依据：本人操作｜本人验收'));
-  assert.equal(s.answered.count,0);assert.equal(s.open.count,1);
-  assert.deepEqual(s.evidence.declared,{});
+test('摘要按状态列回复来源，不写成「可以不问」或自动批准；没有回复的算还在等',()=>{
+  const s=get(line(''),user);
+  assert.equal(s.evidence.answeredByStatus['等你操作'],1);
+  assert.doesNotMatch(formatSummary(s),/可以不问|常浩花了|自动批准/);
+  const open=get(line(''));
+  assert.equal(open.answered.count,0);assert.equal(open.open.count,1);
 });
 test('同一轮重发只取最终状态，跨文件冲突不按扫描先后断言',()=>{
   assert.equal(get(line(''),entry('xx','assistant','**当前状态**：〔已结束〕完成',3),user).answered.count,0);
@@ -52,11 +39,11 @@ test('不把负时长、缺标识、失败扫描或损坏的行报成正常空�
     assert.match(formatSummary(summarize(scan.events,win,win.end,scan)),/不完整/);
   }finally{rmSync(x,{recursive:true,force:true})}
 });
-test('明细外无原话。问题框没有字段则不凑原因，只有工具结果能算答复',()=>{
+test('明细外无原话，问答框只有工具结果能算答复',()=>{
   const use=JSON.stringify({type:'assistant',timestamp:new Date(win.start+5),message:{content:[{type:'tool_use',id:'q',name:'AskUserQuestion',input:{questions:[{question:'保密字段',options:[{label:'A'}]}]}}]}});
   const s=get(use,JSON.stringify({type:'user',timestamp:new Date(win.start+1000),message:{content:[{type:'tool_result',tool_use_id:'q'}]},toolUseResult:{answers:{'保密字段':'A'}}}));
   const {rows,...rest}=s;
-  assert.equal(rest.evidence.noField,1);assert.equal(rest.evidence.missing,0);
+  assert.equal(rest.answered.count,1);
   assert.ok(!JSON.stringify(rest).includes('保密字段'));
 });
 test('无成功回答、答非所问或部分缺项的问答框归未知，不能推定本人已答',()=>{
