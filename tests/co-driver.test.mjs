@@ -679,7 +679,9 @@ test('留给别的事的「确认」没用掉之前，中间再说几句也还�
   s.stop(`改好了。${again(1)}`);
   assert.match(s.text(s.say('确认')), /留给了别的事/);
   assert.equal(s.step().yes, 0);
-  s.stop(`发出去了。${again(1)}`);
+  s.stop('发出去了。');
+  assert.match(s.text(s.say('确认')), /没有请他对这一步点头/, '那件办完了，AI 没重新请他，还是分不清');
+  s.stop(again(1));
   assert.match(s.text(s.say('确认')), /第 2／5 步/);
 
   const u = open(t);
@@ -731,6 +733,11 @@ test('同一条里除了请他点头还问了别的：像在答问题的「是�
     q.show('问题定义.md', asked);
     assert.match(q.text(q.say(w)), want, w);
   }
+  const k = open(t);
+  k.start();
+  k.define('研究，做到论证稿', 'report.md');
+  k.show('问题定义.md', `${THREE}\n**下一步**：回复『确认』后我会更新进度表`);
+  assert.match(k.text(k.say('可以')), /第 2／5 步/, '收尾那几行重复一遍，不算另外问事');
 });
 
 test('给他看过之后稿子又改过，这次点头不算', t => {

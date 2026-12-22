@@ -135,7 +135,7 @@ export function fold(events) {
     else if (e.ev === 'refused') Object.assign(st, { asking: st.asking && !st.claimed, refused: true, claimed: false });
     else if (e.ev === 'asking') {
       if (e.on && !st.asking) Object.assign(st, { asked: e.t, from: e.from });
-      Object.assign(st, { asking: e.on, multi: e.multi, ...(e.away && { talked: true, refused: false }) });
+      Object.assign(st, { asking: e.on, multi: e.multi, ...(e.away && { talked: true }) });
     } else if (e.ev === 'prompt') st.blocks = 0;
     else if (e.ev === 'block') st.blocks += 1;
     else if (e.ev === 'told') st.told = e.key;
