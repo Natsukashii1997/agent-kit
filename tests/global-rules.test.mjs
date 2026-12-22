@@ -70,6 +70,7 @@ test('收尾只有「当前状态」一行必写，五个状态词钩子都认�
     for (const w of words) assert.equal(closing(`**当前状态**：〔${w}〕说明`)?.status, w, `${tool}：钩子不认〔${w}〕`);
     for (const gone of ['本次完成', '三问', '问你的依据', 'wrap_up']) assert.ok(!text.includes(gone), `${tool} 还留着「${gone}」`);
   }
+  assert.ok(section(RULES.claude, '收尾').includes('（只是提问的，答完就算）'), 'claude「收尾」缺：只是提问的，答完就算');
 });
 
 test('规则里指向 KIT 的文件和《工程流程》《授权分级》的节都在', () => {
