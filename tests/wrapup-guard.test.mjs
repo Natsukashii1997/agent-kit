@@ -453,3 +453,66 @@ test('改动清单和别的拦截同时命中：并进同一次拦截，原有�
     fs.rmSync(listed.dir, { recursive: true, force: true });
   }
 });
+
+test('改动清单第 1 轮审查返修（#305）：标签要独占行且有内容；同时命中时两段要求能一起执行；异常输入不吃掉原结论', async () => {
+  const { editedDrafts, hasChangeList, changeListReason } = await import('../hooks/wrapup-guard.mjs');
+  // AK305-P1-02
+  assert.equal(hasChangeList('本轮改动：'), false);
+  assert.equal(hasChangeList('**本轮改动：**'), false, '空的加粗标签不算');
+  assert.equal(hasChangeList('**本轮改动**：'), false);
+  assert.equal(hasChangeList('- **本轮改动：** 。'), false, '只有标点不算');
+  assert.equal(hasChangeList('正文里只提到「本轮改动：」这一行。'), false, '不在行首不算');
+  assert.equal(hasChangeList('我会补上本轮改动：标题改大'), false);
+  assert.equal(hasChangeList('**本轮改动**：标题改大'), true);
+  assert.equal(hasChangeList('**本轮改动：** 标题改大'), true);
+  assert.equal(hasChangeList('前文\n- 本轮改动：标题改大，其余没动\n后文'), true, '列表项');
+  assert.equal(hasChangeList('> 1. 本轮改动: 新做，无原稿'), true, '引用、编号、半角冒号');
+  // AK305-P1-01：单独命中保留原行为；同时命中写明顺序，并收回「原样重发」
+  assert.match(changeListReason(['a.tsx']), /把收尾三项原样重发/);
+  const combined = changeListReason(['a.tsx'], { combined: true });
+  assert.match(combined, /先把上面那条要求办完/);
+  assert.match(combined, /以本条为准/);
+  assert.doesNotMatch(combined, /把收尾三项原样重发/);
+  const edit = [used('Edit', { file_path: '/p/A.tsx' }, 'u-edit'), result('u-edit')];
+  const basis = '回复「合并」\n问你的依据：硬清单｜对外发消息，作用在客户群';
+  const cases = [
+    ['依据合格、缺按钮框和清单', said(close('等你决定', basis)), /agent-kit#150/],
+    ['〔已结束〕却写着未验证、缺清单', said('正文\n\n**本次完成**：页面改好了，线上未验证。\n**当前状态**：〔已结束〕都做完了\n**下一步**：本任务已结束，下一步无需任何动作。'), /agent-kit#254/],
+  ];
+  for (const [name, last, original] of cases) {
+    const { dir, transcript, env } = setup([user('改一下'), ...edit, last]);
+    try {
+      const out = run({ session_id: 's-r', transcript_path: transcript }, env);
+      assert.equal(out?.decision, 'block', name);
+      assert.match(out.reason, original, `${name}：原有理由还在`);
+      assert.match(out.reason, /另外：wrapup-guard（agent-kit#305/, name);
+      assert.match(out.reason, /先把上面那条要求办完/, name);
+      assert.match(out.reason, /以本条为准/, name);
+      const verdicts = fs.readFileSync(path.join(dir, LOG_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l).verdict);
+      assert.equal(verdicts.length, 2, `${name}：原有记录一行，改动清单一行`);
+      assert.equal(verdicts[1], 'block:no-change-list', name);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  // AK305-P2-02：飞书命令按 shell 认
+  const turnOf = records => lastTurn(lines([snapshot, user('x'), ...records]));
+  const bash = (command, id) => [used('Bash', { command }, id), result(id)];
+  assert.deepEqual(editedDrafts(turnOf(bash("printf 'lark-cli docs +update'", 'b1'))), [], '只是打印这几个字');
+  assert.deepEqual(editedDrafts(turnOf(bash('cat <<EOF\nlark-cli docs +update --doc abc\nEOF', 'b2'))), [], 'heredoc 正文');
+  assert.deepEqual(editedDrafts(turnOf(bash('lark-cli docs +update --help', 'b3'))), [], '只看帮助');
+  assert.deepEqual(editedDrafts(turnOf([...bash('lark-cli docs +update --doc abc', 'b4'), ...bash('lark-cli docs +create --help', 'b5')])), ['飞书文档'], '看新建的帮助不算新建');
+  assert.deepEqual(editedDrafts(turnOf(bash('cd /p && D=abc lark-cli docs +update --doc "$D"', 'b6'))), ['飞书文档'], '前面有 cd 和环境变量');
+  // AK305-P3-01：不带 slug 的 edit_version 不算新建
+  const EDIT_ARTIFACT = 'mcp__claude-artifacts__edit_version';
+  assert.deepEqual(editedDrafts(turnOf([used(EDIT_ARTIFACT, {}, 'a1'), result('a1'), used(EDIT_ARTIFACT, { slug: 'abc' }, 'a2'), result('a2')])), ['Artifact']);
+  // AK305-P2-03：别的工具带着奇怪的参数，不抛错，原有结论照常返回
+  const odd = { file_path: { toString: 1 }, slug: { toString: 1 }, command: { toString: 1 } };
+  assert.deepEqual(editedDrafts(turnOf([used('mcp__x__y', odd, 'o1'), result('o1'), used('Edit', odd, 'o2'), result('o2'), used('Bash', odd, 'o3'), result('o3')])), []);
+  const { dir, transcript, env } = setup([user('合并吗'), used('Edit', odd, 'o2'), result('o2'), said(close('等你决定'))]);
+  try {
+    assert.match(run({ session_id: 's-o', transcript_path: transcript }, { ...env, AGENT_KIT_NO_LOG: '1' })?.reason, /问你的依据/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -24,13 +24,14 @@
 //   最后一条消息有收尾状态却没有「本轮改动：」这一行，拦一次，让会话逐处列出改了什么、没点名的地方有没有动。
 //   来由：2026-12-08～12-21 复盘里 5 次纠正是改稿时动了没点名的术语、配色、图表，被要求改回；文字规则（已定内容先确认）没被遵守。
 //   不拦：本轮用 Write 新建的文件、本轮新发布的 Artifact（分不清哪个是新建的，本轮有新发布就整类不查）、本轮用 docs +create 新建过飞书文档（同理整类不查）、没有收尾状态的会话。
-//   只查有没有列，不判断清单内容对不对。和别的拦截同时命中时并进同一次拦截的理由里，别的检查照旧。
+//   只查有没有列，不判断清单内容对不对。和别的拦截同时命中时并进同一次拦截的理由里，写明先办完别的那条、重发时只多这一行；
+//   别的检查照旧，新检查出错时原有结论照常返回。飞书命令按 shell 拆段分词认，不认 echo 里的文字和 --help。
 // 用本机规则判断，不调模型、不外发；记录只写时间、会话、状态词、结论，不写正文。
 // 出任何错都静默放行（退出 0、不输出）。状态目录里有 wrapup-guard.off 就整个不查（卸载不删它，重装后仍生效）。
 // AGENT_KIT_NO_LOG=1 不写记录。
 import fs from 'node:fs';
 import path from 'node:path';
-import { isEntry, isTurnStart, parseJson, readStdin, stateDir } from './lib/common.mjs';
+import { isEntry, isTurnStart, parseJson, readStdin, segments, splitHeredocs, stateDir, stripWrappers, tokenize } from './lib/common.mjs';
 
 export const LOG_FILE = 'wrapup-guard.jsonl';
 export const OFF_FILE = 'wrapup-guard.off';
@@ -337,45 +338,77 @@ export function reason(status) {
   ].join('\n');
 }
 
-// 本轮改过的稿子：返回要在理由里点名的东西（界面文件名、「Artifact」），没有就是空数组
+// 本轮改过的稿子：返回要在理由里点名的东西（界面文件名、「Artifact」、「飞书文档」），没有就是空数组
 const UI_FILE = /\.(?:html?|css|scss|less|vue|svelte|[jt]sx)$/i;
 const EDIT_TOOLS = new Set(['Edit', 'MultiEdit']);
-const ARTIFACT_WRITE = /^mcp__claude-artifacts__(?:edit_version|publish_version|publish_files)$/;
-const LARK_UPDATE = /\blark-cli\s+docs\s+\+update\b/;
-const LARK_CREATE = /\blark-cli\s+docs\s+\+create\b/;
-const CHANGE_LIST = /本轮改动\*{0,2}[：:][ \t]*\S/;
+const ARTIFACT_PUBLISH = new Set(['mcp__claude-artifacts__publish_version', 'mcp__claude-artifacts__publish_files']);
+const ARTIFACT_EDIT = 'mcp__claude-artifacts__edit_version';
+const str = v => (typeof v === 'string' ? v : '');
+
+// 命令里真正执行的 lark-cli docs 子命令（+update、+create）：按 shell 拆段分词后看命令本身，
+// 不认 echo / printf 里的文字、heredoc 正文和只看帮助的调用（AK305-P2-02）
+function larkDocsActions(command) {
+  const out = new Set();
+  for (const seg of segments(splitHeredocs(command).text)) {
+    const [cmd = '', group = '', action = '', ...rest] = stripWrappers(tokenize(seg));
+    if (cmd.split('/').pop() !== 'lark-cli' || group !== 'docs') continue;
+    if (rest.includes('--help') || rest.includes('-h')) continue;
+    out.add(action);
+  }
+  return out;
+}
+
 export function editedDrafts(turn) {
   if (!turn) return [];
   const ok = t => turn.results[t.id] && !turn.results[t.id].isError;
   const done = turn.tools.filter(ok);
-  const slug = t => String(t.input?.slug || '').trim();
-  const created = new Set(done.filter(t => t.name === 'Write').map(t => String(t.input?.file_path || '')));
-  const newArtifact = done.some(t => ARTIFACT_WRITE.test(t.name) && !slug(t));
-  const bash = done.filter(t => t.name === 'Bash').map(t => String(t.input?.command || ''));
-  const newDoc = bash.some(c => LARK_CREATE.test(c));
+  const slug = t => str(t.input?.slug).trim();
+  const created = new Set(done.filter(t => t.name === 'Write').map(t => str(t.input?.file_path)).filter(Boolean));
+  // 只有发布工具不带 slug 才是新建；edit_version 一定是改已有的（AK305-P3-01）
+  const newArtifact = done.some(t => ARTIFACT_PUBLISH.has(t.name) && !slug(t));
+  const lark = new Set(done.filter(t => t.name === 'Bash').flatMap(t => [...larkDocsActions(str(t.input?.command))]));
   const out = new Set();
   for (const t of done) {
-    const file = String(t.input?.file_path || '');
-    if (EDIT_TOOLS.has(t.name) && UI_FILE.test(file) && !created.has(file)) out.add(path.basename(file));
-    else if (!newArtifact && ARTIFACT_WRITE.test(t.name) && slug(t)) out.add('Artifact');
+    if (EDIT_TOOLS.has(t.name)) {
+      const file = str(t.input?.file_path);
+      if (UI_FILE.test(file) && !created.has(file)) out.add(path.basename(file));
+    } else if (!newArtifact && (t.name === ARTIFACT_EDIT || ARTIFACT_PUBLISH.has(t.name)) && slug(t)) out.add('Artifact');
   }
-  if (!newDoc && bash.some(c => LARK_UPDATE.test(c))) out.add('飞书文档');
+  if (lark.has('+update') && !lark.has('+create')) out.add('飞书文档');
   return [...out];
+}
+
+// 「本轮改动：」要独占一行开头（前面只能有列表符、引用符、加粗符），标签后面去掉格式符还得有字（AK305-P1-02）：
+// 正文里顺口提到这几个字、只有空标签「**本轮改动：**」都不算列了
+const CHANGE_LABEL = /^[\s>*•·\-–—\d.、)）]*(?:\*\*|__)?本轮改动(?:\*\*|__)?\s*[：:](.*)$/;
+export function hasChangeList(text) {
+  return String(text || '').split('\n').some(line => {
+    const m = CHANGE_LABEL.exec(line);
+    return Boolean(m) && /[^\s*_`~「」『』“”"'：:。.，,；;、\-–—]/.test(m[1]);
+  });
 }
 
 // 有收尾状态、改过稿子、没列「本轮改动：」→ 返回改过的东西；否则 null
 export function missingChangeList(turn, text) {
-  if (!closing(text) || CHANGE_LIST.test(String(text))) return null;
+  if (!closing(text) || hasChangeList(text)) return null;
   const drafts = editedDrafts(turn);
   return drafts.length ? drafts : null;
 }
 
-export function changeListReason(drafts) {
-  return [
-    `wrapup-guard（agent-kit#305，按规则判断，可能误判）：本轮改过 ${drafts.slice(0, 5).join('、')}，收尾里没有「本轮改动：」这一行。`,
-    '在收尾三项前面补一行「本轮改动：」，逐处写改了什么；常浩没点名的文字、配色、布局、图表有没有动也写明，动了的说明原因，没必要动的先改回去。然后把收尾三项原样重发，作为本轮最后一条消息。',
-    '如果这些是本轮新做的东西、不是改已有的稿子（钩子误判），补一行「本轮改动：新做，无原稿」再重发即可。',
+// combined：和别的拦截同时命中。两段提示不能各说各的（AK305-P1-01）：别的拦截要求「原样重发、前后不加别的话」，
+// 或要求先补验、改状态词，这里就得写明先办完那一条，重发时只多这一行
+export function changeListReason(drafts, { combined = false } = {}) {
+  const head = `wrapup-guard（agent-kit#305，按规则判断，可能误判）：本轮改过 ${drafts.slice(0, 5).join('、')}，收尾里没有「本轮改动：」这一行。`;
+  const what = '「本轮改动：」单独一行，逐处写改了什么；常浩没点名的文字、配色、布局、图表有没有动也写明，动了的说明原因，没必要动的先改回去。';
+  const mistaken = '如果这些是本轮新做的东西、不是改已有的稿子（钩子误判），这一行写「本轮改动：新做，无原稿」。';
+  if (combined) return [
+    head,
+    '两件事一起办，顺序是：先把上面那条要求办完（该补验的补验、该改状态词的改状态词、该补按钮框和依据的补上），收尾三项按办完后的实际情况写。',
+    `然后在重发的收尾三项前面加${what}`,
+    '上面那条里写的「原样重发」「前后不加别的话」，在这里以本条为准：重发的消息只允许比原来多「本轮改动：」这一行，以及上面那条要求改的地方，不加别的话。',
+    mistaken,
   ].join('\n');
+  return [head, `在收尾三项前面补${what}然后把收尾三项原样重发，作为本轮最后一条消息。`, mistaken].join('\n');
 }
 
 function log(dir, entry, env) {
@@ -457,10 +490,14 @@ export function run(input, env = process.env) {
   recordLedger(dir, input, ledgerEntries(text), turn?.id ?? null, env);
   if (input.stop_hook_active) return null;
   const base = runBase(input, env, dir, lines, turn, text);
-  const drafts = missingChangeList(turn, text);
+  // 新检查出任何错都不能吃掉原有检查已经得出的结论（AK305-P2-03）
+  let drafts = null;
+  try {
+    drafts = missingChangeList(turn, text);
+  } catch {}
   if (!drafts) return base;
   log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status: closing(text)?.status ?? null, verdict: 'block:no-change-list' }, env);
-  return { decision: 'block', reason: base ? `${base.reason}\n\n另外：${changeListReason(drafts)}` : changeListReason(drafts) };
+  return { decision: 'block', reason: base ? `${base.reason}\n\n另外：${changeListReason(drafts, { combined: true })}` : changeListReason(drafts) };
 }
 
 if (isEntry(import.meta.url)) {
