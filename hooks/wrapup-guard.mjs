@@ -20,12 +20,18 @@
 //   追加进状态目录的 owner-ledger.jsonl，供每天摘要和每周抽样审计用（tools/owner-ledger.mjs）。
 // 〔已结束〕却自认没做完（#254）：最后一条消息状态是〔已结束〕，而「本次完成」里写着「未验证」「没修」「没对比」等，拦一次，
 //   让会话补完或改成实际状态词（见 unfinishedClaim）。
+// 改过稿子却没列改动清单（#305）：本轮成功用 Edit / MultiEdit 改过已有的界面文件（html、css、vue、jsx、tsx 等），改过已发布的 Artifact，或用 lark-cli docs +update 改过飞书文档，
+//   最后一条消息有收尾状态却没有「本轮改动：」这一行，拦一次，让会话逐处列出改了什么、没点名的地方有没有动。
+//   来由：2026-12-08～12-21 复盘里 5 次纠正是改稿时动了没点名的术语、配色、图表，被要求改回；文字规则（已定内容先确认）没被遵守。
+//   不拦：本轮用 Write 新建的文件、本轮新发布的 Artifact（分不清哪个是新建的，本轮有新发布就整类不查）、本轮用 docs +create 新建过飞书文档（同理整类不查）、没有收尾状态的会话。
+//   只查有没有列，不判断清单内容对不对。和别的拦截同时命中时并进同一次拦截的理由里，写明先办完别的那条、重发时只多这一行；
+//   别的检查照旧，新检查出错时原有结论照常返回。飞书命令按 shell 拆段分词认，不认 echo 里的文字和 --help。
 // 用本机规则判断，不调模型、不外发；记录只写时间、会话、状态词、结论，不写正文。
 // 出任何错都静默放行（退出 0、不输出）。状态目录里有 wrapup-guard.off 就整个不查（卸载不删它，重装后仍生效）。
 // AGENT_KIT_NO_LOG=1 不写记录。
 import fs from 'node:fs';
 import path from 'node:path';
-import { isEntry, isTurnStart, parseJson, readStdin, stateDir } from './lib/common.mjs';
+import { isEntry, isTurnStart, parseJson, readStdin, segments, splitHeredocs, stateDir, stripWrappers, tokenize } from './lib/common.mjs';
 
 export const LOG_FILE = 'wrapup-guard.jsonl';
 export const OFF_FILE = 'wrapup-guard.off';
@@ -332,6 +338,136 @@ export function reason(status) {
   ].join('\n');
 }
 
+// 本轮改过的稿子：返回要在理由里点名的东西（界面文件名、「Artifact」、「飞书文档」），没有就是空数组
+const UI_FILE = /\.(?:html?|css|scss|less|vue|svelte|[jt]sx)$/i;
+const EDIT_TOOLS = new Set(['Edit', 'MultiEdit']);
+const ARTIFACT_PUBLISH = new Set(['mcp__claude-artifacts__publish_version', 'mcp__claude-artifacts__publish_files']);
+const ARTIFACT_EDIT = 'mcp__claude-artifacts__edit_version';
+const str = v => (typeof v === 'string' ? v : '');
+
+// 命令里真正执行的 lark-cli docs 子命令（+update、+create）：按 shell 拆段分词后看命令本身，
+// 不认 echo / printf 里的文字、普通 heredoc 正文和只看帮助的调用（AK305-P2-02）。
+// 会被执行的嵌套内容也要看（AK305-P1-03），+update 和 +create 同一口径：
+//   命令替换 $(…) 和反引号（单引号里的不展开，不算）；bash / sh / zsh -c '…' 的那段脚本。
+// 不做完整的 shell 解释：最多嵌套 3 层，eval、管道喂给 shell 的 heredoc、脚本文件里的命令看不到。
+const SHELLS = new Set(['bash', 'sh', 'zsh']);
+
+// 取出命令里会执行的命令替换正文：$(…) 按括号配对，`…` 到下一个反引号；单引号里的原样跳过，$((…)) 是算术不算
+export function substitutions(command) {
+  const out = [];
+  const s = String(command);
+  let single = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (single) {
+      if (ch === "'") single = false;
+      continue;
+    }
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      single = true;
+      continue;
+    }
+    if (ch === '`') {
+      const end = s.indexOf('`', i + 1);
+      if (end < 0) break;
+      out.push(s.slice(i + 1, end));
+      i = end;
+      continue;
+    }
+    if (ch === '$' && s[i + 1] === '(' && s[i + 2] !== '(') {
+      let depth = 1;
+      let j = i + 2;
+      for (; j < s.length && depth > 0; j++) {
+        if (s[j] === '(') depth += 1;
+        else if (s[j] === ')') depth -= 1;
+      }
+      // 整段正文跳过，里面再嵌套的替换由调用方递归处理；括号没配上就取到末尾
+      const end = depth === 0 ? j - 1 : s.length;
+      out.push(s.slice(i + 2, end));
+      i = end;
+    }
+  }
+  return out;
+}
+
+export function larkDocsActions(command, depth = 0) {
+  const out = new Set();
+  const text = splitHeredocs(String(command)).text;
+  const nested = depth < 3 ? substitutions(text) : [];
+  for (const seg of segments(text)) {
+    const tokens = stripWrappers(tokenize(seg));
+    const [cmd = '', group = '', action = '', ...rest] = tokens;
+    const name = cmd.split('/').pop();
+    if (SHELLS.has(name) && depth < 3) {
+      const i = tokens.findIndex((t, k) => k > 0 && /^-[a-z]*c[a-z]*$/.test(t));
+      if (i > 0 && typeof tokens[i + 1] === 'string') nested.push(tokens[i + 1]);
+      continue;
+    }
+    if (name !== 'lark-cli' || group !== 'docs') continue;
+    if (rest.includes('--help') || rest.includes('-h')) continue;
+    out.add(action);
+  }
+  for (const inner of nested) for (const action of larkDocsActions(inner, depth + 1)) out.add(action);
+  return out;
+}
+
+export function editedDrafts(turn) {
+  if (!turn) return [];
+  const ok = t => turn.results[t.id] && !turn.results[t.id].isError;
+  const done = turn.tools.filter(ok);
+  const slug = t => str(t.input?.slug).trim();
+  const created = new Set(done.filter(t => t.name === 'Write').map(t => str(t.input?.file_path)).filter(Boolean));
+  // 只有发布工具不带 slug 才是新建；edit_version 一定是改已有的（AK305-P3-01）
+  const newArtifact = done.some(t => ARTIFACT_PUBLISH.has(t.name) && !slug(t));
+  const lark = new Set(done.filter(t => t.name === 'Bash').flatMap(t => [...larkDocsActions(str(t.input?.command))]));
+  const out = new Set();
+  for (const t of done) {
+    if (EDIT_TOOLS.has(t.name)) {
+      const file = str(t.input?.file_path);
+      if (UI_FILE.test(file) && !created.has(file)) out.add(path.basename(file));
+    } else if (!newArtifact && (t.name === ARTIFACT_EDIT || ARTIFACT_PUBLISH.has(t.name)) && slug(t)) out.add('Artifact');
+  }
+  if (lark.has('+update') && !lark.has('+create')) out.add('飞书文档');
+  return [...out];
+}
+
+// 「本轮改动：」要独占一行开头（前面只能有列表符、引用符、加粗符），标签后面去掉格式符还得有字（AK305-P1-02）：
+// 正文里顺口提到这几个字、只有空标签「**本轮改动：**」都不算列了
+const CHANGE_LABEL = /^[\s>*•·\-–—\d.、)）]*(?:\*\*|__)?本轮改动(?:\*\*|__)?\s*[：:](.*)$/;
+export function hasChangeList(text) {
+  return String(text || '').split('\n').some(line => {
+    const m = CHANGE_LABEL.exec(line);
+    return Boolean(m) && /[^\s*_`~「」『』“”"'：:。.，,；;、\-–—]/.test(m[1]);
+  });
+}
+
+// 有收尾状态、改过稿子、没列「本轮改动：」→ 返回改过的东西；否则 null
+export function missingChangeList(turn, text) {
+  if (!closing(text) || hasChangeList(text)) return null;
+  const drafts = editedDrafts(turn);
+  return drafts.length ? drafts : null;
+}
+
+// combined：和别的拦截同时命中。两段提示不能各说各的（AK305-P1-01）：别的拦截要求「原样重发、前后不加别的话」，
+// 或要求先补验、改状态词，这里就得写明先办完那一条，重发时只多这一行
+export function changeListReason(drafts, { combined = false } = {}) {
+  const head = `wrapup-guard（agent-kit#305，按规则判断，可能误判）：本轮改过 ${drafts.slice(0, 5).join('、')}，收尾里没有「本轮改动：」这一行。`;
+  const what = '「本轮改动：」单独一行，逐处写改了什么；常浩没点名的文字、配色、布局、图表有没有动也写明，动了的说明原因，没必要动的先改回去。';
+  const mistaken = '如果这些是本轮新做的东西、不是改已有的稿子（钩子误判），这一行写「本轮改动：新做，无原稿」。';
+  if (combined) return [
+    head,
+    '两件事一起办，顺序是：先把上面那条要求办完（该补验的补验、该改状态词的改状态词、该补按钮框和依据的补上），收尾三项按办完后的实际情况写。',
+    `然后在重发的收尾三项前面加${what}`,
+    '上面那条里写的「原样重发」「前后不加别的话」，在这里以本条为准：重发的消息只允许比原来多「本轮改动：」这一行，以及上面那条要求改的地方，不加别的话。',
+    mistaken,
+  ].join('\n');
+  return [head, `在收尾三项前面补${what}然后把收尾三项原样重发，作为本轮最后一条消息。`, mistaken].join('\n');
+}
+
 function log(dir, entry, env) {
   if (env.AGENT_KIT_NO_LOG === '1') return;
   try {
@@ -378,17 +514,7 @@ function recordLedger(dir, input, entries, turnId, env) {
   } catch {}
 }
 
-export function run(input, env = process.env) {
-  if (!input) return null;
-  const dir = stateDir(env);
-  if (fs.existsSync(path.join(dir, OFF_FILE))) return null;
-  if (!input.transcript_path || !fs.existsSync(input.transcript_path)) return null;
-  const lines = fs.readFileSync(input.transcript_path, 'utf8').split('\n');
-  const turn = lastTurn(lines);
-  const text = input.last_assistant_message || turn?.texts.at(-1) || '';
-  // 记账在「补过一次就放行」之前：被拦下后改成自己做的那一轮，代你定的行正是写在补发的这条消息里
-  recordLedger(dir, input, ledgerEntries(text), turn?.id ?? null, env);
-  if (input.stop_hook_active) return null;
+function runBase(input, env, dir, lines, turn, text) {
   if (delegatedTest(text)) {
     log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status: closing(text).status, verdict: 'block:test-handoff' }, env);
     return { decision:'block', reason:'下一步似乎把跑测试交给了常浩。请自行补验，缺执行条件写受阻和由哪个环境补验。明确要求本人操作或误判可照原文重发一次。' };
@@ -407,6 +533,28 @@ export function run(input, env = process.env) {
   log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status, verdict: final }, env);
   if (problem !== 'ok') return { decision: 'block', reason: verdict === 'block' ? `${basisReason(status, problem)}\n\n确实属于该问的事时，还要补按钮框：\n${reason(status)}` : basisReason(status, problem) };
   return verdict === 'block' ? { decision: 'block', reason: reason(status) } : null;
+}
+
+export function run(input, env = process.env) {
+  if (!input) return null;
+  const dir = stateDir(env);
+  if (fs.existsSync(path.join(dir, OFF_FILE))) return null;
+  if (!input.transcript_path || !fs.existsSync(input.transcript_path)) return null;
+  const lines = fs.readFileSync(input.transcript_path, 'utf8').split('\n');
+  const turn = lastTurn(lines);
+  const text = input.last_assistant_message || turn?.texts.at(-1) || '';
+  // 记账在「补过一次就放行」之前：被拦下后改成自己做的那一轮，代你定的行正是写在补发的这条消息里
+  recordLedger(dir, input, ledgerEntries(text), turn?.id ?? null, env);
+  if (input.stop_hook_active) return null;
+  const base = runBase(input, env, dir, lines, turn, text);
+  // 新检查出任何错都不能吃掉原有检查已经得出的结论（AK305-P2-03）
+  let drafts = null;
+  try {
+    drafts = missingChangeList(turn, text);
+  } catch {}
+  if (!drafts) return base;
+  log(dir, { ts: new Date().toISOString(), session: input.session_id || null, status: closing(text)?.status ?? null, verdict: 'block:no-change-list' }, env);
+  return { decision: 'block', reason: base ? `${base.reason}\n\n另外：${changeListReason(drafts, { combined: true })}` : changeListReason(drafts) };
 }
 
 if (isEntry(import.meta.url)) {

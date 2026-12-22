@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isEntry, isTurnStart, parseJson } from '../hooks/lib/common.mjs';
 import { callKey, judge, MAX_BYTES } from '../hooks/retry-brake.mjs';
-import { closing, unfinishedClaim } from '../hooks/wrapup-guard.mjs';
+import { closing, editedDrafts, lastTurn, missingChangeList, unfinishedClaim } from '../hooks/wrapup-guard.mjs';
 
 function files(root, since) {
   const out = [];
@@ -110,6 +110,31 @@ export function replayEnded(lines) {
   return stats;
 }
 
+// 改动清单检查（#305）：每一轮结束时用和真实钩子相同的判断函数（lastTurn 加本轮最后一段文字）判一次。
+// closings = 有收尾状态的轮，edited = 其中改过稿子的，blocked = 改过稿子、最终收尾里没有「本轮改动」的。
+// 这是估算，不等于真实拦截次数（AK305-P2-01）：会话记录里认不出 Stop 补发的边界，只能看每轮最后一段文字。
+// 第一次缺清单、被拦后补上的轮，这里算 0（真实拦了 1 次）；第一次列了、因别的拦截重发时丢了的轮，这里算 1（真实没拦）。
+// 真实拦截次数看状态目录 wrapup-guard.jsonl 里 verdict 为 block:no-change-list 的条数。
+export function replayChangeList(lines) {
+  const stats = { closings: 0, edited: 0, blocked: 0 };
+  const check = end => {
+    const turn = lastTurn(lines.slice(0, end));
+    const text = turn?.texts.at(-1) || '';
+    if (!closing(text)) return;
+    stats.closings += 1;
+    if (editedDrafts(turn).length) stats.edited += 1;
+    if (missingChangeList(turn, text)) stats.blocked += 1;
+  };
+  let open = false;
+  lines.forEach((line, i) => {
+    if (!line.includes('"user"') || !isTurnStart(parseJson(line))) return;
+    if (open) check(i);
+    open = true;
+  });
+  if (open) check(lines.length);
+  return stats;
+}
+
 export function main(argv = process.argv.slice(2)) {
   const arg = name => {
     const i = argv.indexOf(name);
@@ -120,6 +145,7 @@ export function main(argv = process.argv.slice(2)) {
   const list = files(root, since);
   const brake = { calls: 0, denied: 0, deniedButSucceeded: 0, byTool: {} };
   const ended = { ended: 0, blocked: 0 };
+  const changeList = { closings: 0, edited: 0, blocked: 0 };
   for (const f of list) {
     let lines;
     try {
@@ -139,8 +165,10 @@ export function main(argv = process.argv.slice(2)) {
     const e = replayEnded(lines);
     ended.ended += e.ended;
     ended.blocked += e.blocked;
+    const c = replayChangeList(lines);
+    for (const k of Object.keys(changeList)) changeList[k] += c[k];
   }
-  return { files: list.length, brake, ended };
+  return { files: list.length, brake, ended, changeList };
 }
 
 if (isEntry(import.meta.url)) {
@@ -149,4 +177,5 @@ if (isEntry(import.meta.url)) {
   console.log(`连败刹车：工具调用 ${r.brake.calls} 次，会拦 ${r.brake.denied} 次，其中实际会成功（误拦）${r.brake.deniedButSucceeded} 次`);
   for (const [k, v] of Object.entries(r.brake.byTool).sort((a, b) => b[1].denied - a[1].denied)) console.log(`  ${k}：拦 ${v.denied}，误拦 ${v.succeeded}`);
   console.log(`收尾检查：〔已结束〕收尾 ${r.ended.ended} 次（每轮最后一条），会拦 ${r.ended.blocked} 次`);
+  console.log(`改动清单（估算，按每轮最终收尾算，真实拦截次数看 wrapup-guard.jsonl）：有收尾状态的轮 ${r.changeList.closings} 次，其中改过界面文件、Artifact 或飞书文档的 ${r.changeList.edited} 次，最终收尾没列清单的 ${r.changeList.blocked} 次`);
 }
