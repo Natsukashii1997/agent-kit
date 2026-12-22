@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { runDoctor } from '../tools/doctor.mjs';
 import { build, summarizeHits } from '../tools/weekly-review.mjs';
 
 // 整份材料的第 9 节默认读本机会话记录（很大，CI 上也没有）：测试一律指到空目录，要测这一节的自己传 sessionsRoot
@@ -18,14 +19,75 @@ test('提醒统计：只算近 7 天，真正提醒和关键词匹配分开写�
     { time: '2026-11-04T10:06:00Z', session: 's1', cwd: '/w/work-desk', ids: ['G-05'], reminded: [] },
     { time: '2026-11-04T11:00:00Z', session: 's2', cwd: '/w/github-center', ids: ['G-18'], reminded: ['G-18'] },
     { time: '2026-10-01T11:00:00Z', session: 's0', cwd: '/w/old', ids: ['G-01'], reminded: ['G-01'] },
+    { time: 'not a date', session: 'invalid', ids: ['G-98'], reminded: ['G-98'] },
+    { time: '2026-11-06T11:00:00Z', session: 'future', ids: ['G-99'], reminded: ['G-99'] },
   ];
-  const out = summarizeHits(rows.map(r => JSON.stringify(r)).join('\n') + '\nnot json\n', now, { 'G-05': 'launchd 读不了文稿' });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-hits-'));
+  fs.writeFileSync(path.join(dir, 'lessons-hits.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\nnot json\n');
+  const out = summarizeHits(now, { 'G-05': 'launchd 读不了文稿' }, dir);
   assert.equal(out[0], '一共提醒 3 次，2 个会话，平均每会话 1.5 条。同一会话同一条只提醒一次；匹配是关键词比对上的次数，常见词会被放大。');
   assert.equal(out[2], '| 坑 | 提醒次数（会话数） | 匹配次数 | 项目 |');
   assert.equal(out[4], '| G-18  | 2（2） | 2 | work-desk、github-center |');
   assert.equal(out[5], '| G-05 launchd 读不了文稿 | 1（1） | 3 | work-desk |');
   assert.ok(!out.join('\n').includes('G-01'));
-  assert.deepEqual(summarizeHits('', now), ['近 7 天没有命中（或 hook 还没装）。']);
+  assert.ok(!out.join('\n').includes('G-98'));
+  assert.ok(!out.join('\n').includes('G-99'));
+  assert.deepEqual(summarizeHits(now, {}, fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-empty-'))), ['近 7 天没有命中（或 hook 还没装）。']);
+});
+
+test('提醒统计：切点在近 7 天内时主数只算重装后，并给出重装前对照', () => {
+  const now = Date.parse('2026-11-05T12:00:00Z');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-cut-'));
+  fs.writeFileSync(path.join(dir, 'install-manifest.json'), JSON.stringify({ remindChangedAt: '2026-11-03T12:00:00Z' }));
+  fs.writeFileSync(path.join(dir, 'lessons-hits.jsonl'), [
+    { time: '2026-11-02T12:00:00Z', session: 'old', cwd: '/w/old-project', ids: ['G-01'], reminded: ['G-01'] },
+    { time: '2026-11-04T12:00:00Z', session: 'new-1', cwd: '/w/alpha', ids: ['G-03'], reminded: ['G-03'] },
+    { time: '2026-11-05T11:00:00Z', session: 'new-2', cwd: '/w/beta', ids: ['G-03'], reminded: ['G-03'] },
+  ].map(row => JSON.stringify(row)).join('\n'));
+  const out = summarizeHits(now, {}, dir);
+  assert.equal(out[0], '提醒规则 11-03 20:00 重装后（2.0 天）：一共提醒 2 次，2 个会话，平均每会话 1.0 条。同一会话同一条只提醒一次；匹配是关键词比对上的次数，常见词会被放大。');
+  assert.equal(out[1], '重装前（同一窗口里的 5.0 天，旧规则）：平均每会话 1.0 条，只作对照');
+  assert.equal(out[5], '| G-03  | 2（2） | 2 | alpha、beta |');
+  assert.ok(!out.join('\n').includes('G-01'));
+});
+
+test('提醒统计：切点在 7 天窗口外时不切，输出沿用原有文字', () => {
+  const now = Date.parse('2026-11-05T12:00:00Z');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-old-cut-'));
+  fs.writeFileSync(path.join(dir, 'install-manifest.json'), JSON.stringify({ remindChangedAt: '2026-10-27T11:00:00Z' }));
+  fs.writeFileSync(path.join(dir, 'lessons-hits.jsonl'), JSON.stringify({ time: '2026-11-04T10:00:00Z', session: 's1', cwd: '/w/a', ids: ['G-05'], reminded: ['G-05'] }));
+  const out = summarizeHits(now, {}, dir);
+  assert.equal(out[0], '一共提醒 1 次，1 个会话，平均每会话 1.0 条。同一会话同一条只提醒一次；匹配是关键词比对上的次数，常见词会被放大。');
+  assert.ok(!out.join('\n').includes('重装'));
+});
+
+test('提醒统计：没有安装记录时不切，输出沿用原有文字', () => {
+  const now = Date.parse('2026-11-05T12:00:00Z');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-no-manifest-'));
+  fs.writeFileSync(path.join(dir, 'lessons-hits.jsonl'), JSON.stringify({ time: '2026-11-04T10:00:00Z', session: 's1', cwd: '/w/a', ids: ['G-05'], reminded: ['G-05'] }));
+  const out = summarizeHits(now, {}, dir);
+  assert.equal(out[0], '一共提醒 1 次，1 个会话，平均每会话 1.0 条。同一会话同一条只提醒一次；匹配是关键词比对上的次数，常见词会被放大。');
+  assert.ok(!out.join('\n').includes('重装'));
+});
+
+test('提醒统计：doctor 与每周整理对同一状态目录、同一时刻给出相同主数', () => {
+  const now = Date.parse('2026-11-05T12:00:00Z');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-shared-'));
+  fs.writeFileSync(path.join(dir, 'install-manifest.json'), JSON.stringify({ remindChangedAt: '2026-11-03T12:00:00Z' }));
+  fs.writeFileSync(path.join(dir, 'lessons-hits.jsonl'), [
+    { time: '2026-11-02T12:00:00Z', session: 'old', ids: ['G-01'], reminded: ['G-01'] },
+    { time: '2026-11-04T12:00:00Z', session: 'new-1', ids: ['G-03'], reminded: ['G-03'] },
+    { time: '2026-11-05T11:00:00Z', session: 'new-2', ids: ['G-03'], reminded: ['G-03'] },
+  ].map(row => JSON.stringify(row)).join('\n'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-doctor-home-'));
+  const doctor = runDoctor({ home, env: {}, dir, now, config: {}, run: () => ({ code: 1, stdout: '', stderr: '' }) })
+    .find(row => row.name === '近 7 天坑提醒');
+  const weekly = summarizeHits(now, {}, dir);
+  const doctorMain = doctor.detail[0].match(/一共提醒 (\d+) 次，(\d+) 个会话/);
+  const weeklyMain = weekly[0].match(/一共提醒 (\d+) 次，(\d+) 个会话/);
+  assert.ok(doctorMain);
+  assert.ok(weeklyMain);
+  assert.deepEqual(weeklyMain.slice(1), doctorMain.slice(1));
 });
 
 test('生成整份材料', () => {
