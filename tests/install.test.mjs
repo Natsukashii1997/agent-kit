@@ -282,6 +282,53 @@ test('Python 换成不随版本变的入口', async () => {
   assert.throws(() => stablePython(() => false), /请安装 Python/);
 });
 
+// 起真实子进程跑安装器，核对退出码和报错原文；python: false 时预加载一段代码，让 Python 3 的几个固定入口「不存在」
+function runInstaller(args, home, state, { python = true } = {}) {
+  const preload = `import fs from 'node:fs';
+const real = fs.existsSync;
+fs.existsSync = p => (/\\/bin\\/python3$/.test(String(p)) ? false : real(p));`;
+  const env = { ...process.env, HOME: home, AGENT_KIT_STATE_DIR: state };
+  delete env.CODEX_HOME;
+  return spawnSync(process.execPath, [...(python ? [] : ['--import', `data:text/javascript,${encodeURIComponent(preload)}`]), path.join(import.meta.dirname, '..', 'tools', 'install.mjs'), ...args], { encoding: 'utf8', env });
+}
+
+test('没有 Python 3 固定入口：卸载照样完成并删干净，安装照旧报错、什么都不写（#109）', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-nopy-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const state = path.join(home, 'state');
+  const claude = path.join(home, '.claude', 'settings.json');
+  const codex = path.join(home, '.codex', 'hooks.json');
+  const mine = { model: 'x', permissions: { deny: ['Bash(my-own:*)'] }, hooks: { PostToolUse: [{ matcher: '', hooks: [{ type: 'command', command: 'other.sh' }] }] } };
+  const mineCodex = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'theirs.sh' }] }] } };
+  for (const [file, value] of [[claude, mine], [codex, mineCodex]]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(value));
+  }
+  const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+
+  const refused = runInstaller(['--apply', '--allow-any-branch'], home, state, { python: false });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /安装中断：找不到 Python 3 的固定入口/);
+  assert.deepEqual([read(claude), read(codex)], [mine, mineCodex], '安装报错时设置没改');
+  assert.ok(!fs.existsSync(path.join(state, 'runtime')), '安装报错时没拷运行目录');
+
+  const installed = runInstaller(['--apply', '--allow-any-branch'], home, state);
+  assert.equal(installed.status, 0, `准备环境时安装失败：${installed.stderr}`);
+  assert.notDeepEqual(read(claude), mine);
+
+  const preview = runInstaller(['--uninstall'], home, state, { python: false });
+  const removed = runInstaller(['--uninstall', '--apply'], home, state, { python: false });
+  assert.deepEqual([preview.status, removed.status], [0, 0], `预览：${preview.stderr}\n卸载：${removed.stderr}`);
+  assert.deepEqual(read(claude), mine, 'Claude 设置回到装之前，只剩你自己的');
+  assert.deepEqual(read(codex), mineCodex, 'Codex 设置回到装之前');
+  assert.ok(!fs.existsSync(path.join(home, '.codex', 'rules', 'agent-kit.rules')), 'Codex 规则文件删掉');
+  assert.ok(!fs.existsSync(path.join(state, 'install-manifest.json')), '安装记录删掉');
+  const runtime = path.join(state, 'runtime');
+  assert.deepEqual(fs.readdirSync(runtime).sort(), ['git-hooks', 'hooks'], '运行目录只留 git 钩子和它依赖的共用模块');
+  assert.deepEqual(fs.readdirSync(path.join(runtime, 'hooks')), ['lib']);
+  assert.deepEqual(fs.readdirSync(path.join(runtime, 'hooks', 'lib')), ['common.mjs']);
+});
+
 test('isOurHook 按规范化后的脚本位置识别，不认别处同名脚本', () => {
   const state = path.join(os.tmpdir(), 'doctor-state');
   const script = path.join(state, 'runtime', 'hooks', 'guard-git.mjs');
