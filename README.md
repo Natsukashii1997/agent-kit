@@ -24,7 +24,7 @@ Claude 和 Codex 跨项目共用的协作底座：各项目里换个项目也成
 ## 怎么接入
 
 - 2026-12-12 起两份全局规则不再写指向这里的那一段（agent-kit#272 消融后退出全局）；排障前搜 LESSONS.md，由 `hooks/lessons-remind.mjs` 按关键词提醒。
-- 两份全局指令本身也在这里：`global/` 是仓库版，改动走 PR；2026-12-23 起两份各写各的，`global/shared/` 只留两份都引用的电脑版细则；各节为什么这样定见 `global/来由.md`（不装机）；个人上下文段留在本机状态目录 `personal/`，由 `tools/global-instructions.mjs` 拼装安装。详见 [docs/机器执行层.md](docs/机器执行层.md)。
+- 两份全局指令本身也在这里：`global/` 是仓库版，改动走 PR；2026-12-23 起两份各写各的，`global/shared/` 只留两份都引用的电脑版细则和一份旧条文存底；各节为什么这样定见 `global/来由.md`（不装机）；个人上下文段留在本机状态目录 `personal/`，由 `tools/global-instructions.mjs` 拼装安装。详见 [docs/机器执行层.md](docs/机器执行层.md)。
 
 ## 怎么进化
 
