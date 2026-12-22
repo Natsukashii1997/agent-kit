@@ -17,8 +17,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { isEntry, parseJson, readStdin } from '../lib/common.mjs';
 import {
-  append, asksOwner, checkStep, clock, closing, commandIn, coverage, drift, earlyFiles, extraQuestions, filesOf, finalProblems, findSkill, fold, hasReceipt, HERE, isLast,
-  lineName, loadRoute, lockedWhy, markFile, missingLines, places, productLocked, pushesSkip, readLog, readReply, readText, receipt, SHOWN_AT, speaker,
+  append, asksMore, asksNod, asksOther, asksOwner, checkStep, clock, closing, commandIn, coverage, drift, earlyFiles, filesOf, finalProblems, findSkill, fold, hasReceipt, HERE, isLast,
+  lineName, loadRoute, lockedWhy, markFile, missingLines, misusesConfirm, places, productLocked, pushesSkip, readLog, readReply, readText, receipt, SHOWN_AT, speaker,
   stepName, typedIsOwner, writeTargets,
 } from './core.mjs';
 
@@ -26,7 +26,16 @@ const MAX_BLOCKS = 3;
 const MANUAL_MAX = 8000; // 钩子一次最多给 AI 一万字符，手册太长就让它自己读
 const THREE_WAYS = '结尾写明三种回法：回『确认』就往下走；回『后面不用停』就一路做完；回『别管流程』就关掉领航；要改直接说。真有要他选的事，稿子里先按你推荐的写好，再在结尾列出来问，这样他回『确认』或『都按推荐』就不用再改；没有就不问。不要推荐『后面不用停』和『别管流程』。';
 const PASTE = '先用两三句说清这一步定了什么、最该看哪一处，再把文件内容原样贴进回复。不改写、不缩写，直接贴，不放进代码框。';
+// 重新请他点头时原样写的一句。程序照这句认，写法一变就分不清他的「确认」是在答哪件
+const askAgain = st => `领航停在第 ${st.i + 1} 步「${stepName(st)}」，稿子没改，往下走就回『确认』。`;
 const quote = (s, n = 40) => (s.length > n ? `${s.slice(0, n)}…` : s).replace(/\s+/g, ' ');
+
+// 直接提醒本人。桌面应用里 systemMessage 显不显示还没验过，所以能给 AI 带话的时机，让它再转告一遍（收尾时带不了话）
+const relay = text => `把这句原样告诉本人：${text}`;
+const tell = (d, text) => ({
+  systemMessage: text,
+  ...(d?.hook_event_name && d.hook_event_name !== 'Stop' && { hookSpecificOutput: { hookEventName: d.hook_event_name, additionalContext: relay(text) } }),
+});
 
 function session(event, d, { base, env, home }) {
   const sid = d.session_id;
@@ -41,7 +50,8 @@ function session(event, d, { base, env, home }) {
     const st = c.state();
     if (st.blocks >= MAX_BLOCKS) return { systemMessage: `领航提醒：${st.skill} 停在第 ${st.i + 1} 步「${stepName(st)}」，还没走完。回『继续』让它接着做。` };
     c.log({ ev: 'block', why: reason.slice(0, 80) });
-    return { decision: 'block', reason };
+    const last = st.blocks === MAX_BLOCKS - 1 ? `\n这是第 ${MAX_BLOCKS} 次，再停就不拦了。做不下去的，在答复里照实写停在第 ${st.i + 1} 步「${stepName(st)}」、卡在哪。` : '';
+    return { decision: 'block', reason: reason + last };
   };
   return c;
 }
@@ -111,8 +121,8 @@ function start(c) {
     if (d.agent_id || events.slice(events.findLastIndex(e => e.ev === 'start') + 1).every(e => e.ev === 'prompt')) return null;
     return c.say(`${live.skill} 的领航还在进行：第 ${live.i + 1} 步「${stepName(live)}」，接着做这一步。本人想另起一份，先请他回『别管流程』关掉这份，再重新打命令。`);
   }
-  if (!route.ready) return { systemMessage: `${name} 的领航步骤单还没给本人点头，或者点头之后又改过，这次没有启用。` };
-  if (d.agent_id) return { systemMessage: `${name} 是在子 agent 里调用的，没法停下来给本人看，领航没有启动。` };
+  if (!route.ready) return tell(d, `${name} 的领航步骤单还没给本人点头，或者点头之后又改过，这次没有启用。`);
+  if (d.agent_id) return tell(d, `${name} 是在子 agent 里调用的，没法停下来给本人看，领航没有启动。`);
 
   const root = env.CLAUDE_PROJECT_DIR || d.cwd;
   const now = new Date();
@@ -130,14 +140,16 @@ function start(c) {
   for (const f of fs.readdirSync(running)) if (now - fs.statSync(path.join(running, f)).mtimeMs > 30 * 86400000) fs.rmSync(path.join(running, f), { force: true });
   fs.writeFileSync(markFile(c.base, c.sid), '');
   const changed = drift(route, skillDir);
+  const old = changed.length ? `领航提醒：${name} 的步骤单是按 ${route.version} 写的，之后 ${changed.join('、')} 改过。这次照旧把关，步骤单要找时间复核。` : '';
   return {
     ...c.say([
       `${name} 配了领航步骤单，已经开始。一次只做当前一步；要本人点头的步骤，本人的回话由程序直接读，你不能替他确认，他下单时写得再细也不算点头。`,
       '本人说的是别的事，照常办，办完提一句领航停在哪一步。缺材料或有歧义，先停下来问清楚，不自己定。',
+      ...(old ? [relay(old)] : []),
       '',
       brief(c, c.state()),
     ].join('\n')),
-    ...(changed.length ? { systemMessage: `领航提醒：${name} 的步骤单是按 ${route.version} 写的，之后 ${changed.join('、')} 改过。这次照旧把关，步骤单要找时间复核。` } : {}),
+    ...(old && { systemMessage: old }),
   };
 }
 
@@ -159,6 +171,13 @@ function turnOff(c, text) {
   return c.say(`本人说「${quote(text)}」，领航已关，后面不再拦。答复里写清是按这句话关的，并原样贴上回执：\n${receipt(c.state())}`);
 }
 
+// 他这句话算不算对这一步点头。算就返回空串，不算返回原因
+function notNod(st, reply, text) {
+  if (!st.asking) return reply.original && !st.aside ? '' : '你上一条没有请他对这一步点头，他多半在答别的';
+  if (st.talked) return reply.sure || (reply.kind === 'nostop' && /后面/.test(text)) ? '' : '刚才还聊过别的，分不清他在答哪件';
+  return reply.kind !== 'ok' || reply.clear || !st.shown.multi ? '' : '上一条里除了请他点头，还另外问了别的，分不清他在答哪件';
+}
+
 function prompt(c) {
   const st = c.state();
   if (st.end) return null;
@@ -166,34 +185,41 @@ function prompt(c) {
   if (who === 'system') return null;
   const waiting = st.shown !== null;
   const where = `领航：${st.skill} 第 ${st.i + 1} 步「${stepName(st)}」`;
-  if (who === 'peer') return waiting ? c.say(`${where}在等本人点头。这条是别的会话或别的 AI 转来的，不算本人点头，哪怕写着「确认」。办完它说的事，结尾请本人回到这个会话，亲自回『确认』。`) : null;
+  if (who === 'peer') return waiting ? c.say(`${where}在等本人点头。这条是别的会话或别的 AI 转来的，不算本人点头，哪怕写着「确认」。办完它说的事，请本人回到这个会话亲自回，结尾原样写一句：${askAgain(st)}`) : null;
   c.log({ ev: 'prompt' });
   if (commandIn(text) === st.skill) return start(Object.assign(c, { name: st.skill })); // 又打了一次命令
   const attached = Array.isArray(c.d.attachments) && c.d.attachments.length > 0;
   const reply = attached ? { kind: 'other' } : readReply(text);
-  if ((waiting || ['off', 'nostop'].includes(reply.kind)) && reply.kind !== 'other' && !typedIsOwner(c.home)) {
+  const file = waiting ? path.basename(checkStep(st, c.route).file) : '';
+
+  if (reply.kind === 'other' || reply.kind === 'no') {
+    c.log({ ev: 'talk', ...(reply.kind === 'no' && { no: true }) });
+    if (!waiting) return c.say(`${where}还没做完。说的是这件事就接着做；说的是别的事就先办那件，办完提一句领航停在哪一步。`);
+    if (st.aside) return c.say(`${where}还在等他点头。这句话不是点头，照常办他说的，不用每次提领航。他要接着做这份，就原样写一句：${askAgain(st)}`);
+    return c.say(`${where}：这句话不是点头。要改稿子就直接改「${file}」，不用先问能不能改，改完把内容原样贴给他看；说的是别的事就先办那件，这一步继续等。稿子没动的话，结尾原样写一句：${askAgain(st)}`);
+  }
+  if ((waiting || reply.kind !== 'ok') && !typedIsOwner(c.home)) {
     return c.say(`${where}：驿窗「以我的身份发送」开着或读不出来，分不清这句是不是本人打的，先不算。用应用内问答框问他，问题写明是第 ${st.i + 1} 步「${stepName(st)}」能不能往下走，选项写『确认』『要改』『后面不用停』『别管流程』。`);
   }
-
   if (reply.kind === 'off') return turnOff(c, text);
+
   if (!waiting) {
-    if (reply.kind === 'nostop' && st.seen) {
+    // 他正在说别的事：「到这里就行」「直接做完」说的是那件；「后面不用停」是领航自己的说法，照认
+    const about = st.aside && !/后面不用停/.test(text);
+    if (reply.kind === 'enough' && !about) return turnOff(c, text);
+    if (reply.kind === 'nostop' && !about) {
+      if (!st.seen) return c.say(`${where}。本人说了不用停，但他还没看过任何内容。这一步照样停一次给他看，看过之后他再这么说，就一路做完。\n${brief(c, st)}`);
       c.log({ ev: 'nostop', quote: quote(text) });
       return c.say(`本人说后面不用停。中间稿一份不能少，照样一步一步做。\n${brief(c, c.state())}`);
     }
-    if (reply.kind === 'nostop') return c.say(`${where}。本人说了不用停，但他还没看过任何内容。这一步照样停一次给他看，看过之后他再这么说，就一路做完。\n${brief(c, st)}`);
-    if (reply.kind === 'other') c.log({ ev: 'talk' });
-    return c.say(`${where}还没做完${reply.kind === 'ok' ? '，也还没给本人看过内容，这句话不算对它点头' : ''}。说的是这件事就接着做；说的是别的事就先办那件，办完提一句领航停在哪一步。`);
+    if (st.aside && reply.clear) c.log({ ev: 'back' }); // 「继续」「确认」这类话是催这份活，回到这一步
+    return c.say(`${where}还没做完，也还没给本人看过这一步的内容，这句话不算对它点头。说的是这件事就接着做；说的是别的事就先办那件，办完提一句领航停在哪一步。`);
   }
+  const why = notNod(st, reply, text);
+  if (why) return c.say(`${where}：${why}，「${quote(text)}」不算对它点头。先照这句话办。稿子要跟着改就改完重新贴给他看；不用改就原样写一句：${askAgain(st)}`);
+  if (reply.kind === 'enough') return turnOff(c, text);
   const check = checkStep(st, c.route);
-  if (reply.kind === 'other') {
-    c.log({ ev: 'talk' });
-    return c.say(`${where}：这句话不是点头。要改就改「${path.basename(check.file)}」，把改完的内容原样贴给他看；说的是别的事就先办那件，这一步继续等。${THREE_WAYS}`);
-  }
-  if (!check.ok || check.digest !== st.shown.digest) return c.say(`${where}：本人点头了，但「${path.basename(check.file)}」在给他看过之后又改过，不算。把现在的内容原样贴给他，再请他回一次。`);
-  if (reply.kind === 'ok' && !reply.sure && (st.talked || (st.shown.multi && !reply.clear))) {
-    return c.say(`${where}：${st.talked ? '刚才还聊过别的' : '上一条里除了请他点头，还另外问了别的'}，分不清「${quote(text)}」是在答哪件。先照这句话办；内容要跟着改就改完重新贴给他看，不用改就请他回『确认』。`);
-  }
+  if (!check.ok || check.digest !== st.shown.digest) return c.say(`${where}：本人点头了，但「${file}」在给他看过之后又改过，不算。把现在的内容原样贴给他，再请他回一次。`);
   return confirm(c, text, reply);
 }
 
@@ -234,7 +260,7 @@ function tool(c) {
   if (d.tool_name === 'AskUserQuestion') {
     const check = checkStep(st, c.route);
     const wants = /确认|往下走|可以吗|行吗|点头/.test(JSON.stringify(input));
-    if (c.route.steps[stepName(st)].pause && !st.nostop && !st.shown && (check.ok || wants)) return deny('请本人点头不用弹窗，他在弹窗里看不到全文。把文件内容原样贴进回复，再结束本轮');
+    if (c.route.steps[stepName(st)].pause && !st.nostop && !st.shown && !st.aside && (check.ok || wants)) return deny('请本人点头不用弹窗，他在弹窗里看不到全文。把文件内容原样贴进回复，再结束本轮');
     return null;
   }
   const own = p => p.startsWith(`${c.base}${path.sep}`) || p.startsWith(HERE);
@@ -284,7 +310,7 @@ function handIn(c, m) {
     c.unmark();
     return null;
   }
-  if (st.blocks === 0) return c.block(`交付时要把回执原样贴出来，不能改写。保留你刚才的答复，在里面加上：\n${receipt(st)}`);
+  if (st.blocks === 0) return c.block(`交付时要把回执原样贴出来，不能改写。补发一小段就行，前面的答复不用重发：\n${receipt(st)}`);
   c.log({ ev: 'receipt', by: 'program' });
   c.unmark();
   return { systemMessage: receipt(st) };
@@ -298,22 +324,31 @@ function stop(c) {
   const m = closing(c.d);
   if (st.end === 'finished') return handIn(c, m);
   if (st.end) return null;
-  if (pushesSkip(last)) return c.block('不要劝本人关掉后面的确认。推荐只能写『确认』，或者写你认为该改的地方。把答复重写一遍，要贴的内容照样贴全。');
+  if (pushesSkip(last)) return c.block('不要劝本人关掉后面的确认。补发一小段更正就行，推荐写『确认』或你认为该改的地方；稿子贴过的不用重贴。');
   const step = c.route.steps[stepName(st)];
   const name = `第 ${st.i + 1} 步「${stepName(st)}」`;
   if (p.show) {
-    if (st.shown?.digest === p.check.digest) return null; // 已经给他看过，正等他回话
     const text = readText(p.check.file);
-    if (coverage(text, m) < SHOWN_AT) return c.block(`${name}要给本人看的是「${path.basename(p.check.file)}」的原文，回复里没有贴全，或者改写过。${PASTE}${isLast(st) ? '' : THREE_WAYS}`);
+    const pasted = coverage(text, m) >= SHOWN_AT;
+    // 已经给他看过，正等他回话。每次都看一眼：这条里请他回『确认』，为的是不是这一步。聊过别的之后整份重贴的，按重新给他看一次算
+    if (st.shown?.digest === p.check.digest && !(st.talked && pasted)) {
+      const on = st.talked ? asksNod(st, m) : st.asking && !asksOther(st, last);
+      if (on !== st.asking) c.log({ ev: 'asking', on });
+      return null;
+    }
+    if (!pasted && st.aside && !st.shown) return null; // 稿子刚写好他就问起别的，先答他，贴稿等回到这一步
+    if (!pasted) return c.block(`${name}要给本人看的是「${path.basename(p.check.file)}」的原文，回复里没有贴全，或者改写过。${PASTE}${isLast(st) ? '' : THREE_WAYS}`);
     const missing = missingLines(p.check.plan ? text : '', m);
-    if (missing.length) return c.block(`开头三行要原样给本人看到，回复里缺：${missing.join('　')}。补上再收尾。`);
-    c.log({ ev: 'shown', step: stepName(st), digest: p.check.digest, multi: extraQuestions(text, m).length > 0 });
+    if (missing.length) return c.block(`开头三行要原样给本人看到，回复里缺：${missing.join('　')}。补发一小段写上就行，稿子不用重贴。`);
+    if (!isLast(st) && misusesConfirm(st, last)) return c.block('回『确认』只能表示照这份稿子往下走，你把它用在了别的事上，或者写成确认后再改稿子。该改的先改进稿子再贴；拿不准的，稿子按你推荐的写好，在结尾列出来问；别的事换个说法问。稿子没动就不用重贴，补发一小段，写明三种回法就行。');
+    c.log({ ev: 'shown', step: stepName(st), digest: p.check.digest, multi: asksMore(st, text, m) });
     if (st.open) return { systemMessage: `领航提醒：这次的做法不在 ${st.skill} 的步骤单上。回『确认』之后领航就结束，后面没人把关。` };
     if (!isLast(st)) return null;
     c.log({ ev: 'end', how: 'finished' });
     return handIn(c, m);
   }
-  if (st.aside || c.d.background_tasks?.length) return null; // 他插进来问别的事，或者后台还在跑
+  // 他插进来问别的事，后台还在跑，或者定了时间回来接着看：不拦
+  if (st.aside || c.d.background_tasks?.length || c.d.session_crons?.some(x => !x.recurring)) return null;
   if (p.moved) return c.block(`前面的齐了，还没做完，接着做。\n${brief(c, st)}`); // 后台或子 agent 写完的，下一步还没告诉过它
   const file = path.basename(p.check.file);
   if (step.pause && !st.nostop && !p.check.started && /确认/.test(last)) return c.block(`${name}还没写进文件，这时候请本人确认不算数。先写「${file}」，再把内容原样贴进回复。`);
@@ -327,7 +362,7 @@ function stop(c) {
 function resume(c) {
   const st = c.state();
   if (st.end) return st.end === 'finished' ? c.say(finishText(st)) : null;
-  const wait = st.shown ? `\n内容已经给本人看过，正在等他点头。他还没回『确认』就不要往下做。` : '';
+  const wait = (st.shown ? `\n内容已经给本人看过，正在等他点头，他没回就不要往下做。要再请他一次，原样写一句：${askAgain(st)}` : '') + (st.aside ? '\n本人最近在说别的事，先接着办那件。' : '');
   return c.say(`会话压缩或重开过，领航还在进行。走法：${lineName(st)}。${wait}\n${brief(c, st)}`);
 }
 
@@ -344,7 +379,7 @@ export function handle(event, d, { base, env = process.env, home = env.HOME || o
   c.route = st && loadRoute(st.skill, { env });
   if (!st || !c.route || !fs.existsSync(st.dir)) {
     c.unmark();
-    return { systemMessage: `领航提醒：${st ? '中间稿文件夹或步骤单' : '进度记录'}不见了，这次后面没人把关。要接着把关，重新打一次命令。` };
+    return tell(d, `领航提醒：${st ? '中间稿文件夹或步骤单' : '进度记录'}不见了，这次后面没人把关。要接着把关，重新打一次命令。`);
   }
   return EVENTS[event](c);
 }
@@ -360,7 +395,7 @@ export function fault(err, d, base) {
     fs.mkdirSync(places(base).fault, { recursive: true });
     fs.appendFileSync(file, `${new Date().toISOString()} ${err?.stack || err}\n`);
   } catch {}
-  return quiet ? null : { systemMessage: `领航程序出错，这一下没人把关：${String(err?.message || err).slice(0, 160)}` };
+  return quiet ? null : tell(d, `领航程序出错，这一下没人把关：${String(err?.message || err).slice(0, 160)}`);
 }
 
 if (isEntry(import.meta.url)) {

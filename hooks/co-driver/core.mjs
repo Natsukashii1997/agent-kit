@@ -88,7 +88,7 @@ export function fold(events) {
   const st = {
     skill: s.skill, root: s.root, dir: s.dir, skillDir: s.skillDir, transcript: s.transcript, started: s.t, since: s.t,
     label: null, open: false, steps: [FIRST], product: null, keep: [], i: 0,
-    shown: null, talked: false, aside: false, asides: [], seen: false, nostop: null, end: null, receipt: false,
+    shown: null, talked: false, asking: false, aside: false, asides: [], seen: false, nostop: null, end: null, receipt: false,
     blocks: 0, told: '', rows: {}, early: [], notes: [],
   };
   const row = () => (st.rows[st.steps[st.i]] ||= { shown: 0, asks: 0 });
@@ -100,7 +100,7 @@ export function fold(events) {
   const next = t => {
     back(t);
     st.i += 1;
-    Object.assign(st, { was: st.since, since: t, shown: null, talked: false, blocks: 0, told: '' });
+    Object.assign(st, { was: st.since, since: t, shown: null, talked: false, asking: false, blocks: 0, told: '' });
   };
   for (const e of events.slice(from + 1)) {
     if (e.step !== undefined && e.step !== st.steps[st.i]) continue; // 两个钩子同时推进同一步，只算一次
@@ -108,7 +108,7 @@ export function fold(events) {
     else if (e.ev === 'shown') {
       row().shown += 1;
       back(e.t);
-      Object.assign(st, { shown: { digest: e.digest, multi: e.multi }, talked: false, seen: true, blocks: 0 });
+      Object.assign(st, { shown: { digest: e.digest, multi: e.multi }, talked: false, asking: true, seen: true, blocks: 0 });
     } else if (e.ev === 'yes') {
       Object.assign(row(), { quote: e.quote, at: e.t, digest: st.shown?.digest });
       if (e.nostop) st.nostop = e.quote;
@@ -120,9 +120,14 @@ export function fold(events) {
       st.nostop = e.quote;
       st.notes.push(`第 ${st.i + 1} 步时本人回「${e.quote}」，后面不再停`);
     } else if (e.ev === 'talk') {
-      if (!st.aside) st.asides.push([e.t, Infinity]);
-      Object.assign(st, { talked: Boolean(st.shown), aside: true });
+      // 看完稿子只回一句「不同意」，说的还是这一步；其余都当他插进来说别的事
+      if (!st.aside && !(e.no && st.shown)) {
+        st.asides.push([e.t, Infinity]);
+        st.aside = true;
+      }
+      Object.assign(st, { talked: Boolean(st.shown), asking: false });
     } else if (e.ev === 'back') back(e.t);
+    else if (e.ev === 'asking') st.asking = e.on;
     else if (e.ev === 'prompt') st.blocks = 0;
     else if (e.ev === 'block') st.blocks += 1;
     else if (e.ev === 'told') st.told = e.key;
@@ -133,7 +138,7 @@ export function fold(events) {
     } else if (e.ev === 'end') {
       Object.assign(st, { end: e.how, endAt: e.t });
       if (e.quote) st.notes.push(`第 ${st.i + 1} 步时本人回「${e.quote}」，后面没人把关`);
-    } else if (e.ev === 'reopen') Object.assign(st, { i: st.i - 1, since: st.was, end: null }); // 走完之后又改坏了成品，退回最后一步
+    } else if (e.ev === 'reopen') Object.assign(st, { i: st.i - 1, since: st.was, end: null, told: '' }); // 走完之后又改坏了成品，退回最后一步
     else if (e.ev === 'receipt') st.receipt = true;
   }
   return st;
@@ -157,18 +162,23 @@ const PLAIN = words(`
   同意 批准 通过 可以 可以的 可以了 行 好 好的 对 对的 是 是的 ok yes 没问题 没问题了 没意见 没有意见 我没意见 没别的意见了 我没别的意见了
   就这样 就这么办 就这么定 就这么做 就按这个 就按这个来 就按这版 就按这版来 就按这版定 按这个来 按这个做 按这版来 按这版做 按建议来 按建议做 按建议办`);
 const NOSTOP = words('后面不用停 后面都不用停 后面别停 不用停 不用再停 一路做完 一口气做完 直接做完 后面不用等我确认 不用等我确认 后面不用确认');
-const OFF = words('别管流程 先别管流程 不用管流程 不走流程 别走流程 不用走流程 关掉领航 跳过流程 到这里就行 到这就行 做到这就行 后面不用做了');
+const OFF = words('别管流程 先别管流程 不用管流程 不走流程 别走流程 不用走流程 关掉领航 跳过流程');
+const ENOUGH = words('到这里就行 到这就行 做到这就行 后面不用做了'); // 没点名流程，正在说这一步时才算关掉
+const NO = words('不同意 不行 不对 不可以 不好 不是 先别 等等 等一下 先等等 先等一下 别往下走 先别往下走 先不往下走 有问题');
 const POLITE = words('谢谢 谢了 辛苦 辛苦了 嗯 嗯嗯'); // 客气话，单独说不算点头
-const KNOWN = new Map([...SURE.map(w => [w, 'sure']), ...ORIGINAL.map(w => [w, 'sure']), ...ALL.map(w => [w, 'all']), ...GO.map(w => [w, 'go']), ...PLAIN.map(w => [w, 'plain']), ...NOSTOP.map(w => [w, 'nostop']), ...OFF.map(w => [w, 'off']), ...POLITE.map(w => [w, 'polite'])]);
+const KNOWN = new Map([...SURE.map(w => [w, 'sure']), ...ORIGINAL.map(w => [w, 'original']), ...ALL.map(w => [w, 'all']), ...GO.map(w => [w, 'go']), ...PLAIN.map(w => [w, 'plain']), ...NOSTOP.map(w => [w, 'nostop']), ...OFF.map(w => [w, 'off']), ...ENOUGH.map(w => [w, 'enough']), ...NO.map(w => [w, 'no']), ...POLITE.map(w => [w, 'polite'])]);
 
-// 返回 { kind: 'off' | 'nostop' | 'ok' | 'other', sure, clear }。sure：说了「确认」或「按你原来的来」；
-// clear：说了「按推荐」或开工令，稿子本来就按推荐写的，所以顺带问了别的也不会认错。「是」「好」「可以」两样都不是
+// 返回 { kind: 'off' | 'enough' | 'nostop' | 'ok' | 'no' | 'other', original, sure, clear }。
+// original：说了「按你原来的来」，指的就是这份稿子；sure：再加上「确认」；clear：再加上「按推荐」和开工令，
+// 稿子本来就按推荐写的，所以顺带问了别的也不会认错。「是」「好」「可以」三样都不是
 export function readReply(text) {
   const t = String(text || '').normalize('NFKC').replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, '').trim().replace(/^[『「“"](.*)[』」”"]$/s, '$1');
   const kinds = t.split(/[,，。.！!；;、～~\s]+/).filter(Boolean).map(c => KNOWN.get(c.toLowerCase()) || 'unknown');
   const has = k => kinds.includes(k);
-  if (!kinds.length || has('unknown') || kinds.every(k => k === 'polite')) return { kind: 'other', sure: false, clear: false };
-  return { kind: has('off') ? 'off' : has('nostop') ? 'nostop' : 'ok', sure: has('sure'), clear: has('sure') || has('all') || has('go') };
+  if (!kinds.length || has('unknown') || kinds.every(k => k === 'polite')) return { kind: 'other' };
+  const original = has('original');
+  const sure = original || has('sure');
+  return { kind: ['no', 'off', 'enough', 'nostop'].find(has) || 'ok', original, sure, clear: sure || has('all') || has('go') };
 }
 
 // 这条消息是谁说的。owner：本人打的字（含从驿窗侧栏打的）；peer：别的会话或别的 AI 转来的；system：后台通知之类。
@@ -238,12 +248,49 @@ export const coverage = (fileText, reply) => overlap(fileText, reply, 5);
 
 const sentences = s => String(s || '').match(/[^。！!？?；;\n]+[？?]?/g) || [];
 const CHOICE = /(?:请|要|等|由|需要)(?:你|本人)(?:来)?(?:定|选|拍板|决定)|你(?:来)?(?:定|选)一/;
-const isQuestion = s => /[？?]$/.test(s.trim()) || CHOICE.test(s);
+const NO_CHOICE = /(?:没有?|不用|不需要|无需)[^，,]{0,8}(?:定|选|拍板|决定)/; // 「这一步没有另外要你选的事」
+const isQuestion = s => /[？?]$/.test(s.trim()) || (CHOICE.test(s) && !NO_CHOICE.test(s));
 const JUST_CONFIRM = /^[^，,]{0,14}(?:可以|行|对|确认|没问题|同意)(?:吗|么)[？?]$/;
 
 // 贴出来的文件内容之外，还另外问了本人什么。问了，他只回「好」就分不清在答哪件。末尾固定的几行收尾格式不算
 const TAIL = /^[\s*>#-]*(?:当前状态|下一步|本次完成|主线|问你的依据)/;
 export const extraQuestions = (fileText, reply) => sentences(String(reply || '').split('\n').filter(l => !TAIL.test(l)).join('\n')).filter(s => isQuestion(s) && !JUST_CONFIRM.test(s.trim()) && overlap(s, fileText, 4) < 0.6);
+
+// AI 请他回『确认』的每一处，各是为了什么。他回一句「确认」只能算在一件事头上，所以要先看 AI 是在为哪件事要这句话。
+// step：照稿子往下走这一步；other：别的事，或者确认之后再改稿子；vague：看不出来。
+// 只看提出请求的说法（回『确认』、请你确认某事），「你刚才回的『确认』」不算，「推荐回『确认』」只是重复一遍也不算。
+// 用历次试跑里 AI 的 162 处原话对过（2026-12-23）
+const ASKING = /(?:回复?|说|打|答)(?:一?[句次声个下])?\s*:?\s*[*`]*[『「“"'][*`]*确认|(?:请|麻烦|要|等|让|跟|和|需要)你(?:本人|再|来)?确认(?=[^,。;!?\n」』]{2})/;
+const REPEAT = /^\s*(?:我)?(?:推荐|建议)(?:你)?(?:直接)?回复?\s*[『「“"'][^』」”"']*[』」”"']\s*$/;
+const QUOTED = /[『「“"'][*`]*确认/;
+const THEN_CHANGE = /就改|再改|来改|改成|改为|换成|删掉|去掉|加上|补上|调整/;
+const NEXT_STEP = /往下|下一步|进入|第\s*[\d一二三四五六七]+\s*(?:\/\s*\d+\s*)?步|领航|这一步/;
+const DEED = /改|删|换|发(?![现生展])|合并|提交|替换|推送|安装|装上|预约|预订|付款|支付|转发|转给|归档|撤回|下载|上线|部署|新建|创建/;
+const THIS_WORK = /计算|口径|稿|简报|继续|接着|开始/;
+function whyConfirm(st, piece) {
+  if (THEN_CHANGE.test(piece)) return 'other';
+  if (NEXT_STEP.test(piece)) return 'step';
+  if (DEED.test(piece)) return 'other';
+  const names = [...st.steps, ...(st.product ? [path.basename(st.product)] : [])];
+  return THIS_WORK.test(piece) || names.some(n => piece.includes(n)) ? 'step' : 'vague';
+}
+const confirmAsks = (st, reply) => String(reply || '').normalize('NFKC').split('\n')
+  .map(l => l.replace(TAIL, '').replace(/\([^()]*\)/g, ''))
+  // 一句里列几种回法的，从第二种起在逗号处断开；「例会行的话，回『确认』」前半句是条件，不断
+  .flatMap(l => l.split(/[。;!?]|(?<=[』」”"'][^。;!?]*)[,、]\s*(?=(?:或者?|也可以)?\s*回复?\s*[*`]*[『「“"'])|[,、]\s*(?=有?要改)/))
+  .filter(p => ASKING.test(p) && !REPEAT.test(p)).map(p => ({ why: whyConfirm(st, p), quoted: QUOTED.test(p) }));
+
+// 聊过别的之后，AI 有没有重新请他对这一步点头：每一处都得写明是往下走
+export const asksNod = (st, reply) => {
+  const asks = confirmAsks(st, reply);
+  return asks.length > 0 && asks.every(a => a.why === 'step');
+};
+export const asksOther = (st, reply) => confirmAsks(st, reply).some(a => a.why === 'other');
+// 贴稿那条里，除了请他点头还有没有另外问事。「另外需要你确认……」没有问号，也是在问
+export const asksMore = (st, fileText, reply) => extraQuestions(fileText, reply).length > 0
+  || confirmAsks(st, String(reply || '').split('\n').filter(l => overlap(l, fileText, 4) < 0.6).join('\n')).some(a => a.why !== 'step');
+// 明写了回『确认』、为的却不是照稿子往下走
+export const misusesConfirm = (st, reply) => confirmAsks(st, reply).some(a => a.why === 'other' && a.quoted);
 
 // AI 停下来是不是在问本人。「要不要继续」不算：该做的接着做
 const LAZY = /(?:要不要|需要我|是否|要我)[^？?。\n]{0,8}(?:继续|接着|往下)/;
@@ -415,7 +462,7 @@ export function earlyFiles(st, route) {
         try {
           names = fs.readdirSync(d);
         } catch {}
-        const asked = t => st.asides.some(([a, b]) => t >= a && t <= b);
+        const asked = t => st.asides.some(([a, b]) => t >= a - 50 && t <= b + 50); // 文件时间和时钟对不齐，留一点余量
         out.push(...names.filter(n => /\.html?$/i.test(n)).map(n => path.join(d, n)).filter(f => mtime(f) >= st.since && !old(st, f) && !asked(mtime(f))));
       }
     }

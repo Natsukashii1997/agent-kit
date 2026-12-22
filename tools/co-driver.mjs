@@ -35,7 +35,7 @@ function approve(skill, quote, env, home) {
   const route = loadRoute(skill, { env });
   const dir = findSkill(skill, process.cwd(), home);
   if (!route) throw new Error(`没有 ${skill} 的步骤单`);
-  if (!quote) throw new Error('要写本人点头的原话：--quote "……"');
+  if (!quote?.trim()) throw new Error('要写本人点头的原话：--quote "……"');
   if (!dir) throw new Error(`这台机器上没装 ${skill}，记不了它现在的样子`);
   const { ready, ...data } = route;
   const manuals = [...new Set(Object.values(route.steps).map(s => s.manual).filter(Boolean))];
