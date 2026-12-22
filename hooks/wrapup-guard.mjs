@@ -98,17 +98,17 @@ const UNFINISHED = /(?:尚?未经?|还?没有?)验证(?!码)|没验过|(?:尚?�
 // 「本地已验证但线上未验证」要拦，一件事做完不能替另一件事销掉「未验证」（#255 审查 P2-02）
 const RESOLVED = /没有未|无未|不存在未|没有没|已(?:经)?(?:全部|都)?(?:补|修复|修好|修完|验证|验过|通过|处理|关闭)|补齐|补上|补完/;
 const CLAUSE = /[，,]|但是|但|不过|然而|可是|却|仍然|仍|并且|同时|另外|此外|而且/;
-// 说的不是本次交付：带 issue 链接的句子、「代你定」行整句不看；句子里出现「推断」「推测」「顺带」「范围外」之后的部分不看，
-// 前面的照看：「线上未验证，推断没问题」要拦，「推断没问题，未验证」不拦（#314）
-const ISSUE_LINK = /issues\/\d+/;
+// 说的不是本次交付，不看（#314）：「代你定」行、括号里的推断、带 issue 链接的句子、拿「推断」「推测」「顺带发现」「范围外」开头的句子。
+// 这几个词只在当标签用时才算：「根因推断是时区换算，已改，线上未验证」说的就是本次交付，要拦
 const LEDGER_ROW = /^[\s>*•-]*代你定[：:].*$/gm;
-const ASIDE = /推断|推测|顺带|范围外/;
+const ASIDE = /[（(](?:推断|推测|范围外)[^）)]*/g;
+const NOT_OURS = /issues\/\d+|^[\s>*#|•\d.、-]*我?(?:推断|推测|顺带发现|范围外)/;
 const QUOTED_TEXT = /```[\s\S]*?```|`[^`\n]*`|「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/g;
 export function unfinishedClaim(text) {
   if (closing(text)?.status !== '已结束') return null;
-  for (const sentence of String(text).replace(LEDGER_ROW, '').replace(QUOTED_TEXT, '').split(/[。；;！!？?\n]/)) {
-    if (ISSUE_LINK.test(sentence)) continue;
-    for (const clause of sentence.split(ASIDE)[0].split(CLAUSE)) {
+  for (const sentence of String(text).replace(LEDGER_ROW, '').replace(QUOTED_TEXT, '').replace(ASIDE, '').split(/[。；;！!？?\n]/)) {
+    if (NOT_OURS.test(sentence)) continue;
+    for (const clause of sentence.split(CLAUSE)) {
       const m = clause.match(UNFINISHED);
       if (m && !RESOLVED.test(clause)) return m[0];
     }
