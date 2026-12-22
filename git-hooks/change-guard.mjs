@@ -18,7 +18,7 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isEntry, stateDir } from '../hooks/lib/common.mjs';
+import { isEntry, readPause, stateDir } from '../hooks/lib/common.mjs';
 import { DEFAULTS } from './config.mjs';
 
 export const UNTESTED_MIN = 20;
@@ -665,16 +665,19 @@ export function changeDigest(git, base, head, files) {
   return crypto.createHash('sha1').update(diff).digest('hex');
 }
 
-// 审查结论算不算数：要有审查方，且审查方不是写代码的那一家（author 记的是送审时所在的工具；没记的是人在终端里送的）
-export const validVerdict = v => Boolean(v && v.reviewer && v.reviewer !== v.author);
+// 审查结论算不算数：要有审查方，且审查方不是写代码的那一家（author 记的是送审时所在的工具；没记的是人在终端里送的）。
+// 例外（agent-kit#311）：跨模型审核暂停期间，另开的 Claude 审 Claude 写的改动，记录带 pause（那次暂停的开始时间）；readVerdicts 只在同一次暂停还开着时认它
+export const validVerdict = v => Boolean(v && v.reviewer && (v.reviewer !== v.author || (v.pause && v.author === 'claude')));
 
-// 送审结论：verdicts.jsonl 每行一条 { key, verdict: 通过|不通过, reason, reviewer, at, ... }，同一项以最后一条为准
+// 送审结论：verdicts.jsonl 每行一条 { key, verdict: 通过|不通过, reason, reviewer, at, ... }，同一项以最后一条为准。
+// 暂停期间由同一家模型审的（带 pause），暂停一结束就不再算数：没合并的要重新送另一家审
 export function readVerdicts(dir = guardDir()) {
   const map = new Map();
+  const since = readPause(dir)?.since;
   let text = '';
   try { text = fs.readFileSync(path.join(dir, 'verdicts.jsonl'), 'utf8'); } catch { return map; }
   for (const line of text.split('\n')) {
-    try { const v = JSON.parse(line); if (v.key) map.set(v.key, v); } catch {}
+    try { const v = JSON.parse(line); if (v.key && (!v.pause || v.pause === since)) map.set(v.key, v); } catch {}
   }
   return map;
 }
@@ -757,7 +760,7 @@ export function renderBlock(a) {
   lines.push('', '#### 动了原有测试或检查（机器识别，须另一家模型审过）', '');
   if (!a.review.length) lines.push('- 无：没有删改原有测试、断言、测试数据、快照，没有关检查，也没有申明无法测试的改动。');
   for (const r of a.review.slice(0, ITEM_ROWS)) {
-    const v = r.verdict ? `${r.verdict.verdict}（${r.verdict.reviewer}）：${r.verdict.reason}` : '**未审**';
+    const v = r.verdict ? `${r.verdict.verdict}（${r.verdict.reviewer}${r.verdict.pause ? '，同一家模型审，跨模型审核暂停期间' : ''}）：${r.verdict.reason}` : '**未审**';
     lines.push(`- ${code(`${r.file}${r.line ? `:${r.line}` : ''}`)} ${KIND[r.kind]}：${code(r.text.slice(0, 160))} — 审查：${v}`);
   }
   if (a.review.length > ITEM_ROWS) lines.push(`- 另有 ${a.review.length - ITEM_ROWS} 项，见 \`tools/change-review.mjs report\``);

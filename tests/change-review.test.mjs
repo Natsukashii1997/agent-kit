@@ -153,3 +153,77 @@ test('送 Codex 审查默认用 gpt-6.3-astra、high 强度（agent-kit#282、#2
   const args = codexReviewArgs({ out: '/o.md', timeoutMin: 20, dir: '/wt' });
   assert.deepEqual(args, ['--out', '/o.md', '--timeout', '20', '--model', 'gpt-6.3-astra', '--effort', 'high', '/wt', '-']);
 });
+
+const { clearPause, setPause } = await import('../tools/change-review.mjs');
+const { validVerdict } = await import('../git-hooks/change-guard.mjs');
+
+test('跨模型审核暂停（#311）：另开的 Claude 可以审 Claude 写的，写明同一家；恢复后作废；不送 Codex', t => {
+  const { root, head, base } = priceRepo(t);
+  const dir = path.join(STATE, 'case-pause');
+  const claude = { CLAUDECODE: '1' };
+  const seen = [];
+  const pass = ({ reviewer, prompt, out }) => { seen.push({ reviewer, prompt }); fs.writeFileSync(out, '1 通过 需求写明九折'); return { ok: true }; };
+  const never = () => assert.fail('不该送审');
+
+  assert.equal(review(root, { env: claude, reviewer: 'claude', dir, run: never, log: quiet().log }), 2, '没暂停时照旧不许自审');
+  assert.equal(setPause('额度用完', { dir, log: quiet().log }), 0);
+  assert.equal(setPause('再来一次', { dir, log: quiet().log }), 2, '已经暂停不重复开');
+
+  const cq = quiet();
+  assert.equal(review(root, { env: claude, reviewer: 'codex', dir, run: never, log: cq.log }), 2);
+  assert.match(cq.out.join('\n'), /暂停，不送 Codex/);
+  assert.equal(review(root, { env: { CODEX_THREAD_ID: 'x' }, reviewer: 'codex', dir, run: never, log: quiet().log }), 2, 'Codex 自审照旧不许');
+
+  assert.equal(review(root, { env: claude, dir, run: pass, log: quiet().log }), 0);
+  assert.equal(seen[0].reviewer, 'claude');
+  assert.match(seen[0].prompt, /写这次改动的也是 Claude，你是另开的会话/);
+
+  let body = 'Closes #3';
+  const gh = args => (args[1] === 'view' ? JSON.stringify({ number: 3, body, headRefOid: head, baseRefOid: base, baseRefName: 'main' }) : ((body = fs.readFileSync(args[args.indexOf('--body-file') + 1], 'utf8')), ''));
+  const check = () => mergeCheck({ dir: root, pr: { repo: 'Owner/shop', number: 3, body, headRefOid: head, baseRefOid: base }, verdicts: readVerdicts(dir) });
+  assert.equal(pr(root, { dir, gh, log: quiet().log }), 0);
+  assert.match(body, /审查：通过（claude，同一家模型审，跨模型审核暂停期间）：需求写明九折/);
+  assert.equal(check(), null);
+
+  assert.equal(clearPause({ dir, log: quiet().log }), 0);
+  assert.match(check(), /不能合并（1 项未审）/, '恢复后同一家的结论作废');
+  assert.equal(setPause('又停了', { dir, log: quiet().log, now: new Date(Date.now() + 5000) }), 0);
+  assert.match(check(), /不能合并（1 项未审）/, '上一次暂停的结论不带进下一次');
+  const events = fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l).event);
+  assert.deepEqual(events, ['cross-review-paused', 'reviewed', 'cross-review-resumed', 'cross-review-paused']);
+});
+
+test('跨模型审核暂停（#311）：Codex 判过不通过的，代码没变不能由 Claude 改判，改了代码可以重审', t => {
+  const { root, git } = priceRepo(t);
+  const dir = path.join(STATE, 'case-pause-held');
+  const claude = { CLAUDECODE: '1' };
+  const reply = text => ({ out }) => { fs.writeFileSync(out, text); return { ok: true }; };
+  assert.equal(review(root, { env: claude, dir, run: reply('1 不通过 九折没写进需求'), log: quiet().log }), 1);
+  setPause('额度用完', { dir, log: quiet().log });
+  const q = quiet();
+  assert.equal(review(root, { env: claude, dir, run: () => assert.fail('不该送审'), log: q.log }), 2);
+  assert.match(q.out.join('\n'), /1 项已由 codex 判不通过，代码没变，不能由同一家模型改判.*九折没写进需求/);
+  fs.appendFileSync(path.join(root, 'src/price.js'), '// 九折\n');
+  git('commit', '-qam', 'fix: 写明九折');
+  assert.equal(review(root, { env: claude, dir, run: reply('1 通过 已写明'), log: quiet().log }), 0);
+});
+
+test('跨模型审核暂停（#311）：开关文件坏了按没暂停算；手写的同家结论没有暂停记录不算数；命令行要写原因', t => {
+  const { root } = priceRepo(t);
+  const dir = path.join(STATE, 'case-pause-bad');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const bad of ['', 'x', '{}', '{"since":1}', 'null']) {
+    fs.writeFileSync(path.join(dir, 'cross-review-paused.json'), bad);
+    assert.equal(review(root, { env: { CLAUDECODE: '1' }, reviewer: 'claude', dir, run: () => assert.fail('不该送审'), log: quiet().log }), 2, bad);
+  }
+  assert.equal(validVerdict({ reviewer: 'claude', author: 'claude' }), false);
+  assert.equal(validVerdict({ reviewer: 'codex', author: 'codex', pause: 'x' }), false);
+  assert.equal(pickReviewer({ CLAUDECODE: '1' }, null, { since: 'x' }), 'claude');
+  assert.equal(pickReviewer({}, null, { since: 'x' }), 'claude');
+  assert.equal(main(['pause'], { log: quiet().log }), 2);
+  assert.equal(main(['resume', '--reason', 'x'], { log: quiet().log }), 2);
+  assert.equal(main(['pause', '--reason', '测试'], { log: quiet().log }), 0);
+  assert.ok(fs.existsSync(path.join(STATE, 'change-guard', 'cross-review-paused.json')));
+  assert.equal(main(['resume'], { log: quiet().log }), 0);
+  assert.ok(!fs.existsSync(path.join(STATE, 'change-guard', 'cross-review-paused.json')));
+});

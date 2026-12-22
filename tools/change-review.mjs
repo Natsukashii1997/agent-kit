@@ -5,6 +5,9 @@
 //       选项：--reviewer codex|claude（默认：Claude 写的交 Codex，Codex 写的交 Claude；指定成写代码的那一家会被拒）；--timeout <分钟>，默认 20
 //       交 Codex 审用 gpt-6.3-astra、high 强度（codex-worker.mjs 的 REVIEW_MODEL / REVIEW_EFFORT）
 //   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs pr       把改动清单写进当前分支 PR 的正文（原地刷新）
+//   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs pause --reason <为什么>   暂停跨模型审核：不送 Codex，改由另开的只读 Claude 审
+//   node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs resume   恢复跨模型审核（暂停和恢复都只在常浩明确说了才跑）
+// 暂停期间（agent-kit#311）：同一家审的结论写明「同一家模型审」，恢复后作废、没合并的重新送审；Codex 判过不通过的，代码没变不能由 Claude 改判。
 // 判定都在 git-hooks/change-guard.mjs。合并前 hooks/guard-git.mjs 和合并执行器按 PR 的真实版本重算，不信正文写的结论；
 // 审查结论绑在整个改动的摘要上，改动再变（实现或测试又改了）就要重审。
 // 送审在状态目录 change-guard/worktrees/ 下临时开一个工作树给审查方读，审完删掉；审查方改了文件、提交了，这次结论作废。
@@ -14,7 +17,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isEntry } from '../hooks/lib/common.mjs';
+import { PAUSE_FILE, isEntry, readPause } from '../hooks/lib/common.mjs';
 import { REVIEW_MODEL, REVIEW_EFFORT } from './codex-worker.mjs';
 import { KIND, analyze, gitIn, guardDir, logEvent, readVerdicts, renderBlock, upsertBlock } from '../git-hooks/change-guard.mjs';
 
@@ -28,15 +31,17 @@ export function authorOf(env = process.env) {
   return null;
 }
 
-// 谁来审：和写代码的不是同一家
-export function pickReviewer(env = process.env, flag = null) {
+// 谁来审：和写代码的不是同一家；跨模型审核暂停期间一律交 Claude
+export function pickReviewer(env = process.env, flag = null, pause = null) {
   if (flag) return flag;
+  if (pause) return 'claude';
   return authorOf(env) === 'codex' ? 'claude' : 'codex';
 }
 
-export function reviewPrompt(a, items, log) {
+export function reviewPrompt(a, items, log, sameModel = false) {
   return [
     '你是独立审查方，只读不改：不要修改任何文件，不要提交。',
+    ...(sameModel ? ['写这次改动的也是 Claude，你是另开的会话，没有参与写。同一家模型容易漏看同样的问题：每一项都自己读代码核对，不要因为提交说明讲得通就放行，拿不准的判不通过。'] : []),
     `仓库 ${a.repo}，分支 ${a.branch}，本次改动从 ${a.base} 到 ${a.head}。可以用 git diff ${a.base} ${a.head}、git log ${a.base}..${a.head} 看完整改动。`,
     '',
     '下面每一项是机器认出来的「动了原有测试或检查」：原有测试的断言或用例被删改、原有测试的其他内容或测试数据被删改、测试文件被删、新加跳过或缩小测试范围（.only、提前返回、整个模块跳过）、快照被改、关掉或缩小了规则检查、换了推送前测试、改了 CI 或测试框架配置，或者作者申明「无法测试」、没有测试保护的改动。逐项判断：',
@@ -81,9 +86,13 @@ function runReviewer({ reviewer, dir, prompt, out, timeoutMin }) {
 const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
 
 // 送审。run 可以换成桩（测试用）
-export function review(root, { env = process.env, reviewer = pickReviewer(env), timeoutMin = 20, dir = guardDir(), run = runReviewer, log = console } = {}) {
+export function review(root, { env = process.env, reviewer: asked, timeoutMin = 20, dir = guardDir(), run = runReviewer, log = console } = {}) {
   const author = authorOf(env);
-  if (reviewer === author) return fail(log, `不能让写代码的 ${author} 自己审：去掉 --reviewer，或换成另一家`);
+  const pause = readPause(dir);
+  const reviewer = asked ?? pickReviewer(env, null, pause);
+  if (pause && reviewer === 'codex') return fail(log, `跨模型审核从 ${pause.since} 起暂停，不送 Codex：去掉 --reviewer；恢复要常浩说了再跑 resume`);
+  const sameModel = reviewer === author;
+  if (sameModel && !(pause && author === 'claude')) return fail(log, `不能让写代码的 ${author} 自己审：去掉 --reviewer，或换成另一家`);
   const a = analyze(root, { verdicts: readVerdicts(dir) });
   if (a.error) return fail(log, a.error);
   const items = a.review.filter(r => r.verdict?.verdict !== '通过');
@@ -91,6 +100,9 @@ export function review(root, { env = process.env, reviewer = pickReviewer(env), 
     log.log(a.review.length ? `动了原有测试或检查的 ${a.review.length} 项都已审过通过` : '没有动原有测试或检查的项，不用送审');
     return 0;
   }
+  // 另一家判过不通过的，代码没变就不能由同一家改判
+  const held = sameModel ? items.filter(r => r.verdict && !r.verdict.pause) : [];
+  if (held.length) return fail(log, `${held.length} 项已由 ${held[0].verdict.reviewer} 判不通过，代码没变，不能由同一家模型改判：先改代码再送审，或等跨模型审核恢复。${held.map(r => `${r.file}${r.line ? `:${r.line}` : ''}（${r.verdict.reason}）`).join('；')}`);
   const git = gitIn(root);
   const id = `${stamp()}-${process.pid}`;
   const wt = path.join(dir, 'worktrees', id);
@@ -104,8 +116,8 @@ export function review(root, { env = process.env, reviewer = pickReviewer(env), 
   fs.rmSync(path.join(gitIn(wt)('rev-parse', '--absolute-git-dir').trim(), 'config.worktree'), { force: true });
   let res;
   try {
-    log.log(`把 ${items.length} 项交给 ${reviewer} 审（几分钟）……`);
-    res = run({ reviewer, dir: wt, prompt: reviewPrompt(a, items, git('log', '--format=%h %s%n%n%b', `${a.base}..${a.head}`)), out, timeoutMin });
+    log.log(`把 ${items.length} 项交给${sameModel ? '另开的' : ''} ${reviewer} 审（几分钟）……`);
+    res = run({ reviewer, dir: wt, prompt: reviewPrompt(a, items, git('log', '--format=%h %s%n%n%b', `${a.base}..${a.head}`), sameModel), out, timeoutMin });
     // 审查方只许读：改了文件或提交，这次结论作废
     if (res.ok) {
       const w = gitIn(wt);
@@ -122,9 +134,9 @@ export function review(root, { env = process.env, reviewer = pickReviewer(env), 
   const text = fs.readFileSync(out, 'utf8');
   const verdicts = parseVerdicts(text, items.length);
   const at = new Date().toISOString();
-  fs.appendFileSync(path.join(dir, 'verdicts.jsonl'), items.map((r, i) => `${JSON.stringify({ key: r.key, ...verdicts[i], reviewer, author, at, repo: a.repo, branch: a.branch, head: a.head, item: { kind: r.kind, file: r.file, line: r.line, text: r.text }, record: out })}\n`).join(''));
+  fs.appendFileSync(path.join(dir, 'verdicts.jsonl'), items.map((r, i) => `${JSON.stringify({ key: r.key, ...verdicts[i], reviewer, author, ...(sameModel ? { pause: pause.since } : {}), at, repo: a.repo, branch: a.branch, head: a.head, item: { kind: r.kind, file: r.file, line: r.line, text: r.text }, record: out })}\n`).join(''));
   const bad = verdicts.filter(v => v.verdict !== '通过').length;
-  logEvent({ event: 'reviewed', repo: a.repo, branch: a.branch, head: a.head, reviewer, items: items.length, failed: bad }, dir);
+  logEvent({ event: 'reviewed', repo: a.repo, branch: a.branch, head: a.head, reviewer, ...(sameModel ? { sameModel } : {}), items: items.length, failed: bad }, dir);
   items.forEach((r, i) => log.log(`${verdicts[i].verdict}  ${r.file}${r.line ? `:${r.line}` : ''} ${KIND[r.kind]}：${verdicts[i].reason}`));
   log.log(`审查原文：${out}`);
   if (bad) log.error(`${bad} 项不通过：恢复被改坏的行为，或者在提交说明里写清为什么要改，再重新送审`);
@@ -134,6 +146,27 @@ export function review(root, { env = process.env, reviewer = pickReviewer(env), 
 function fail(log, msg) {
   log.error(msg);
   return 2;
+}
+
+// 跨模型审核的开关（agent-kit#311）。只在常浩明确说了才跑；开、关都记进 events.jsonl
+export function setPause(reason, { dir = guardDir(), log = console, now = new Date() } = {}) {
+  const p = readPause(dir);
+  if (p) return fail(log, `跨模型审核已经从 ${p.since} 起暂停（${p.reason}）`);
+  const since = now.toISOString();
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, PAUSE_FILE), `${JSON.stringify({ since, reason })}\n`);
+  logEvent({ event: 'cross-review-paused', since, reason }, dir);
+  log.log(`跨模型审核已暂停（${since}）：Claude 写的改动由另开的只读 Claude 审`);
+  return 0;
+}
+
+export function clearPause({ dir = guardDir(), log = console } = {}) {
+  const p = readPause(dir);
+  fs.rmSync(path.join(dir, PAUSE_FILE), { force: true });
+  if (!p) { log.log('跨模型审核本来就开着'); return 0; }
+  logEvent({ event: 'cross-review-resumed', since: p.since }, dir);
+  log.log(`跨模型审核已恢复：${p.since} 起由同一家模型审的结论不再算数，没合并的 PR 要重新送审`);
+  return 0;
 }
 
 export function report(root, { dir = guardDir(), log = console } = {}) {
@@ -171,16 +204,19 @@ const defaultGh = root => args => {
   return r.stdout;
 };
 
-export const USAGE = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 10).map(l => l.replace(/^\/\/ ?/, '')).join('\n');
+export const USAGE = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 13).map(l => l.replace(/^\/\/ ?/, '')).join('\n');
 
 export function main(argv, { cwd = process.cwd(), log = console } = {}) {
   const [cmd, ...rest] = argv;
   const opts = {};
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--reviewer' && ['codex', 'claude'].includes(rest[i + 1])) opts.reviewer = rest[++i];
+    else if (rest[i] === '--reason' && cmd === 'pause' && rest[i + 1]?.trim()) opts.reason = rest[++i].trim();
     else if (rest[i] === '--timeout' && Number(rest[i + 1]) > 0) opts.timeoutMin = Number(rest[++i]);
     else return fail(log, `不认识的参数：${rest[i]}\n${USAGE}`);
   }
+  if (cmd === 'pause' && opts.reason && Object.keys(opts).length === 1) return setPause(opts.reason, { log });
+  if (cmd === 'resume' && !rest.length) return clearPause({ log });
   if (!['report', 'review', 'pr'].includes(cmd)) return fail(log, USAGE);
   if (cmd !== 'review' && Object.keys(opts).length) return fail(log, `${cmd} 不带选项\n${USAGE}`);
   let root;

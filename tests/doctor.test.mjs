@@ -263,6 +263,11 @@ test('思维评审三层分开计数：提醒的会话、其中调用 skill 的�
   fs.writeFileSync(path.join(dir, 'thinking-review-nudge.off'), '');
   const off = byName(runDoctor({ home, env: { POSTPANE_HANDOFFS: handoffs }, dir, run: realRun, config: {}, now }), '近 7 天思维评审触发');
   assert.match(off.detail[0], /已手动关闭/);
+
+  fs.mkdirSync(path.join(dir, 'change-guard'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'change-guard', 'cross-review-paused.json'), '{"since":"2026-11-07T01:00:00.000Z","reason":"额度用完"}');
+  const paused = byName(runDoctor({ home, env: { POSTPANE_HANDOFFS: handoffs }, dir, run: realRun, config: {}, now }), '近 7 天思维评审触发');
+  assert.match(paused.detail[0], /跨模型审核从 2026-11-07T01:00:00.000Z 起暂停（额度用完）/);
 });
 
 test('仓库钩子查真生效（#133）：目录不在、不能执行报 ✗，带钩子没设、旧副本报 ⚠；冻结项目不报副本；旧 worktree 按仓库合成一行', () => {
