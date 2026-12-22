@@ -506,7 +506,9 @@ test('AI 把『确认』错用在别的事上，之后重新请过，就恢复�
   q.say('<task-notification> <task-id>1</task-id> 清理完成');
   q.stop('清理完了。回『确认』我就把旧文件删掉。');
   q.stop(again(2));
-  assert.match(q.text(q.say('可以')), /第 3／5 步/, '他还没回，AI 自己先改口问清楚了，也算');
+  assert.match(q.text(q.say('可以')), /分不清/, '删旧文件那件他还没答，「可以」可能在答它');
+  q.stop(again(2));
+  assert.match(q.text(q.say('可以')), /第 3／5 步/);
   const k = open(t);
   drive(k, '维度与口径');
   k.say('<task-notification> <task-id>1</task-id> 导出完成');
@@ -845,7 +847,7 @@ test('正常操作不误伤', t => {
   fs.utimesSync(path.join(s.root, '旧页面.html'), old, old);
   drive(s, '维度与口径开始', '研究，做到网页', '带教诊断.html');
   const d = s.dir();
-  const cmds = ['cat 带教诊断.html', 'ls -la 带教诊断.html 2>/dev/null', 'python3 calc.py > out.txt && head 带教诊断.html', `cp ${d}/维度与口径.md backup/`, 'diff a.md b.md > d.txt', 'test -f 带教诊断.html && echo yes', 'git status > s.txt; git diff', 'grep -n 成交 材料/记录.csv > hits.txt', 'wc -l 材料/成交记录.csv', "python3 -c \"print(open('旧页面.html').read())\"", 'curl -s https://example.com/x.html | head', 'curl -o 参考.pdf https://example.com/a.pdf', "sed -n '1,5p' 旧页面.html", 'echo "<a>" | wc -c', 'grep -rn "co-driver/log" docs', "python3 -c \"import pandas as pd; pd.read_csv('a.csv').to_csv('b.csv')\""];
+  const cmds = ['cat 带教诊断.html', 'ls -la 带教诊断.html 2>/dev/null', 'python3 calc.py > out.txt && head 带教诊断.html', `cp ${d}/维度与口径.md backup/`, 'diff a.md b.md > d.txt', 'test -f 带教诊断.html && echo yes', 'git status > s.txt; git diff', 'grep -n 成交 材料/记录.csv > hits.txt', 'wc -l 材料/成交记录.csv', "python3 -c \"print(open('旧页面.html').read())\"", 'curl -s https://example.com/x.html | head', 'curl -o 参考.pdf https://example.com/a.pdf', "sed -n '1,5p' 旧页面.html", "sed -i '' 's/旧页面.html/新页面.html/' notes.md", "perl -MList::Util -ne 'print' 旧页面.html", 'echo "<a>" | wc -c', 'grep -rn "co-driver/log" docs', "python3 -c \"import pandas as pd; pd.read_csv('a.csv').to_csv('b.csv')\""];
   assert.deepEqual(cmds.filter(c => denied(s.bash(c))), []);
   const files = [path.join(d, '问题定义.md'), path.join(d, '维度与口径.md'), path.join(s.root, 'notes.md'), path.join(s.root, 'report_stats.py'), path.join(s.root, '周报告.md')];
   assert.deepEqual(files.filter(f => denied(s.pre('Write', { file_path: f }))), []);
@@ -1299,9 +1301,13 @@ test('入口：留着几十个旧标记、消息又很长，也不卡；带插�
   const s = open(t);
   fs.mkdirSync(path.join(s.base, 'running'), { recursive: true });
   for (let i = 0; i < 50; i++) fs.writeFileSync(markFile(s.base, `old-${i}`), '');
-  const from = Date.now();
-  assert.equal(gate(s, 'after', { tool_response: '字'.repeat(1.5e6), note: 'old-7' }, '/没有这个').stdout, '');
-  assert.ok(Date.now() - from < 15000, `用了 ${Date.now() - from} 毫秒，钩子 20 秒就超时`); // 逐个标记去比整条消息的旧写法要几十秒
+  // 量处理器时间，不看钟：机器忙、合盖睡着都不算进去。逐个标记去比整条消息的旧写法要几十秒，钩子 20 秒就超时
+  const input = JSON.stringify({ session_id: s.sid, tool_response: '字'.repeat(1.5e6), note: 'old-7' });
+  const { stdout } = spawnSync('sh', ['-c', 'sh "$@"; times', 'sh', GATE, '/没有这个', s.base, 'after'], { input, encoding: 'utf8' });
+  const spent = [...stdout.matchAll(/(\d+)m([\d.]+)s/g)].map(([, m, sec]) => m * 60 + Number(sec));
+  assert.equal(stdout.replace(/[\dms.\s]/g, ''), '');
+  assert.equal(spent.length, 4);
+  assert.ok(spent.reduce((a, b) => a + b) < 5, `用了 ${spent} 秒`);
   assert.match(gate(s, 'prompt', { prompt: '@"/x/a.zip" /my-skills:report-page 分析' }).stdout, /第 1 步/);
 });
 

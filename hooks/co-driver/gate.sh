@@ -11,7 +11,10 @@ esac
 input=
 for f; do
   [ -e "$f" ] || continue
-  [ -n "$input" ] || { input=$(cat); head=$(printf %.500s "$input"); } # 会话号在最前面
+  [ -n "$input" ] || {
+    input=$(cat) head=$(printf %.500s "$input")
+    case $head in *'"session_id"'*) ;; *) head=$input ;; esac # 会话号平时在最前面
+  }
   key=${f##*/}
   case $f in
     *.json)

@@ -18,7 +18,7 @@ import path from 'node:path';
 import { isEntry, parseJson, readStdin } from '../lib/common.mjs';
 import {
   append, asksConfirm, asksMore, asksNod, asksOther, asksOwner, checkStep, claimsConfirm, clock, closing, commandIn, coverage, drift, earlyFiles, filesOf, finalProblems, findSkill, fold, hasReceipt, HERE, isLast,
-  lineName, loadRoute, lockedWhy, markFile, missingLines, misusesConfirm, places, pushesSkip, readLog, readReply, readText, receipt, sentTooEarly, SHOWN_AT, speaker,
+  lineName, loadRoute, lockedWhy, markFile, missingLines, misusesConfirm, places, plain, pushesSkip, readLog, readReply, readText, receipt, sentTooEarly, SHOWN_AT, speaker,
   stepName, typedIsOwner, webLocked, writeTargets,
 } from './core.mjs';
 
@@ -28,6 +28,7 @@ const THREE_WAYS = '结尾写明三种回法：回『确认』就往下走；回
 const PASTE = '先用两三句说清这一步定了什么、最该看哪一处，再把文件内容原样贴进回复。不改写、不缩写，直接贴，不放进代码框。';
 // 重新请他点头时原样写的一句。程序照这句认，写法一变就分不清他的「确认」是在答哪件
 const askAgain = st => `领航停在第 ${st.i + 1} 步「${stepName(st)}」，稿子没改，往下走就回『确认』。`;
+const askBox = st => `第 ${st.i + 1} 步「${stepName(st)}」可以往下走吗`;
 const quote = (s, n = 40) => (s.length > n ? `${s.slice(0, n)}…` : s).replace(/\s+/g, ' ');
 
 // 直接提醒本人。桌面应用里 systemMessage 显不显示还没验过，所以能给 AI 带话的时机，让它再转告一遍（收尾时带不了话）
@@ -175,7 +176,7 @@ function turnOff(c, text) {
 // 分不清的最多多问一次：重新问清楚之后（refused），整句同意就算
 function notNod(st, reply, text) {
   if (st.claimed && reply.kind === 'ok') return '他前面把「确认」留给了别的事';
-  if (!st.asking) return reply.original && !st.aside ? '' : '你上一条没有请他对这一步点头，他多半在答别的';
+  if (!st.asking) return reply.original && !st.aside ? '' : '你上一条没有请他对这一步点头，或者别的事也让他回『确认』，分不清他在答哪件';
   if (reply.sure || (reply.kind === 'nostop' && /后面/.test(text))) return '';
   if (st.talked && !st.refused) return '刚才还聊过别的，分不清他在答哪件';
   return st.multi && (st.talked || !reply.clear) ? '上一条里除了请他点头，还另外问了别的，分不清他在答哪件' : '';
@@ -202,7 +203,7 @@ function prompt(c) {
     return c.say(`${where}：这句话不是点头。要改稿子就直接改「${file}」，不用先问能不能改，改完把内容原样贴给他看；说的是别的事就先办那件，这一步继续等。稿子没动的话，结尾原样写一句：${askAgain(st)}`);
   }
   if ((waiting || reply.kind !== 'ok') && !typedIsOwner(c.home)) {
-    return c.say(`${where}：驿窗「以我的身份发送」开着或读不出来，分不清这句是不是本人打的，先不算。用应用内问答框问他，问题原样写「第 ${st.i + 1} 步「${stepName(st)}」可以往下走吗」，选项写『确认』『要改』『后面不用停』『别管流程』。`);
+    return c.say(`${where}：驿窗「以我的身份发送」开着或读不出来，分不清这句是不是本人打的，先不算。用应用内问答框问他，问题原样写「${askBox(st)}」，选项写『确认』『要改』『后面不用停』『别管流程』。`);
   }
   if (reply.kind === 'off') return turnOff(c, text);
 
@@ -220,7 +221,7 @@ function prompt(c) {
   }
   const why = notNod(st, reply, text) || (sentTooEarly(st, c.d.transcript_path, text) ? '这句是在稿子贴出来之前发的，他那时还没看到' : '');
   if (why) c.log({ ev: 'refused' });
-  if (why) return c.say(`${where}：${why}，「${quote(text)}」不算对它点头。先照这句话办。稿子要跟着改就改完重新贴给他看；不用改就原样写一句：${askAgain(st)}`);
+  if (why) return c.say(`${where}：${why}，「${quote(text)}」不算对它点头。先照这句话办。稿子要跟着改就改完重新贴给他看；不用改就原样写一句：${askAgain(st)}别的事要他回话，换个说法，不要也写『确认』。`);
   if (reply.kind === 'enough') return turnOff(c, text);
   const check = checkStep(st, c.route);
   if (!check.ok || check.digest !== st.shown.digest) return c.say(`${where}：本人点头了，但「${file}」在给他看过之后又改过，不算。把现在的内容原样贴给他，再请他回一次。`);
@@ -233,7 +234,7 @@ function asked(c) {
   if (st.end || c.d.agent_id) return null;
   const r = c.d.tool_response ?? c.d.tool_result ?? {};
   const all = Object.entries((typeof r === 'string' ? parseJson(r) : r)?.answers || {});
-  const mine = all.filter(([q, a]) => typeof a === 'string' && q.includes(stepName(st)) && q.includes('往下走')).map(([, a]) => a.replace(/\s*[（(](?:推荐|Recommended)[）)]\s*$/i, ''));
+  const mine = all.filter(([q, a]) => typeof a === 'string' && plain(q).includes(plain(askBox(st)))).map(([, a]) => a.replace(/\s*[（(](?:推荐|Recommended)[）)]\s*$/i, ''));
   const pick = mine.map(a => ({ a, r: readReply(a) })).find(x => ['off', 'nostop'].includes(x.r.kind) || x.r.sure);
   if (!pick) return null;
   if (pick.r.kind === 'off') return turnOff(c, pick.a);
@@ -337,13 +338,15 @@ function stop(c) {
   if (p.show) {
     const text = readText(p.check.file);
     const pasted = coverage(text, said) >= SHOWN_AT;
-    // 已经给他看过，正等他回话。每次都看一眼：这条里请他回『确认』，为的是不是这一步，有没有又问别的。
+    // 已经给他看过，正等他回话。每次都看一眼：这条里请他回『确认』，为的是不是这一步，有没有又问别的（away：只问了别的）。
     // 聊过别的之后整份重贴的，按重新给他看一次算
     if (st.shown?.digest === p.check.digest && !(st.talked && pasted)) {
       const again = asksNod(st, said);
-      const on = !asksOther(st, said) && (again || (!st.talked && st.asking));
-      const multi = asksMore(st, text, said) || (!again && st.multi);
-      if (on !== st.asking || multi !== st.multi) c.log({ ev: 'asking', on, multi, from });
+      const more = asksMore(st, text, said);
+      const on = !asksOther(st, said) && (again || st.asking);
+      const multi = more || (!again && st.multi);
+      const away = more && !again;
+      if (on !== st.asking || multi !== st.multi || away) c.log({ ev: 'asking', on, multi, away, from });
       return null;
     }
     if (!pasted && st.aside && !st.shown) return null; // 稿子刚写好他就问起别的，先答他，贴稿等回到这一步
