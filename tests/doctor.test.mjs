@@ -776,3 +776,27 @@ test('Codex 脚本路径对但解释器不存在时不能报配置健康', t => 
   const result = runDoctor({ home, env:{}, dir:stateOf(home), run:realRun, config:{} });
   assert.equal(byName(result,'Codex hook').status,'warn');
 });
+
+test('retry-brake 实跑（#309）：装好通过；有关闭开关给 ⚠；node 路径失效报失败；没装不出这一项', () => {
+  const home = fakeHome();
+  const dir = stateOf(home);
+  const probe = () => byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), 'retry-brake 实跑');
+  assert.equal(probe().status, 'ok');
+  assert.ok(!fs.existsSync(path.join(dir, 'retry-brake.jsonl')), '探针不写真实状态目录的记录');
+  fs.writeFileSync(path.join(dir, 'retry-brake.off'), '');
+  const off = probe();
+  assert.equal(off.status, 'warn');
+  assert.ok(off.detail.some(d => d.includes('retry-brake.off')));
+  fs.rmSync(path.join(dir, 'retry-brake.off'));
+  const file = path.join(home, '.claude', 'settings.json');
+  const original = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const swap = edit => {
+    const s = structuredClone(original);
+    for (const g of s.hooks.PreToolUse) for (const h of g.hooks) if (h.command.includes('hooks/retry-brake.mjs')) edit(g, h);
+    fs.writeFileSync(file, JSON.stringify(s));
+  };
+  swap((g, h) => { h.command = h.command.replace(/^"[^"]+"/, '"/nonexistent/node"'); });
+  assert.equal(probe().status, 'fail', 'node 路径失效');
+  swap(g => { g.hooks = g.hooks.filter(h => !h.command.includes('hooks/retry-brake.mjs')); });
+  assert.equal(probe(), undefined, '没装时不出这一项，未装由权限规则那一项报告');
+});

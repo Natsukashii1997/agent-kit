@@ -218,6 +218,35 @@ function checkHooks({ home, run, env, dir }) {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }
+  // 连败刹车（#309）：原样执行设置里 PreToolUse 的那条命令，喂一份同一调用连续三次同样报错的假会话记录，第 4 次应被拒。
+  // 记录文件长期没有新行时，光看记录分不清是没触发还是没在跑，靠这一项区分。探针不写真实状态目录的记录。
+  const brakeCmd = installed('retry-brake.mjs');
+  if (brakeCmd) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-doctor-brake-'));
+    try {
+      const t = path.join(tmp, 't.jsonl');
+      const name = 'mcp__doctor__probe';
+      const records = [{ type: 'user', message: { content: 'doctor' } }];
+      for (let i = 1; i <= 3; i++) {
+        records.push({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `d${i}`, name, input: {} }] } });
+        records.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `d${i}`, is_error: true, content: 'doctor probe: same error every time' }] } });
+      }
+      fs.writeFileSync(t, records.map(x => JSON.stringify(x)).join('\n'));
+      const b = run('/bin/sh', ['-c', brakeCmd], { input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'doctor', tool_name: name, tool_input: {}, transcript_path: t }), env: { AGENT_KIT_NO_LOG: '1', AGENT_KIT_STATE_DIR: tmp } });
+      let decision = null;
+      try {
+        decision = JSON.parse(b.stdout).hookSpecificOutput?.permissionDecision;
+      } catch {}
+      const off = fs.existsSync(path.join(dir, 'retry-brake.off'));
+      results.push(b.code === 0 && decision === 'deny'
+        ? off
+          ? { name: 'retry-brake 实跑', status: 'warn', detail: ['按设置里 PreToolUse 的命令实跑能拦，但状态目录里有 retry-brake.off，实际已关闭；要打开就删掉这个文件'] }
+          : { name: 'retry-brake 实跑', status: 'ok', detail: ['按设置里 PreToolUse 的命令实跑：同一调用连续三次同样报错后，第 4 次被拒；状态目录里没有关闭开关'] }
+        : { name: 'retry-brake 实跑', status: 'fail', detail: [`连续三次同样报错后的第 4 次没被拒（输出要含 permissionDecision 为 deny）：${b.stderr || b.stdout || `退出码 ${b.code}`}`] });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
   // 推送前检查（#76）：在临时仓库里摆出 10-27 的形态，推分支应被拦下
   let leak;
   try {
