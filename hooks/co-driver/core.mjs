@@ -82,9 +82,9 @@ export function readLog(base, sid) {
 
 // 刚走到一步、还没给本人看时的样子。
 // shown 给他看过的那一版；asking AI 最近一条是不是在请他对这一步点头；multi 那条里还问没问别的；
-// asked、from 那条发出的时间，和 AI 开口之前最后一条记录的时间；talked 看过之后又聊了别的，或者 AI 又问了别的；
+// asked、from 那条发出的时间，和 AI 开口之前最后一条记录的时间；later 贴稿之后又开了新的一轮；talked 看过之后又聊了别的，或者 AI 又问了别的；
 // claimed 他说过「我确认后再发」；refused 他回过一次同意、没分清是答哪件，已经让 AI 重新问
-const FRESH = { shown: null, asking: false, multi: false, asked: 0, from: 0, talked: false, claimed: false, refused: false, blocks: 0, told: '' };
+const FRESH = { shown: null, asking: false, multi: false, asked: 0, from: 0, later: false, talked: false, claimed: false, refused: false, blocks: 0, told: '' };
 
 // 从记录推出现在走到哪。只认最后一次 start 之后的
 export function fold(events) {
@@ -136,7 +136,8 @@ export function fold(events) {
     else if (e.ev === 'asking') {
       if (e.on && !st.asking) Object.assign(st, { asked: e.t, from: e.from });
       Object.assign(st, { asking: e.on, multi: e.multi, ...(e.away && { talked: true }) });
-    } else if (e.ev === 'prompt') st.blocks = 0;
+    } else if (e.ev === 'prompt') Object.assign(st, { blocks: 0, later: true });
+    else if (e.ev === 'notice') st.later = true;
     else if (e.ev === 'block') st.blocks += 1;
     else if (e.ev === 'told') st.told = e.key;
     else if (e.ev === 'ask') row().asks += 1;
@@ -309,54 +310,70 @@ const JUST_CONFIRM = /^[^，,]{0,14}(?:可以|行|对|确认|没问题|同意)(?
 const TAIL = /^[\s*>#-]*(?:当前状态|下一步|本次完成|主线|问你的依据)/;
 export const extraQuestions = (fileText, reply) => sentences(String(reply || '').split('\n').filter(l => !TAIL.test(l)).join('\n')).filter(s => isQuestion(s) && !JUST_CONFIRM.test(s.trim()) && overlap(s, fileText, 4) < 0.6);
 
-// 回复里不是稿子原文的那几行
-const outside = (fileText, reply) => String(reply || '').split('\n').filter(l => overlap(l, fileText, 4) < 0.6).join('\n');
+// 贴稿之后再请他点头，AI 原样写这一句。他回的是 AI 最近那条：那条要么就是稿子，要么带着这句，他的「确认」才算对这一步点头。
+// 不从别的写法里猜 AI 要这句「确认」是为了什么：写法列不全，猜漏一种，就把他答别的事的「确认」算进来了
+export const askAgain = st => `领航停在第 ${st.i + 1} 步「${stepName(st)}」，稿子没改，往下走就回『确认』。`;
 
-// AI 请他回『确认』的每一处，各是为了什么。他回一句「确认」只能算在一件事头上，所以要先看 AI 是在为哪件事要这句话。
-// step：照稿子往下走这一步；other：别的事，或者确认之后再改稿子；vague：看不出来；
-// apart：用的是另一句话，比如『确认发送』，混不了；same：收尾那几行里看不出为了什么的，当成重复前面说过的。
-// 只看提出请求的说法（回『确认』、请你确认某事），「你刚才回的『确认』」「你原话是回『确认』就改」「没有等你确认」不算，「推荐回『确认』」也不算。
-// 请求前面说的是已经做完的事（「改后的稿子」「已经换成试听人数」），不当成要他这句『确认』去做。
-// 用历次试跑里 AI 的原话对过（2026-12-23）
-const ASKING = /(?:回复?|说|打|答)(?:一?[句次声个下])?\s*:?\s*[*`]*[『「“"'][*`]*确认|(?<![没不](?:有|用|必|再|需)?)(?:请|麻烦|要|等|让|跟|和|需要)你(?:本人|再|来)?确认(?=[^,。;!?\n」』]{2})/;
-const REPEAT = /^\s*(?:我)?(?:推荐|建议)(?:你)?(?:直接)?回复?\s*[『「“"'][^』」”"']*[』」”"']\s*$|(?:原话|说的|说过)(?:是|:)?\s*回复?\s*[『「“"']/;
-const QUOTED = /[『「“"'][*`]*确认/;
-const EXACT = /[『「“"'][*`]*确认[*`]*[』」”"']/;
-const THEN_CHANGE = /(?:就|再|来)改(?![进善])|改成|改为|换成|删掉|去掉|加上|补上|调整/;
-const NEXT_STEP = /往下|下一步|进入|第\s*[\d一二三四五六七]+\s*(?:\/\s*\d+\s*)?步|领航|这一步/;
-const DEED = /改(?![进善])|删|换|发(?![现生展])|合并|提交|替换|推送|安装|装上|预约|预订|付款|支付|转发|转给|归档|撤回|下载|上线|部署|新建|创建/;
-const DONE = /(?:已经?|刚刚?)(?:改成|改为|换成|删掉|去掉|加上|补上|调整|[改换删发])|(?:改成|改为|换成|删掉|去掉|加上|补上|调整|[改换删发])(?:[了后好完]|过(?!去))/g;
-const THIS_WORK = /计算|口径|稿|简报|继续|接着|开始/;
-function whyConfirm(st, whole) {
-  if (QUOTED.test(whole) && !EXACT.test(whole)) return 'apart';
-  const at = whole.search(QUOTED);
-  const piece = at < 0 ? whole.replace(DONE, '') : whole.slice(0, at).replace(DONE, '') + whole.slice(at);
-  if (THEN_CHANGE.test(piece)) return 'other';
-  if (NEXT_STEP.test(piece)) return 'step';
-  if (DEED.test(piece)) return 'other';
-  const names = [...st.steps, ...(st.product ? [path.basename(st.product)] : [])];
-  return THIS_WORK.test(piece) || names.some(n => piece.includes(n)) ? 'step' : 'vague';
+// 同一条里别处也在要他的「确认」，三种说法：回『确认』；你确认之后我就……；请你确认某事
+const NOT = '(?<![没不别未](?:有|用|必|要|再|需)?(?:等|让|请)?)';
+const THEN = '(?=,?\\s*(?:我|就|再|才|会|马上|立刻|直接|不|开始|写))';
+const ASKING = new RegExp([
+  `(?<say>${NOT}(?:回复?|说|打|答)(?:[我它]|一?[句次声个下]|:|\\s)*『确认』|${NOT}回复?(?:我|一?[句次声个下]|:|\\s)*确认|(?:^|[,:、(])[\\s\\-*•>\\d.:)(]*『确认』(?=\\s*(?:[:=→]|-+>?|就|,?\\s*我)))`,
+  `(?<once>『确认』(?:之|以)?后${THEN}|${NOT}(?:(?<![\\p{L}\\p{N}])|(?:请|要|等|让|给|需要)?你(?:本人|再|来)?|一)确认(?:(?=再|才|就)|[^,『』]{0,12}?(?:之后|以后|之前|以前|[前后了完]|的话)+${THEN}))`,
+  `(?<check>${NOT}(?:请|麻烦|要|等|让|给|跟|和|需要)你(?:本人|再|来)?确认(?=[^,」』]{2}))`,
+].join('|'), 'gu');
+// 紧挨着『确认』前面是在转述他或者 AI 说过的话，不算请他：「你原话是回『确认』就改」「我上轮说回『确认』会两件事一起通过，说错了」
+const retold = (before, after) => /原话(?:是|说|[:『「“"])*$/.test(before) || (/(?:上一?[轮条次回]|刚才|刚刚)[你我说是又里]*$/.test(before) && !/就|我会|我来|我再/.test(after));
+
+// 是不是在说这一步。认得的说法才算，认不出就当是别的事：『确认』前面只能是看哪儿、没问题就、在这里这类话，后面头一件得是往下走
+const squash = s => s.toLowerCase().replace(/〔[^〕]*〕/g, '').replace(/[^\p{L}\p{N}『』,:、()]+/gu, '');
+const OTHER_WAY = /^(?:或|也可以|.{0,6}要改).*(?:直接说|告诉我|说(?:改?哪|要改|一声|$))/; // 「或者直接说要改的地方」
+const clauses = s => squash(s.replace(/(?:或者?|[,、])?(?:回复?|或者?)\s*[『「“"][^』」”"]*[』」”"]/g, '')).split(/[,:、()]+/).filter(c => c && !OTHER_WAY.test(c));
+const HERE_IN = '在?(?:这里|(?:本|当前|这个)(?:会话|对话)框?里?)';
+const LOOK = new RegExp(`^(?:[请你先再]|${HERE_IN})*看`);
+const SLIP = /顺便|顺手|改[成为用按掉动]|换成|换用|删|去掉|加上|补上|调整/; // 「就往下走，分母顺便换成试听人数」：话里夹带了改动
+function phrases(st) {
+  const names = st.steps.flatMap(n => [n, ...n.split(/[与和]/)]).map(plain).filter(Boolean).sort((a, b) => b.length - a.length);
+  const doc = `(?:(?:${names.join('|')}|稿子?|口径|定义|简报|推荐|成品|它)(?:md|html)?)`;
+  const step = '(?:第[\\d一二三四五六七八九十]+步)';
+  const which = '(?:的|新|上面|改后|贴过|[这那][份套个版些])*';
+  return {
+    before: new RegExp(`${doc}|${step}|领航还?停在|稿子没改|往下[走做算]|开始|算|(?:三种)?回法|${HERE_IN}|没有?问题|没意见|同意|ok|的话|上面|贴过|改后|下面是|[这那][份套个版些]|建议|直接|没有|看完|[请你我看再也就的按照等要]`, 'g'),
+    after: new RegExp(`^(?:(?:之|以)?后)?(?:[那我你就便会再才能不去]|接着|继续|即可|两个字)*(?:$|[行好]$|可以$|往下|${step}|(?:进入|开始)(?:下一步|${step}|${which}${doc})|(?:开始|正式|实际)*(?:$|计算$|算$|跑数$|做?分析$|[写做定][出成]?(?:$|${which}${doc}))|(?:等于)?(?:[两几]件事?)?[都全]?[按照]${which}(?:${doc}|往下|开始|继续|[走做来写]))`),
+    check: new RegExp(`^${which}(?:${doc}|${step}|这一步)`),
+  };
 }
-const confirmAsks = (st, reply) => String(reply || '').normalize('NFKC').split('\n').flatMap(line => line
-  .replace(TAIL, '').replace(/\([^()]*\)/g, '').replace(/(\*\*|`)确认\1/g, '『确认』')
-  // 一句里列几种回法的，从第二种起断开；「例会行的话，回『确认』」前半句是条件，不断
-  .split(/[。;!?]|(?<=[』」”"'])\s*(?=或者?(?:直接)?(?:告诉|说))|(?<=[』」”"'][^。;!?]*)[,、]\s*(?=(?:或者?|也可以)?\s*(?:直接)?(?:回复?\s*[*`]*[『「“"']|说))|[,、]\s*(?=有?要改)/)
-  .filter(p => ASKING.test(p) && !REPEAT.test(p)).map(p => {
-    const why = whyConfirm(st, p);
-    return { why: why === 'vague' && TAIL.test(line) ? 'same' : why, exact: EXACT.test(p) };
+function confirmAsks(st, fileText, reply, { shown = true } = {}) {
+  const say = phrases(st);
+  // 成品名是他随便起的，先换成统一叫法再认
+  const { base = '', name = '' } = st.product ? path.parse(st.product) : {};
+  const tidy = s => [base, name].map(n => n.normalize('NFKC')).filter(n => n.length > 1).reduce((x, n) => x.replaceAll(n, '成品'), s.normalize('NFKC')).replace(/[『「“"'`*]+确认[』」”"'`*]+/g, '『确认』');
+  const nod = plain(tidy(askAgain(st)));
+  return String(reply || '').split('\n').filter(l => l.includes('确认') && overlap(l, fileText, 4) < 0.6).map(tidy).flatMap(line => line.replace(TAIL, '').split(/[。;!?]/).flatMap(s => {
+    const asks = [...s.matchAll(ASKING)];
+    return asks.flatMap((m, i) => {
+      const before = s.slice(i ? asks[i - 1].index + asks[i - 1][0].length : 0, m.index);
+      const after = s.slice(m.index + m[0].length, asks[i + 1]?.index);
+      if (retold(before, after)) return [];
+      const [first = ''] = clauses(after);
+      const again = plain(before + m[0]).endsWith(nod);
+      const known = again || clauses(before).every(c => (shown && LOOK.test(c)) || !c.replace(say.before, ''));
+      const own = m.groups.check ? say.check.test(first) : say.after.test(first) && !SLIP.test(after.split(/要改|直接说/)[0]) && (known || !m.groups.say);
+      return { text: s.trim(), own, again, say: Boolean(m.groups.say || m.groups.once), exact: Boolean(m.groups.say), tail: TAIL.test(line) };
+    });
   }));
+}
 
-// 聊过别的之后，AI 有没有重新请他对这一步点头：得写明是往下走，又没有别处也要他这句「确认」。
-// 看不出为了什么的，已经拒过他一次就不再计较，免得一直不认
-export const asksNod = (st, reply) => {
-  const asks = confirmAsks(st, reply).map(a => a.why);
-  return asks.includes('step') && !asks.includes('other') && (st.refused || !asks.includes('vague'));
+// 他聊过别的之后，AI 有没有重新请他对这一步点头：那句原话要在，别处又没有为别的事要他的「确认」。收尾那几行把话重复一遍的不算别处
+export const asksNod = (st, fileText, reply) => {
+  const asks = confirmAsks(st, fileText, reply, { shown: false });
+  return asks.some(a => a.again) && asks.every(a => a.own && (a.again || a.tail));
 };
-export const asksConfirm = (st, reply) => confirmAsks(st, reply).some(a => a.exact);
-// 除了请他点头还有没有另外问事。「另外需要你确认……」没有问号，也是在问
-export const asksMore = (st, fileText, reply) => extraQuestions(fileText, reply).length > 0 || confirmAsks(st, outside(fileText, reply)).some(a => !['step', 'same'].includes(a.why));
-// 明写了回『确认』、为的却不是照稿子往下走
-export const misusesConfirm = (st, reply) => confirmAsks(st, reply).some(a => a.why === 'other' && a.exact);
+export const asksConfirm = (st, reply) => confirmAsks(st, '', reply).some(a => a.exact);
+// 除了请他点头还有没有另外问事。「另外需要你确认……」没有问号，也是在问；收尾那几行里的「等你确认某事」只是在报状态
+export const asksMore = (st, fileText, reply) => extraQuestions(fileText, reply).length > 0 || confirmAsks(st, fileText, reply).some(a => !a.own && (a.say || !a.tail));
+// 贴稿那条里，哪一句把『确认』说成了别的事，或者确认之后再改稿子。没有就是空串
+export const misusesConfirm = (st, fileText, reply) => confirmAsks(st, fileText, reply).find(a => !a.own && a.say)?.text || '';
 
 // AI 停下来是不是在问本人。「要不要继续」不算：该做的接着做
 const LAZY = /(?:要不要|需要我|是否|要我)[^？?。\n]{0,8}(?:继续|接着|往下)/;
