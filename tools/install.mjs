@@ -201,11 +201,11 @@ const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '
 
 // 装之前先让两个 hook 各跑一次，确认在这台电脑上能用。只测脚本本身；写进设置的那条命令能不能跑，由 tools/doctor.mjs 测。
 export function selfTest(base = KIT, node = process.execPath, python = stablePython()) {
-  const run = (file, input) =>
+  const run = (file, input, env = {}) =>
     spawnSync(node, [path.join(base, 'hooks', file)], {
       input: JSON.stringify(input),
       encoding: 'utf8',
-      env: { ...process.env, AGENT_KIT_NO_LOG: '1', AGENT_KIT_NO_DEDUPE: '1' },
+      env: { ...process.env, AGENT_KIT_NO_LOG: '1', AGENT_KIT_NO_DEDUPE: '1', ...env },
       timeout: 10000,
     });
   const problems = [];
@@ -216,7 +216,10 @@ export function selfTest(base = KIT, node = process.execPath, python = stablePyt
   if (r.status !== 0 || !String(r.stdout).includes('G-05')) problems.push(`lessons-remind 没对写 plist 给出 G-05 提醒（退出码 ${r.status}，${r.stderr || r.stdout}）`);
   const s = run('skill-usage.mjs', { session_id: 'selftest', tool_name: 'Skill', tool_input: { skill: 'selftest' } });
   if (s.status !== 0) problems.push(`skill-usage 跑不起来（退出码 ${s.status}，${s.stderr || s.stdout}）`);
-  const t = run('thinking-review-nudge.mjs', { session_id: 'selftest', hook_event_name: 'UserPromptSubmit', prompt: '这个思维评审一下' });
+  // 用空的状态目录：本机关了提醒或暂停了跨模型审核（#311）时，脚本好好的也不会出声
+  const clean = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-nudge-'));
+  const t = run('thinking-review-nudge.mjs', { session_id: 'selftest', hook_event_name: 'UserPromptSubmit', prompt: '这个思维评审一下' }, { AGENT_KIT_STATE_DIR: clean });
+  fs.rmSync(clean, { recursive: true, force: true });
   if (t.status !== 0 || !String(t.stdout).includes('thinking-review')) problems.push(`thinking-review-nudge 没对「思维评审」给出提醒（退出码 ${t.status}，${t.stderr || t.stdout}）`);
   const b = run('bash-precheck.mjs', { tool_name: 'Bash', tool_input: { command: 'cd /x && rm -f "$O"/*.zip' } });
   if (b.status !== 0 || !String(b.stdout).includes('"deny"')) problems.push(`bash-precheck 没拦下 rm 变量加通配符（退出码 ${b.status}，${b.stderr || b.stdout}）`);

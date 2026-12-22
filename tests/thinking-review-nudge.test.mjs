@@ -148,3 +148,14 @@ test('手动关闭：状态目录里有 thinking-review-nudge.off 就不提醒�
   assert.equal(run({ hook_event_name: 'UserPromptSubmit', prompt: '这个思维评审一下' }), null);
   assert.ok(!fs.existsSync(path.join(dir, LOG_FILE)));
 });
+
+test('跨模型审核暂停期间（#311）不提醒、不记录；恢复后照常', () => {
+  const { dir, run } = harness();
+  const file = path.join(dir, 'change-guard', 'cross-review-paused.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{"since":"2026-12-22T06:00:00.000Z","reason":"额度用完"}');
+  assert.equal(run({ hook_event_name: 'UserPromptSubmit', prompt: '这个思维评审一下' }), null);
+  assert.ok(!fs.existsSync(path.join(dir, LOG_FILE)));
+  fs.rmSync(file);
+  assert.ok(run({ hook_event_name: 'UserPromptSubmit', prompt: '这个思维评审一下' }));
+});

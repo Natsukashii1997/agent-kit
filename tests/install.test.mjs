@@ -774,3 +774,14 @@ test('收子进程输出等输出流读完（#230）：进程先退出、输出�
   const bad = await collect(spawn(process.execPath, ['-e', "console.error('炸了\\n第二行'); process.exit(3)"]));
   assert.equal(brief(bad), '（空） 退出码 3 报错：炸了');
 });
+
+test('自检不受本机开关影响：跨模型审核暂停着、提醒手动关着也能装（#311）', t => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-paused-'));
+  const old = process.env.AGENT_KIT_STATE_DIR;
+  t.after(() => { if (old === undefined) delete process.env.AGENT_KIT_STATE_DIR; else process.env.AGENT_KIT_STATE_DIR = old; fs.rmSync(state, { recursive: true, force: true }); });
+  fs.mkdirSync(path.join(state, 'change-guard'));
+  fs.writeFileSync(path.join(state, 'change-guard', 'cross-review-paused.json'), '{"since":"2026-12-22T06:00:00.000Z","reason":"额度用完"}');
+  fs.writeFileSync(path.join(state, 'thinking-review-nudge.off'), '');
+  process.env.AGENT_KIT_STATE_DIR = state;
+  assert.deepEqual(selfTest(), []);
+});

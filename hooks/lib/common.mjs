@@ -30,6 +30,15 @@ export function readStdin() {
   }
 }
 
+// 跨模型审核暂停开关（agent-kit#311）：状态目录 change-guard/ 下的一个文件，由 tools/change-review.mjs pause / resume 开关。
+// 返回 { since, reason }；没开、读不了、内容不对都返回 null，按没暂停处理（检查照常从严）
+export const PAUSE_FILE = 'cross-review-paused.json';
+export function readPause(guardDir) {
+  let p = null;
+  try { p = parseJson(fs.readFileSync(path.join(guardDir, PAUSE_FILE), 'utf8')); } catch {}
+  return p && typeof p.since === 'string' && Number.isFinite(Date.parse(p.since)) && typeof p.reason === 'string' && p.reason ? p : null;
+}
+
 export function parseJson(text) {
   try {
     return JSON.parse(text);

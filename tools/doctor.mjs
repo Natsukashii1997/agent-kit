@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isEntry, stateDir } from '../hooks/lib/common.mjs';
+import { isEntry, readPause, stateDir } from '../hooks/lib/common.mjs';
 import { inspect } from './global-instructions.mjs';
 import { HOOK_NAMES } from '../git-hooks/config.mjs';
 
@@ -408,10 +408,12 @@ function checkThinkingReview({ now, dir, home, env }) {
   const relayed = new Set((Array.isArray(handoffs) ? handoffs : []).filter(h => String(h.title || '').startsWith('思维评审｜') && Number(h.createdAt) >= since).map(h => h.claudeSession));
   const inter = (a, b) => [...a].filter(x => b.has(x)).length;
   const off = fs.existsSync(path.join(dir, 'thinking-review-nudge.off'));
+  const pause = readPause(path.join(dir, 'change-guard'));
   return {
     name: '近 7 天思维评审触发',
     status: 'info',
     detail: [
+      ...(pause ? [`跨模型审核从 ${pause.since} 起暂停（${pause.reason}）：Claude 写的由另开的 Claude 审，准入提醒不出；常浩说恢复后跑 change-review.mjs resume`] : []),
       ...(off ? ['准入提醒已手动关闭（删掉状态目录里的 thinking-review-nudge.off 恢复）'] : []),
       `钩子提醒 ${nudged.size} 个会话${Object.keys(signals).length ? `（${Object.entries(signals).map(([k, n]) => `${k}×${n}`).join('、')}）` : ''}；其中调用了 thinking-review ${inter(nudged, judged)} 个，发起接力 ${inter(nudged, relayed)} 个`,
       `全部会话：调用 thinking-review ${judged.size} 个，发起「思维评审｜」接力 ${relayed.size} 个`,

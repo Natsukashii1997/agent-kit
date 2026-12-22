@@ -9,7 +9,7 @@
 // 出任何错都静默放行（退出 0、不输出），不影响会话。状态目录里有 thinking-review-nudge.off 就整个不提醒、不记录。AGENT_KIT_NO_LOG=1 不写记录，AGENT_KIT_NO_DEDUPE=1 不去重（自检用）。
 import fs from 'node:fs';
 import path from 'node:path';
-import { isEntry, parseJson, readStdin, stateDir } from './lib/common.mjs';
+import { isEntry, parseJson, readPause, readStdin, stateDir } from './lib/common.mjs';
 
 export const LOG_FILE = 'thinking-review-nudges.jsonl';
 const SEEN_DIR = 'thinking-review-sessions';
@@ -92,6 +92,8 @@ export function run(input, { env = process.env, now = new Date() } = {}) {
   const dir = stateDir(env);
   // 手动关闭：状态目录里放一个 thinking-review-nudge.off 文件，立即生效、不用重装
   if (fs.existsSync(path.join(dir, OFF_FILE))) return '';
+  // 跨模型审核暂停期间（change-review.mjs pause，agent-kit#311）不提醒送 ChatGPT
+  if (readPause(path.join(dir, 'change-guard'))) return '';
   const fresh = markSeen(input.session_id, node.signal, dir, env);
   if (!env.AGENT_KIT_NO_LOG) {
     try {
