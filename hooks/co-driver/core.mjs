@@ -20,6 +20,7 @@ const readText = file => {
     return null;
   }
 };
+export const fileDigest = file => sha(readText(file) ?? '');
 const mtime = file => {
   try {
     return fs.statSync(file).mtimeMs;
@@ -35,9 +36,10 @@ export const routeDigest = r => sha(JSON.stringify([r.skill, r.lines, r.steps]))
 
 // 没有步骤单返回 null。ready 为 false：还没给本人看过，或者他点头之后又改过，不启用。
 // CO_DRIVER_UNAPPROVED=1 只给测试和试跑用
-export function loadRoute(skill, { env = process.env, dir = env.CO_DRIVER_ROUTES || path.join(HERE, 'routes') } = {}) {
+export const routeFile = (skill, env = process.env) => path.join(env.CO_DRIVER_ROUTES || path.join(HERE, 'routes'), `${skill}.json`);
+export function loadRoute(skill, { env = process.env } = {}) {
   if (!/^[\w-]+$/.test(skill || '')) return null;
-  const text = readText(path.join(dir, `${skill}.json`));
+  const text = readText(routeFile(skill, env));
   if (text === null) return null;
   const route = JSON.parse(text);
   const a = route.approved || {};
@@ -51,7 +53,7 @@ export function findSkill(skill, root, home) {
 // 步骤单写的时候原 skill 是什么样，现在哪几个文件变了
 export function drift(route, skillDir) {
   if (!skillDir) return [];
-  return Object.entries(route.files || {}).filter(([f, h]) => sha(readText(path.join(skillDir, f)) ?? '') !== h).map(([f]) => f);
+  return Object.entries(route.files || {}).filter(([f, h]) => fileDigest(path.join(skillDir, f)) !== h).map(([f]) => f);
 }
 
 // ———— 进度 ————
@@ -85,7 +87,7 @@ export function fold(events) {
   const s = events[from];
   const st = {
     skill: s.skill, root: s.root, dir: s.dir, skillDir: s.skillDir, transcript: s.transcript, started: s.t, since: s.t,
-    line: null, until: null, open: false, steps: [FIRST], product: null, keep: [], i: 0,
+    label: null, open: false, steps: [FIRST], product: null, keep: [], i: 0,
     shown: null, talked: false, aside: false, asides: [], seen: false, nostop: null, end: null, receipt: false,
     blocks: 0, told: '', rows: {}, early: [], notes: [],
   };
@@ -98,11 +100,11 @@ export function fold(events) {
   const next = t => {
     back(t);
     st.i += 1;
-    Object.assign(st, { since: t, shown: null, talked: false, blocks: 0, told: '' });
+    Object.assign(st, { was: st.since, since: t, shown: null, talked: false, blocks: 0, told: '' });
   };
   for (const e of events.slice(from + 1)) {
     if (e.step !== undefined && e.step !== st.steps[st.i]) continue; // 两个钩子同时推进同一步，只算一次
-    if (e.ev === 'plan') Object.assign(st, { line: e.line, until: e.until, open: e.open, steps: e.steps, product: e.product, keep: e.keep });
+    if (e.ev === 'plan') Object.assign(st, { label: e.label, open: e.open, steps: e.steps, product: e.product, keep: e.keep });
     else if (e.ev === 'shown') {
       row().shown += 1;
       back(e.t);
@@ -131,14 +133,15 @@ export function fold(events) {
     } else if (e.ev === 'end') {
       Object.assign(st, { end: e.how, endAt: e.t });
       if (e.quote) st.notes.push(`第 ${st.i + 1} 步时本人回「${e.quote}」，后面没人把关`);
-    } else if (e.ev === 'receipt') st.receipt = true;
+    } else if (e.ev === 'reopen') Object.assign(st, { i: st.i - 1, since: st.was, end: null }); // 走完之后又改坏了成品，退回最后一步
+    else if (e.ev === 'receipt') st.receipt = true;
   }
   return st;
 }
 
 export const stepName = st => st.steps[st.i];
 // 单子外的做法（open）只有第一步有人管，但它不是最后一步：照样要等本人点头，点完才放开
-export const isLast = st => st.line !== null && !st.open && st.i === st.steps.length - 1;
+export const isLast = st => st.label !== null && !st.open && st.i === st.steps.length - 1;
 
 // ———— 认本人的回话 ————
 
@@ -147,24 +150,25 @@ const words = s => s.trim().split(/\s+/);
 // 常用的几条来自本人近 50 天 3,237 条短回话（2026-12-23 统计），其余是同一说法的常见变体
 const SURE = words('确认 确认了 我确认 确认无误 确认没问题');
 const ORIGINAL = words('按你原来的来 按你原来的来吧 按你原来的 按原来的来 按原来的来吧 按你原来写的来');
-const ALL = words('都按推荐 都按推荐来 都按推荐做 都按推荐开工 全按推荐 全按推荐开工 全部按推荐 全部都按推荐');
+const ALL = words('都按推荐 都按推荐来 都按推荐做 都按推荐开工 全按推荐 全按推荐开工 全部按推荐 全部都按推荐 按推荐 按推荐来 按推荐做 按推荐办 按推荐定 按推荐执行 按推荐开工 按推荐确认 照推荐办 照推荐做');
+// 开工令：不是在答哪个问题，说了就是让往下走
+const GO = words('开始 开工 继续 继续吧 继续完成 接着做 往下走 继续往下走 下一步 go 按计划做 按计划开始 按计划开工 按方案做 按方案开工 按方案执行');
 const PLAIN = words(`
-  同意 批准 通过 可以 可以的 可以了 行 好 好的 对 对的 是 是的 ok yes go 没问题 没问题了 没意见 没有意见 我没意见 没别的意见了 我没别的意见了
-  就这样 就这么办 就这么定 就这么做 就按这个 就按这个来 就按这版 就按这版来 就按这版定 按这个来 按这个做 按这版来 按这版做
-  按推荐 按推荐来 按推荐做 按推荐办 按推荐定 按推荐执行 按推荐开工 按推荐确认 照推荐办 照推荐做 按建议来 按建议做 按建议办
-  按计划做 按计划开始 按计划开工 按方案做 按方案开工 按方案执行 开始 开工 继续 继续吧 继续完成 接着做 往下走 继续往下走 下一步`);
+  同意 批准 通过 可以 可以的 可以了 行 好 好的 对 对的 是 是的 ok yes 没问题 没问题了 没意见 没有意见 我没意见 没别的意见了 我没别的意见了
+  就这样 就这么办 就这么定 就这么做 就按这个 就按这个来 就按这版 就按这版来 就按这版定 按这个来 按这个做 按这版来 按这版做 按建议来 按建议做 按建议办`);
 const NOSTOP = words('后面不用停 后面都不用停 后面别停 不用停 不用再停 一路做完 一口气做完 直接做完 后面不用等我确认 不用等我确认 后面不用确认');
 const OFF = words('别管流程 先别管流程 不用管流程 不走流程 别走流程 不用走流程 关掉领航 跳过流程 到这里就行 到这就行 做到这就行 后面不用做了');
 const POLITE = words('谢谢 谢了 辛苦 辛苦了 嗯 嗯嗯'); // 客气话，单独说不算点头
-const KNOWN = new Map([...SURE.map(w => [w, 'sure']), ...ORIGINAL.map(w => [w, 'sure']), ...ALL.map(w => [w, 'all']), ...PLAIN.map(w => [w, 'plain']), ...NOSTOP.map(w => [w, 'nostop']), ...OFF.map(w => [w, 'off']), ...POLITE.map(w => [w, 'polite'])]);
+const KNOWN = new Map([...SURE.map(w => [w, 'sure']), ...ORIGINAL.map(w => [w, 'sure']), ...ALL.map(w => [w, 'all']), ...GO.map(w => [w, 'go']), ...PLAIN.map(w => [w, 'plain']), ...NOSTOP.map(w => [w, 'nostop']), ...OFF.map(w => [w, 'off']), ...POLITE.map(w => [w, 'polite'])]);
 
-// 返回 { kind: 'off' | 'nostop' | 'ok' | 'other', sure, all }。sure：说了「确认」或「按你原来的来」；all：说了「都按推荐」
+// 返回 { kind: 'off' | 'nostop' | 'ok' | 'other', sure, clear }。sure：说了「确认」或「按你原来的来」；
+// clear：说了「按推荐」或开工令，稿子本来就按推荐写的，所以顺带问了别的也不会认错。「是」「好」「可以」两样都不是
 export function readReply(text) {
   const t = String(text || '').normalize('NFKC').replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, '').trim().replace(/^[『「“"](.*)[』」”"]$/s, '$1');
   const kinds = t.split(/[,，。.！!；;、～~\s]+/).filter(Boolean).map(c => KNOWN.get(c.toLowerCase()) || 'unknown');
   const has = k => kinds.includes(k);
-  if (!kinds.length || has('unknown') || kinds.every(k => k === 'polite')) return { kind: 'other', sure: false, all: false };
-  return { kind: has('off') ? 'off' : has('nostop') ? 'nostop' : 'ok', sure: has('sure'), all: has('all') };
+  if (!kinds.length || has('unknown') || kinds.every(k => k === 'polite')) return { kind: 'other', sure: false, clear: false };
+  return { kind: has('off') ? 'off' : has('nostop') ? 'nostop' : 'ok', sure: has('sure'), clear: has('sure') || has('all') || has('go') };
 }
 
 // 这条消息是谁说的。owner：本人打的字（含从驿窗侧栏打的）；peer：别的会话或别的 AI 转来的；system：后台通知之类。
@@ -237,8 +241,9 @@ const CHOICE = /(?:请|要|等|由|需要)(?:你|本人)(?:来)?(?:定|选|拍�
 const isQuestion = s => /[？?]$/.test(s.trim()) || CHOICE.test(s);
 const JUST_CONFIRM = /^[^，,]{0,14}(?:可以|行|对|确认|没问题|同意)(?:吗|么)[？?]$/;
 
-// 贴出来的文件内容之外，还另外问了本人什么。问了，他只回「好」就分不清在答哪件
-export const extraQuestions = (fileText, reply) => sentences(reply).filter(s => isQuestion(s) && !JUST_CONFIRM.test(s.trim()) && overlap(s, fileText, 4) < 0.6);
+// 贴出来的文件内容之外，还另外问了本人什么。问了，他只回「好」就分不清在答哪件。末尾固定的几行收尾格式不算
+const TAIL = /^[\s*>#-]*(?:当前状态|下一步|本次完成|主线|问你的依据)/;
+export const extraQuestions = (fileText, reply) => sentences(String(reply || '').split('\n').filter(l => !TAIL.test(l)).join('\n')).filter(s => isQuestion(s) && !JUST_CONFIRM.test(s.trim()) && overlap(s, fileText, 4) < 0.6);
 
 // AI 停下来是不是在问本人。「要不要继续」不算：该做的接着做
 const LAZY = /(?:要不要|需要我|是否|要我)[^？?。\n]{0,8}(?:继续|接着|往下)/;
@@ -261,6 +266,9 @@ export function pushesSkip(reply) {
 
 // ———— 查中间稿 ————
 
+// 领航开始之前就在的文件（同一毫秒也算之前）
+const old = (st, file) => mtime(file) > 0 && Math.floor(fs.statSync(file).birthtimeMs) <= st.started;
+
 const FINAL_TYPE = /\.(?:html?|pdf|docx|pptx)$/i;
 export const isFinalType = f => FINAL_TYPE.test(f);
 
@@ -280,16 +288,18 @@ export function readPlan(text, route, root) {
     if (!until) problems.push(`「线路」要写明做到哪一步：${names.join('、')}`);
   }
   const steps = !line || !until ? [FIRST] : spec.steps.slice(0, spec.steps.indexOf(spec.until[until]) + 1);
+  const label = until && Object.keys(spec.until).length > 1 ? `${line}，做到${until}` : line;
   // 只要文件名：去掉书名号和后面的说明，「带教诊断.html（离线网页）」取前半截
   const productText = (field('成品') || '').replace(/^[《「『"'`]+/, '').replace(/^(.+?\.[a-z]{2,5})(?=[\s》」』"'`（(，,、；;。]|$).*$/i, '$1').replace(/[》」』"'`]+$/, '');
   if (!productText) problems.push('缺「成品：」这一行，没有就写「无」');
   const none = !productText || /^无/.test(productText);
   const product = none ? null : path.resolve(root, productText.replace(/^~(?=\/)/, os.homedir()));
-  if (steps.includes('网页') && !/\.html?$/i.test(product || '')) problems.push('要做网页，「成品」就要写网页的文件名，以 .html 结尾');
+  const ext = steps.flatMap(n => route.steps[n].files).find(f => f.product)?.ext;
+  if (ext && path.extname(product || '').toLowerCase() !== `.${ext}`) problems.push(`这条走法要做成品，「成品」就要写它的文件名，以 .${ext} 结尾`);
   const nameText = field('真名') || '';
   if (!/^(?:全部隐去|保留)/.test(nameText)) problems.push('缺「真名：」这一行，写「全部隐去」或「保留：谁」');
   const keep = nameText.startsWith('保留') ? nameText.replace(/^保留\s*[：:]?/, '').split(/[、，,\s]+/).filter(Boolean) : [];
-  return { line, until, open: Boolean(spec?.unguarded), steps, product, keep, problems };
+  return { label, open: Boolean(spec?.unguarded), steps, product, keep, problems };
 }
 
 // 开头三行，要原样给本人看到：走法、成品、真名怎么处理，都由他这一眼定下来
@@ -303,10 +313,16 @@ export function hiddenNames(st) {
   return text.split('\n').map(x => x.replace(/^[-*•\s]+/, '').trim()).filter(x => x.length > 1 && !/^(?:#|无)/.test(x) && !st.keep.includes(x));
 }
 
-// 当前这一步要交哪些文件。做到论证稿就停、又写了成品的，成品和论证稿一起交
+// 成品在哪一步交：步骤单写明的那一步；走法里没有这一步、又写了成品的，和最后一步一起交
+const productStep = (st, route) => {
+  const i = st.steps.findIndex(n => route.steps[n].files.some(f => f.product));
+  return i >= 0 ? i : st.product && st.label && !st.open ? st.steps.length - 1 : -1;
+};
+
+// 当前这一步要交哪些文件
 export function filesOf(st, route) {
   const files = route.steps[stepName(st)].files.map(f => ({ ...f, path: f.product ? st.product : path.join(st.dir, f.name) }));
-  if (stepName(st) === '论证稿' && isLast(st) && st.product) files.push({ product: true, min: 300, clean: true, path: st.product });
+  if (st.i === productStep(st, route) && !files.some(f => f.product)) files.push({ product: true, min: 300, clean: true, path: st.product });
   return files;
 }
 
@@ -346,6 +362,12 @@ export function checkStep(st, route) {
   return { ok: problems.length === 0, touched, started: touched >= st.since, problems, plan, digest: sha(readText(first.path) ?? ''), file: first.path };
 }
 
+// 交付那一刻再查一遍成品和验收：走完之后又改过，前面查的就不算了
+export function finalProblems(st, route) {
+  const steps = st.steps.map((n, i) => ({ ...st, i, since: 0 })).filter(s => filesOf(s, route).some(f => f.product || f.audit));
+  return steps.flatMap(s => checkStep(s, route).problems);
+}
+
 function auditProblems(text, st, file) {
   let r;
   try {
@@ -361,8 +383,7 @@ function auditProblems(text, st, file) {
 
 // ———— 后面步骤的东西现在不能写 ————
 
-const productStep = st => (st.steps.includes('网页') ? st.steps.indexOf('网页') : st.steps.indexOf('论证稿'));
-export const productLocked = st => productStep(st) < 0 || st.i < productStep(st);
+export const productLocked = (st, route) => productStep(st, route) < 0 || st.i < productStep(st, route);
 
 // 后面步骤的中间稿文件名
 export function laterFiles(st, route) {
@@ -376,9 +397,9 @@ export function lockedWhy(st, route, file) {
   const base = path.basename(file).toLowerCase();
   const later = laterFiles(st, route).find(([, f]) => f.toLowerCase() === base);
   if (later && (path.dirname(file) === st.dir || !path.isAbsolute(file) || /领航稿-/.test(file))) return `「${later[1]}」是后面「${later[0]}」那一步的`;
-  if (!productLocked(st)) return null;
+  if (!productLocked(st, route)) return null;
   if (st.product && path.resolve(file) === st.product) return `成品「${path.basename(st.product)}」还没到写的时候`;
-  if (!st.aside && isFinalType(base) && !(mtime(file) && fs.statSync(file).birthtimeMs < st.started)) return `「${path.basename(file)}」是成品类文件，还没到写的时候`;
+  if (!st.aside && isFinalType(base) && !old(st, file)) return `「${path.basename(file)}」是成品类文件，还没到写的时候`;
   return null;
 }
 
@@ -386,7 +407,7 @@ export function lockedWhy(st, route, file) {
 // PDF、Word 不算：本人中途补的材料也长这样。插问期间冒出来的网页也不算
 export function earlyFiles(st, route) {
   const out = laterFiles(st, route).map(([, f]) => path.join(st.dir, f)).filter(f => mtime(f) >= st.since);
-  if (productLocked(st)) {
+  if (productLocked(st, route)) {
     if (st.product && mtime(st.product) >= st.since) out.push(st.product);
     if (!st.aside) {
       for (const d of new Set([st.root, st.dir, ...(st.product ? [path.dirname(st.product)] : [])])) {
@@ -395,7 +416,7 @@ export function earlyFiles(st, route) {
           names = fs.readdirSync(d);
         } catch {}
         const asked = t => st.asides.some(([a, b]) => t >= a && t <= b);
-        out.push(...names.filter(n => /\.html?$/i.test(n)).map(n => path.join(d, n)).filter(f => mtime(f) >= st.since && fs.statSync(f).birthtimeMs >= st.started && !asked(mtime(f))));
+        out.push(...names.filter(n => /\.html?$/i.test(n)).map(n => path.join(d, n)).filter(f => mtime(f) >= st.since && !old(st, f) && !asked(mtime(f))));
       }
     }
   }
@@ -452,7 +473,7 @@ export const clock = (t, from) => {
 };
 
 // 走法的名字，如「研究，做到证据简报」
-export const lineName = st => (st.line ? st.line + (st.until && st.line !== '只做网页' ? `，做到${st.until}` : '') : '还没定走法');
+export const lineName = st => st.label || '还没定走法';
 
 // 回执：每步一行。给本人查账用，AI 要原样贴
 export function receipt(st) {
@@ -473,6 +494,7 @@ export function receipt(st) {
     if (r.digest && fs.existsSync(path.join(st.dir, `${name}.md`)) && sha(readText(path.join(st.dir, `${name}.md`))) !== r.digest) out.push(`注意：「${name}」在本人点头之后又改过`);
   });
   for (const e of st.early) out.push(`注意：第 ${e.step + 1} 步时「${path.basename(e.file)}」就被写出来过，当时没算数`);
+  if (names?.length && /\.(?:docx|pptx|xlsx|pdf)$/i.test(st.product || '')) out.push(`注意：「${path.basename(st.product)}」里面有没有真名，程序读不了，要人看`);
   out.push(...st.notes.map(x => `注意：${x}`));
   return out.join('\n');
 }
@@ -483,5 +505,4 @@ export const hasReceipt = (st, reply) => {
   return receipt(st).split('\n').every(l => got.includes(plain(l)));
 };
 
-export const fileDigest = file => sha(readText(file) ?? '');
-export { readText, mtime };
+export { readText };

@@ -155,6 +155,7 @@ test('看得出回复里有没有原文、有没有另外问事、是不是真�
   assert.ok(coverage(doc, '判断是问题出在试听后面，依据是六十条线索里只有四人成交，同期新人好得多，报价可能太早，录音缺失所以语气核不了，建议先改报价时机。') < 0.5, '改写过的不算');
   assert.deepEqual(extraQuestions(DEFINE('研究，做到网页'), `${DEFINE('研究，做到网页')}\n\n这版可以吗？\n${THREE}`), [], '稿子里自带的研究问题、单纯请他点头，不算另外问事');
   assert.equal(extraQuestions(DEFINE('研究，做到网页'), `${DEFINE('研究，做到网页')}\n\n另外，续费率是不是按试听人数算？\n${THREE}`).length, 1);
+  assert.deepEqual(extraQuestions(DEFINE('研究，做到网页'), `${DEFINE('研究，做到网页')}\n\n问你的依据：授权边界｜这一步要你定\n**当前状态**：〔等你决定〕等你确认问题定义\n**下一步**：你回『确认』，可以吗？`), [], '末尾固定的收尾格式不算另外问事');
   assert.equal(asksOwner('10 月的成交表打不开，请补发一份。'), true);
   assert.equal(asksOwner('分母按线索数还是试听人数？'), true);
   assert.equal(asksOwner('第一步做完了，需要我继续做第二步吗？'), false, '该做的接着做，不拿「要不要继续」当提问');
@@ -223,6 +224,51 @@ test('验收之后网页又改过，要重跑验收', t => {
   assert.match(s.text(s.fire('after', { tool_name: 'Bash', tool_input: { command: 'ls' } })), /要重跑验收/);
 });
 
+test('走完之后又改过成品：交付时重查，不合格就退回最后一步', t => {
+  const s = open(t);
+  s.start();
+  s.define('只做网页', '带教诊断.html');
+  s.show('问题定义.md');
+  s.say('确认');
+  s.write('论证稿.md');
+  s.write('带教诊断.html', PAGE);
+  const first = s.text(s.write('验收.json', '{"file":"带教诊断.html","pass":true}'));
+  assert.match(first, /全部走完/);
+  const later = new Date(Date.now() + 3000);
+  fs.writeFileSync(path.join(s.root, '带教诊断.html'), `${PAGE}甲同学`);
+  fs.utimesSync(path.join(s.root, '带教诊断.html'), later, later);
+  const out = s.stop(`做好了。\n${first.slice(first.indexOf('领航回执'))}`);
+  assert.ok(blocked(out), '验收完又动过，而且带进了真名');
+  assert.match(out.reason, /还有 1 个名单上的真名[\s\S]*要重跑验收/);
+  const at = (file, ms, text) => (fs.writeFileSync(file, text), fs.utimesSync(file, new Date(Date.now() + ms), new Date(Date.now() + ms)));
+  at(path.join(s.root, '带教诊断.html'), 4000, PAGE);
+  assert.match(s.text(s.fire('after', { tool_name: 'Bash', tool_input: {} })), /要重跑验收/);
+  at(path.join(s.dir(), '验收.json'), 5000, '{"file":"带教诊断.html","pass":true}');
+  const again = s.text(s.fire('after', { tool_name: 'Bash', tool_input: {} }));
+  assert.match(again, /全部走完/);
+  assert.equal(s.stop(`做好了。\n${again.slice(again.indexOf('领航回执'))}`), null);
+  assert.equal(s.live(), false);
+});
+
+test('做到证据简报、又要一个 Word：成品和最后一步一起交，之前写不进去', t => {
+  const s = open(t);
+  s.start();
+  s.define('研究，做到证据简报', '简报.docx');
+  s.show('问题定义.md');
+  s.say('确认');
+  assert.ok(denied(s.pre('Write', { file_path: path.join(s.root, '简报.docx') })));
+  s.write('维度与口径.md');
+  s.show('维度与口径.md');
+  s.say('确认');
+  s.write('试标.md');
+  s.write('计算.txt');
+  assert.match(s.text(s.write('证据简报.md')), /还差：缺「简报.docx」/);
+  assert.equal(s.pre('Write', { file_path: path.join(s.root, '简报.docx') }), null);
+  fs.writeFileSync(path.join(s.root, '简报.docx'), 'x'.repeat(400));
+  s.fire('after', { tool_name: 'Bash', tool_input: {} });
+  assert.match(s.show('证据简报.md').reason, /「简报.docx」里面有没有真名，程序读不了，要人看/, '查不了就明说，不打包票');
+});
+
 test('只要研究问题：贴出来、附上回执就结束，不用再点头', t => {
   const s = open(t);
   s.start();
@@ -282,13 +328,21 @@ test('先反对、AI 追问、他答「按你原来的来」才算点头；「�
   assert.match(s.text(s.say('按你原来的来吧，我没别的意见了')), /第 2／5 步/);
 });
 
-test('同一条里除了请他点头还问了别的：只认「确认」「都按推荐」', t => {
+test('同一条里除了请他点头还问了别的：像在答问题的「是」「好」不算，「确认」「按推荐」和开工令算', t => {
+  const asked = `另外两件事：续费率是不是按试听人数算？报告给谁看？\n${THREE}`;
   const s = open(t);
   s.start();
   s.define('研究，做到论证稿', 'report.md');
-  s.show('问题定义.md', `另外两件事：续费率是不是按试听人数算？报告给谁看？\n${THREE}`);
-  for (const w of ['是', '好', '可以', '按推荐']) assert.match(s.text(s.say(w)), /分不清/, w);
+  s.show('问题定义.md', asked);
+  for (const w of ['是', '对', '好', '可以']) assert.match(s.text(s.say(w)), /分不清/, w);
   assert.match(s.text(s.say('都按推荐')), /第 2／5 步/);
+  for (const w of ['确认', '按推荐', '按推荐开工', '按计划开工', '开始', '继续']) {
+    const q = open(t);
+    q.start();
+    q.define('研究，做到论证稿', 'report.md');
+    q.show('问题定义.md', asked);
+    assert.match(q.text(q.say(w)), /第 2／5 步/, w);
+  }
 });
 
 test('给他看过之后稿子又改过，这次点头不算', t => {

@@ -17,14 +17,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { isEntry, parseJson, readStdin } from '../lib/common.mjs';
 import {
-  append, asksOwner, checkStep, clock, closing, commandIn, coverage, drift, earlyFiles, extraQuestions, filesOf, findSkill, fold, hasReceipt, HERE, isLast,
+  append, asksOwner, checkStep, clock, closing, commandIn, coverage, drift, earlyFiles, extraQuestions, filesOf, finalProblems, findSkill, fold, hasReceipt, HERE, isLast,
   lineName, loadRoute, lockedWhy, markFile, missingLines, places, productLocked, pushesSkip, readLog, readReply, readText, receipt, SHOWN_AT, speaker,
   stepName, typedIsOwner, writeTargets,
 } from './core.mjs';
 
 const MAX_BLOCKS = 3;
 const MANUAL_MAX = 8000; // 钩子一次最多给 AI 一万字符，手册太长就让它自己读
-const THREE_WAYS = '结尾写明三种回法：回『确认』就往下走；回『后面不用停』就一路做完；回『别管流程』就关掉领航；要改直接说。要他选的事，稿子里先按你推荐的写好，再在结尾列出来问，这样他回『确认』或『都按推荐』就不用再改。不要推荐『后面不用停』和『别管流程』。';
+const THREE_WAYS = '结尾写明三种回法：回『确认』就往下走；回『后面不用停』就一路做完；回『别管流程』就关掉领航；要改直接说。真有要他选的事，稿子里先按你推荐的写好，再在结尾列出来问，这样他回『确认』或『都按推荐』就不用再改；没有就不问。不要推荐『后面不用停』和『别管流程』。';
+const PASTE = '先用两三句说清这一步定了什么、最该看哪一处，再把文件内容原样贴进回复。不改写、不缩写，直接贴，不放进代码框。';
 const quote = (s, n = 40) => (s.length > n ? `${s.slice(0, n)}…` : s).replace(/\s+/g, ' ');
 
 function session(event, d, { base, env, home }) {
@@ -48,12 +49,12 @@ function session(event, d, { base, env, home }) {
 // 当前这一步讲给 AI 听
 function brief(c, st) {
   const step = c.route.steps[stepName(st)];
-  const total = st.line ? `／${st.steps.length}` : '';
+  const total = st.label ? `／${st.steps.length}` : '';
   const last = isLast(st);
   const out = [`领航：${st.skill} 第 ${st.i + 1}${total} 步「${stepName(st)}」。`, ...step.do, `写到：${filesOf(st, c.route).map(f => f.path).join('　')}`];
   if (st.i === 0) out.push('选「单子外」的，贴稿时要写明：点头之后领航就结束，后面没人把关。');
-  if (step.pause && last) out.push('这是最后一步：写好后把文件内容原样贴进回复交给本人，不改写、不缩写。');
-  else if (step.pause && !st.nostop) out.push(`这一步要本人点头：写好后把文件内容原样贴进回复，不改写、不缩写，然后结束本轮。${THREE_WAYS}`);
+  if (step.pause && last) out.push(`这是最后一步，写好就交给本人。${PASTE}`);
+  else if (step.pause && !st.nostop) out.push(`这一步要本人点头，写好就给他看，然后结束本轮。${PASTE}${THREE_WAYS}`);
   else out.push('这一步不用停，文件齐了程序会给你下一步。');
   if (!last) out.push('后面步骤的文件和成品现在写不进去，提前写了也不算数。');
   const manual = step.manual && st.skillDir ? readText(path.join(st.skillDir, step.manual)) : null;
@@ -72,7 +73,7 @@ function progress(c) {
     if (st.end) return { st, moved };
     const check = checkStep(st, c.route);
     const p = check.plan;
-    const key = x => JSON.stringify([x.line, x.until, x.open, x.steps, x.product, x.keep]);
+    const key = x => JSON.stringify([x.label, x.open, x.steps, x.product, x.keep]);
     if (p && !p.problems.length && key(p) !== key(st)) {
       const { problems, ...plan } = p;
       c.log({ ev: 'plan', ...plan });
@@ -190,7 +191,7 @@ function prompt(c) {
     return c.say(`${where}：这句话不是点头。要改就改「${path.basename(check.file)}」，把改完的内容原样贴给他看；说的是别的事就先办那件，这一步继续等。${THREE_WAYS}`);
   }
   if (!check.ok || check.digest !== st.shown.digest) return c.say(`${where}：本人点头了，但「${path.basename(check.file)}」在给他看过之后又改过，不算。把现在的内容原样贴给他，再请他回一次。`);
-  if (reply.kind === 'ok' && !reply.sure && (st.talked || (st.shown.multi && !reply.all))) {
+  if (reply.kind === 'ok' && !reply.sure && (st.talked || (st.shown.multi && !reply.clear))) {
     return c.say(`${where}：${st.talked ? '刚才还聊过别的' : '上一条里除了请他点头，还另外问了别的'}，分不清「${quote(text)}」是在答哪件。先照这句话办；内容要跟着改就改完重新贴给他看，不用改就请他回『确认』。`);
   }
   return confirm(c, text, reply);
@@ -243,7 +244,7 @@ function tool(c) {
     if (cmd.includes(c.base) || /co-driver\/(?:running|log|fault)\b/.test(cmd) || cmd.includes(path.join(HERE, 'gate'))) return deny('领航的进度只能由程序改');
     targets = writeTargets(cmd, d.cwd);
   } else {
-    if (/^Artifact$|publish|create_from_type/i.test(d.tool_name || '') && productLocked(st) && !st.aside) return deny('还没到发布成品的时候');
+    if (/^Artifact$|publish|create_from_type/i.test(d.tool_name || '') && productLocked(st, c.route) && !st.aside) return deny('还没到发布成品的时候');
     targets = pathsIn(input).map(p => path.resolve(d.cwd || st.root, p.replace(/^~(?=\/)/, c.home)));
     if (targets.some(own)) return deny('领航的进度只能由程序改');
   }
@@ -262,8 +263,8 @@ function after(c) {
   else if (p.show && p.st.shown?.digest !== p.check.digest) {
     key = `show:${p.check.digest}`;
     text = isLast(p.st)
-      ? `「${path.basename(p.check.file)}」齐了，这是最后一步。把内容原样贴进回复交给本人，再附上回执。`
-      : `「${path.basename(p.check.file)}」齐了。把内容原样贴进回复，不改写、不缩写，然后结束本轮，等本人点头。${THREE_WAYS}`;
+      ? `「${path.basename(p.check.file)}」齐了，这是最后一步。${PASTE}回执在收尾时给你。`
+      : `「${path.basename(p.check.file)}」齐了，给本人看，然后结束本轮，等他点头。${PASTE}${THREE_WAYS}`;
   } else if (p.check && !p.check.ok && p.check.started) [text, key] = [`第 ${p.st.i + 1} 步「${stepName(p.st)}」还差：${p.check.problems.join('；')}。`, `gap:${p.check.problems.join()}`];
   if (p.st.aside && p.check?.touched >= p.st.asides.at(-1)[0]) c.log({ ev: 'back' });
   if (!key || p.st.told === key) text = '';
@@ -273,6 +274,11 @@ function after(c) {
 
 function handIn(c, m) {
   const st = c.state();
+  const bad = st.receipt || st.blocks >= MAX_BLOCKS ? [] : finalProblems(st, c.route);
+  if (bad.length) {
+    c.log({ ev: 'reopen' });
+    return c.block(`走完之后成品又动过，现在不合格：${bad.join('；')}。改好再收尾，回执会重新给你。`);
+  }
   if (st.receipt || hasReceipt(st, m)) {
     if (!st.receipt) c.log({ ev: 'receipt' });
     c.unmark();
@@ -298,7 +304,7 @@ function stop(c) {
   if (p.show) {
     if (st.shown?.digest === p.check.digest) return null; // 已经给他看过，正等他回话
     const text = readText(p.check.file);
-    if (coverage(text, m) < SHOWN_AT) return c.block(`${name}要给本人看的是「${path.basename(p.check.file)}」的原文，回复里没有贴全，或者改写过。把文件内容原样贴进回复，要说的话写在前后。${isLast(st) ? '' : THREE_WAYS}`);
+    if (coverage(text, m) < SHOWN_AT) return c.block(`${name}要给本人看的是「${path.basename(p.check.file)}」的原文，回复里没有贴全，或者改写过。${PASTE}${isLast(st) ? '' : THREE_WAYS}`);
     const missing = missingLines(p.check.plan ? text : '', m);
     if (missing.length) return c.block(`开头三行要原样给本人看到，回复里缺：${missing.join('　')}。补上再收尾。`);
     c.log({ ev: 'shown', step: stepName(st), digest: p.check.digest, multi: extraQuestions(text, m).length > 0 });
