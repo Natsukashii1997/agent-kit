@@ -24,6 +24,9 @@ export function sheet(route) {
   for (const [name, l] of Object.entries(route.lines)) out.push(`| ${name} | ${l.when} | ${l.steps.map(mark).join(' → ')}${l.unguarded ? '，点头后领航结束，后面没人把关' : ''} |`);
   const ends = Object.entries(route.lines).filter(([, l]) => Object.keys(l.until).length > 1).map(([n, l]) => `${n}可以只做到${Object.keys(l.until).slice(0, -1).join('、')}`);
   if (ends.length) out.push('', `${ends.join('；')}。`);
+  const gives = Object.keys(route.steps).filter(n => route.steps[n].deliver);
+  if (gives.length) out.push('', `做到${gives.join('、')}的，可以另交一份文档，比如 Word。要网页就得走到网页那一步，其余走法不出成品。`);
+  if (route.differs?.length) out.push('', '## 和原 skill 不一样的地方', '', ...route.differs.map(x => `- ${x}`));
   out.push('', '## 每一步交什么，程序查什么', '', '| 步骤 | 交什么 | 程序查什么 |', '|---|---|---|');
   for (const [name, s] of Object.entries(route.steps)) s.files.forEach((f, i) => out.push(`| ${i ? '' : mark(name)} | ${f.product ? '成品网页' : f.name} | ${CHECKS(f) || '有没有'} |`));
   out.push('', '程序只查得到有没有、写没写，查不了写得好不好。', '', '## 给 AI 的原话', '', '到哪一步给哪一步，连同 skill 自己那一步的手册全文。');

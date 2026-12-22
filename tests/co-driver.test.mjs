@@ -357,7 +357,7 @@ test('走法和成品对不上，不让往下走：想少停几次就写「做�
     const q = open(t);
     q.start();
     assert.match(q.text(q.define(line, product)), why, `${line} ${product}`);
-    assert.ok(denied(q.pre('Write', { file_path: path.join(q.root, product) })), `${line} ${product}`);
+    if (!product.endsWith('.md')) assert.ok(denied(q.pre('Write', { file_path: path.join(q.root, product) })), `${line} ${product}`);
     assert.ok(blocked(q.show('问题定义.md')), '走法没定下来，贴出来也不算给他看过');
     assert.equal(q.step().shown, 0);
   }
@@ -433,8 +433,8 @@ test('分不清他在答哪件，最多多问一次：重新问清楚了，「�
   q.say('明天几点开会');
   q.stop(`明天十点。${again(2)}`);
   q.say('可以');
-  q.stop(`要不要把会议也发到群里？${again(2)}`);
-  assert.match(q.text(q.say('可以')), /另外问了别的/);
+  q.stop(`会议发到群里，还是只发给主管？推荐发群里。${again(2)}`);
+  assert.match(q.text(q.say('按推荐')), /另外问了别的/);
   q.stop(again(2));
   q.say('顺便看下周五有没有空');
   q.stop(`周五有空。${again(2)}`);
@@ -663,7 +663,9 @@ test('同一条里除了请他点头还问了别的：像在答问题的「是�
   s.start();
   s.define('研究，做到论证稿', 'report.md');
   s.show('问题定义.md', asked);
-  assert.match(s.text(s.say('好')), /另外问了别的，分不清/);
+  s.say('<task-notification> <task-id>1</task-id> 导出完成');
+  s.stop('后台导出好了，不影响这一步。');
+  assert.match(s.text(s.say('好')), /另外问了别的，分不清/, '那两件事还没答，后台报个信不算问清楚了');
   for (const [w, want] of [...['是', '对', '可以'].map(w => [w, /分不清/]), ...['确认', '都按推荐', '按推荐', '按推荐开工', '按计划开工', '开始', '继续'].map(w => [w, /第 2／5 步/])]) {
     const q = open(t);
     q.start();
@@ -1247,7 +1249,7 @@ test('步骤单工具：印出来的就是程序照着做的那份；没有原�
   fs.writeFileSync(file, JSON.stringify(blank));
 
   const { stdout } = cli(s, 'show', 'report-page');
-  const must = [...Object.keys(blank.lines), ...Object.keys(blank.steps), ...Object.values(blank.steps).flatMap(x => [...x.do, ...x.files.map(f => f.name).filter(Boolean)])];
+  const must = [...Object.keys(blank.lines), ...Object.keys(blank.steps), ...blank.differs, ...Object.values(blank.steps).flatMap(x => [...x.do, ...x.files.map(f => f.name).filter(Boolean)])];
   assert.deepEqual(must.filter(x => !stdout.includes(x)), []);
 
   for (const args of [['approve', 'report-page'], ['approve', 'report-page', '--quote'], ['approve', 'report-page', '--quote', ' '], ['approve', 'lark-doc', '--quote', '可以'], ['show', 'lark-doc'], []]) assert.equal(cli(s, ...args).status, 1, args.join(' '));

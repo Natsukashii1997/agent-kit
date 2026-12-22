@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isTurnStart, parseJson, segments, splitHeredocs, stripWrappers, tokenize } from '../lib/common.mjs';
+import { isTurnStart, parseJson, segments, stripHeredocBodies, stripWrappers, tokenize } from '../lib/common.mjs';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const FIRST = '问题定义';
@@ -80,6 +80,12 @@ export function readLog(base, sid) {
   });
 }
 
+// 刚走到一步、还没给本人看时的样子。
+// shown 给他看过的那一版；asking AI 最近一条是不是在请他对这一步点头；multi 那条里还问没问别的；
+// asked、from 那条发出的时间，和 AI 开口之前最后一条记录的时间；talked 看过之后又聊了别的；
+// claimed 他说过「我确认后再发」；refused 他回过一次同意、没分清是答哪件，已经让 AI 重新问
+const FRESH = { shown: null, asking: false, multi: false, asked: 0, from: 0, talked: false, claimed: false, refused: false, blocks: 0, told: '' };
+
 // 从记录推出现在走到哪。只认最后一次 start 之后的
 export function fold(events) {
   const from = events.findLastIndex(e => e.ev === 'start');
@@ -87,9 +93,8 @@ export function fold(events) {
   const s = events[from];
   const st = {
     skill: s.skill, root: s.root, dir: s.dir, skillDir: s.skillDir, transcript: s.transcript, started: s.t, since: s.t,
-    label: null, open: false, steps: [FIRST], product: null, keep: [], i: 0,
-    shown: null, talked: false, asking: false, claimed: false, aside: false, asides: [], seen: false, nostop: null, end: null, receipt: false,
-    blocks: 0, told: '', rows: {}, early: [], notes: [],
+    label: null, open: false, steps: [FIRST], product: null, keep: [], i: 0, ...FRESH,
+    aside: false, asides: [], seen: false, nostop: null, end: null, receipt: false, rows: {}, early: [], notes: [],
   };
   const row = () => (st.rows[st.steps[st.i]] ||= { shown: 0, asks: 0 });
   // 本人插进来说别的事：aside 期间照常办他的事，asides 记下起止，这段时间里冒出来的网页不算抢跑
@@ -100,7 +105,7 @@ export function fold(events) {
   const next = t => {
     back(t);
     st.i += 1;
-    Object.assign(st, { was: st.since, since: t, shown: null, talked: false, asking: false, claimed: false, blocks: 0, told: '' });
+    Object.assign(st, { was: st.since, since: t, ...FRESH });
   };
   for (const e of events.slice(from + 1)) {
     if (e.step !== undefined && e.step !== st.steps[st.i]) continue; // 两个钩子同时推进同一步，只算一次
@@ -108,7 +113,7 @@ export function fold(events) {
     else if (e.ev === 'shown') {
       row().shown += 1;
       back(e.t);
-      Object.assign(st, { shown: { digest: e.digest, multi: e.multi }, talked: false, asking: true, claimed: false, seen: true, blocks: 0 });
+      Object.assign(st, { ...FRESH, told: st.told, shown: { digest: e.digest }, asking: true, multi: e.multi, asked: e.t, from: e.from, seen: true });
     } else if (e.ev === 'yes') {
       Object.assign(row(), { quote: e.quote, at: e.t, digest: st.shown?.digest });
       if (e.nostop) st.nostop = e.quote;
@@ -125,10 +130,13 @@ export function fold(events) {
         st.asides.push([e.t, Infinity]);
         st.aside = true;
       }
-      Object.assign(st, { talked: Boolean(st.shown), asking: false, claimed: e.claimed ?? st.claimed });
+      Object.assign(st, { talked: Boolean(st.shown), asking: false, refused: false, claimed: e.claimed || st.claimed });
     } else if (e.ev === 'back') back(e.t);
-    else if (e.ev === 'asking') st.asking = e.on;
-    else if (e.ev === 'prompt') st.blocks = 0;
+    else if (e.ev === 'refused') Object.assign(st, { asking: st.asking && !st.talked, refused: true, claimed: false });
+    else if (e.ev === 'asking') {
+      if (e.on && !st.asking) Object.assign(st, { asked: e.t, from: e.from });
+      Object.assign(st, { asking: e.on, multi: e.multi });
+    } else if (e.ev === 'prompt') st.blocks = 0;
     else if (e.ev === 'block') st.blocks += 1;
     else if (e.ev === 'told') st.told = e.key;
     else if (e.ev === 'ask') row().asks += 1;
@@ -151,19 +159,18 @@ export const isLast = st => st.label !== null && !st.open && st.i === st.steps.l
 // ———— 认本人的回话 ————
 
 const words = s => s.trim().split(/\s+/);
-// 整句只由这些小句组成才算点头，多出一个不认识的小句就不算。
-// 常用的几条来自本人近 50 天 3,237 条短回话（2026-12-23 统计），其余是同一说法的常见变体
+// 整句只由这些小句组成才算点头，多出一个不认识的小句就不算。常用的几条来自本人的真实短回话，其余是同一说法的常见变体
 const SURE = words('确认 确认了 我确认 确认无误 确认没问题');
 const ORIGINAL = words('按你原来的来 按你原来的来吧 按你原来的 按原来的来 按原来的来吧 按你原来写的来');
 const ALL = words('都按推荐 都按推荐来 都按推荐做 都按推荐开工 全按推荐 全按推荐开工 全部按推荐 全部都按推荐 按推荐 按推荐来 按推荐做 按推荐办 按推荐定 按推荐执行 按推荐开工 按推荐确认 照推荐办 照推荐做');
 // 开工令：不是在答哪个问题，说了就是让往下走
 const GO = words('开始 开工 继续 继续吧 继续完成 接着做 往下走 继续往下走 下一步 go 按计划做 按计划开始 按计划开工 按方案做 按方案开工 按方案执行');
 const PLAIN = words(`
-  同意 批准 通过 可以 可以的 可以了 行 好 好的 对 对的 是 是的 ok yes 没问题 没问题了 没意见 没有意见 我没意见 没别的意见了 我没别的意见了
+  同意 批准 通过 可以 可以的 可以了 可以啊 可以呀 行 行的 行吧 好 好的 好啊 好呀 对 对的 是 是的 ok yes 没问题 没问题了 没有问题 没意见 没有意见 我没意见 没别的意见了 我没别的意见了
   就这样 就这么办 就这么定 就这么做 就按这个 就按这个来 就按这版 就按这版来 就按这版定 按这个来 按这个做 按这版来 按这版做 按建议来 按建议做 按建议办`);
 const NOSTOP = words('后面不用停 后面都不用停 后面别停 不用停 不用再停 一路做完 一口气做完 直接做完 后面不用等我确认 不用等我确认 后面不用确认');
-const OFF = words('别管流程 先别管流程 不用管流程 不走流程 别走流程 不用走流程 关掉领航 跳过流程');
-const ENOUGH = words('到这里就行 到这就行 做到这就行 后面不用做了'); // 没点名流程，正在说这一步时才算关掉
+const OFF = words('别管流程 先别管流程 不用管流程 关掉领航');
+const ENOUGH = words('到这里就行 到这就行 做到这就行 后面不用做了 不走流程 别走流程 不用走流程 跳过流程'); // 也可能在说请假、报销，正在说这一步时才算关掉
 const NO = words('不同意 不行 不对 不可以 不好 不是 先别 等等 等一下 先等等 先等一下 别往下走 先别往下走 先不往下走 有问题');
 const POLITE = words('谢谢 谢了 辛苦 辛苦了 嗯 嗯嗯'); // 客气话，单独说不算点头
 const KNOWN = new Map([...SURE.map(w => [w, 'sure']), ...ORIGINAL.map(w => [w, 'original']), ...ALL.map(w => [w, 'all']), ...GO.map(w => [w, 'go']), ...PLAIN.map(w => [w, 'plain']), ...NOSTOP.map(w => [w, 'nostop']), ...OFF.map(w => [w, 'off']), ...ENOUGH.map(w => [w, 'enough']), ...NO.map(w => [w, 'no']), ...POLITE.map(w => [w, 'polite'])]);
@@ -182,7 +189,7 @@ export function readReply(text) {
 }
 
 // 他插进来办别的事时常说「我确认后再发」「改完向我确认」：下一句「确认」是给那件事的。
-// 说的就是往下走这一步的不算。句式照他近 70 天的原话定（2026-12-23）
+// 说的就是往下走这一步的不算。句式照他的原话定
 const CLAIM = new RegExp([
   '(?:我(?:回复?|说|打)?|(?:^|[，,。；;]))\\s*[『「“"\']?确认[』」”"\']?(?:了|之后|以后|后)?[，,]?\\s*你?(?:再|才)(?![^。！!？?；;，,\\n]{0,6}(?:往下|下一步|继续))', // 我确认后再……
   '(?:向|跟|和|给|让|发)我(?:来|再)?确认(?!什么|哪)', // 向我确认、发我确认
@@ -192,9 +199,9 @@ export const claimsConfirm = text => CLAIM.test(text);
 // 这条消息是谁说的。owner：本人打的字（含从驿窗侧栏打的）；peer：别的会话或别的 AI 转来的；system：后台通知之类。
 // text 去掉了驿窗外壳和系统附在前面的提醒
 const HUD = /^The agent-hud plugin sent a message:\n([\s\S]*?)\n\nThis is how Claude Code surfaces/;
-const PEER = /^(?:Another Claude session sent a message:\s*)?<cross-session-message\b|^\[Agent HUD · 来自 |^ChatGPT 对「|^驿窗接力「/;
-// 最后两句是应用断线重试时自己发的（2026-12-23 查过近 40 天记录），不是本人在说别的事
-const SYSTEM = /^(?:<(?:task-notification|scheduled-task|ci-monitor-event|side-sessions-event|local-command|command-name|bash-)|Stop hook feedback|This session is being continued|Try again$|Continue from where you left off\.?$)/;
+const PEER = /^(?:Another Claude session sent a message:\s*)?<(?:cross-session|agent)-message\b|^\[Agent HUD · 来自 |^ChatGPT 对「|^驿窗接力「/;
+// 最后两句是应用断线重试时自己发的，不是本人在说别的事
+const SYSTEM = /^(?:\[MESSAGE FROM NON-USER SOURCE|<(?:task-notification|scheduled-task|ci-monitor-event|side-sessions-event|local-command|command-name|bash-)|Stop hook feedback|This session is being continued|Try again$|Continue from where you left off\.?$)/;
 export function speaker(prompt) {
   const text = String(prompt || '').replace(/^(?:\s*<system-reminder>[\s\S]*?<\/system-reminder>)+/, '').trim();
   const inner = (text.match(HUD)?.[1] ?? text).trim();
@@ -202,7 +209,7 @@ export function speaker(prompt) {
   return { who: PEER.test(inner) ? 'peer' : 'owner', text: inner };
 }
 
-// 本人打的命令是哪个 skill 的。他常先拖附件再打命令，这时应用不当命令展开，只能从原话里认（近 60 天两次都是这样）
+// 本人打的命令是哪个 skill 的。他常先拖附件再打命令，这时应用不当命令展开，只能从原话里认
 const ATTACHED = /^(?:\s*(?:@"[^"]*"|@\S+|\[(?:Image|Pasted text)[^\]]*\]|<pasted_content\b[\s\S]*?<\/pasted_content[^>]*>))*\s*/;
 export const commandIn = text => text.replace(ATTACHED, '').match(/^\/(?:[\w-]+:)?([\w-]+)(?=\s|$)/)?.[1] || null;
 
@@ -234,22 +241,44 @@ function tailLines(file, max = 4 * 1024 * 1024) {
   }
 }
 
-// 本轮最后一次真干活之后 AI 说的话。有的会话答完还要调收尾按钮再重发末三行，只看最后一条会以为它没贴稿
+// 本轮最后一次真干活之后 AI 说的话（said），和它开口之前最后一条记录的时间（from）。
+// 有的会话答完还要调收尾按钮再重发末三行，只看最后一条会以为它没贴稿
 const NOT_WORK = /^mcp__ccd_turn__/;
 export function closing(input) {
   const last = String(input.last_assistant_message || '');
   const texts = [];
+  let from = 0;
   try {
     for (const line of tailLines(input.transcript_path).reverse()) {
       const r = /"type":"(?:user|assistant)"/.test(line) ? parseJson(line) : null;
+      if (!r || r.isSidechain) continue;
+      if (r.type === 'user') from = Date.parse(r.timestamp) || 0;
       if (isTurnStart(r)) break;
-      if (r?.type !== 'assistant' || r.isSidechain) continue;
+      if (r.type !== 'assistant') continue;
       const blocks = r.message.content;
       if (blocks.some(b => b.type === 'tool_use' && !NOT_WORK.test(b.name))) break;
       texts.unshift(...blocks.filter(b => b.type === 'text').map(b => b.text));
     }
   } catch {}
-  return texts.includes(last) ? texts.join('\n\n') : [...texts, last].join('\n\n');
+  return { said: (texts.includes(last) ? texts : [...texts, last]).join('\n\n'), from };
+}
+
+// 他这句话是不是在 AI 开口之前就打好了。AI 还在干活时发的话，应用先排着队，这一轮停了马上送进来，那时他还没看到稿子。
+// 只查紧跟着到的：排队记录要过一会儿才落盘，刚发的那条查不到，一直翻会翻到他上一次说的「确认」。
+// 同理，最近几秒的出队记录就是这句话自己的，不当它已经用掉
+const JUST_NOW = 5000;
+export function sentTooEarly(st, transcript, text, now = Date.now()) {
+  if (now - st.asked > JUST_NOW) return false;
+  const queue = [];
+  try {
+    for (const line of tailLines(transcript)) {
+      const r = line.includes('"queue-operation"') ? parseJson(line) : null;
+      const at = Date.parse(r?.timestamp);
+      if (r?.operation === 'enqueue') queue.push({ at, text: speaker(r.content).text }); // 有的不带内容，对不上就当他看过
+      else if (r && now - at > JUST_NOW) queue.splice(Math.max(0, r.operation === 'remove' ? queue.findIndex(q => q.text === speaker(r.content).text) : 0), 1);
+    }
+  } catch {}
+  return queue.some(q => q.at < st.from && q.text === text);
 }
 
 const plain = s => String(s || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
@@ -267,7 +296,7 @@ function overlap(part, whole, n) {
   return hit / a.size;
 }
 
-// 文件原文有多少出现在回复里。试跑 47 次停靠：原样贴的都在 0.99 以上，改写过的最高 0.68（2026-12-23）
+// 文件原文有多少出现在回复里。试跑里原样贴的都在 0.99 以上，改写过的最高 0.68（2026-12-23）
 export const SHOWN_AT = 0.9;
 export const coverage = (fileText, reply) => overlap(fileText, reply, 5);
 
@@ -281,17 +310,22 @@ const JUST_CONFIRM = /^[^，,]{0,14}(?:可以|行|对|确认|没问题|同意)(?
 const TAIL = /^[\s*>#-]*(?:当前状态|下一步|本次完成|主线|问你的依据)/;
 export const extraQuestions = (fileText, reply) => sentences(String(reply || '').split('\n').filter(l => !TAIL.test(l)).join('\n')).filter(s => isQuestion(s) && !JUST_CONFIRM.test(s.trim()) && overlap(s, fileText, 4) < 0.6);
 
+// 回复里不是稿子原文的那几行
+const outside = (fileText, reply) => String(reply || '').split('\n').filter(l => overlap(l, fileText, 4) < 0.6).join('\n');
+
 // AI 请他回『确认』的每一处，各是为了什么。他回一句「确认」只能算在一件事头上，所以要先看 AI 是在为哪件事要这句话。
 // step：照稿子往下走这一步；other：别的事，或者确认之后再改稿子；vague：看不出来。
-// 只看提出请求的说法（回『确认』、请你确认某事），「你刚才回的『确认』」不算，「推荐回『确认』」只是重复一遍也不算。
-// 用历次试跑里 AI 的 162 处原话对过（2026-12-23）
+// 前面已经说清是往下走，后面光秃秃再来一句「回复『确认』」，是重复一遍，跟着算 step；还没说清就来这么一句，看不出来。
+// 只看提出请求的说法（回『确认』、请你确认某事），「你刚才回的『确认』」不算，「推荐回『确认』」也不算。
+// 用历次试跑里 AI 的原话对过（2026-12-23）
 const ASKING = /(?:回复?|说|打|答)(?:一?[句次声个下])?\s*:?\s*[*`]*[『「“"'][*`]*确认|(?:请|麻烦|要|等|让|跟|和|需要)你(?:本人|再|来)?确认(?=[^,。;!?\n」』]{2})/;
 const REPEAT = /^\s*(?:我)?(?:推荐|建议)(?:你)?(?:直接)?回复?\s*[『「“"'][^』」”"']*[』」”"']\s*$/;
 const QUOTED = /[『「“"'][*`]*确认/;
-const THEN_CHANGE = /就改|再改|来改|改成|改为|换成|删掉|去掉|加上|补上|调整/;
+const THEN_CHANGE = /(?:就|再|来)改(?![进善])|改成|改为|换成|删掉|去掉|加上|补上|调整/;
 const NEXT_STEP = /往下|下一步|进入|第\s*[\d一二三四五六七]+\s*(?:\/\s*\d+\s*)?步|领航|这一步/;
-const DEED = /改|删|换|发(?![现生展])|合并|提交|替换|推送|安装|装上|预约|预订|付款|支付|转发|转给|归档|撤回|下载|上线|部署|新建|创建/;
+const DEED = /改(?![进善])|删|换|发(?![现生展])|合并|提交|替换|推送|安装|装上|预约|预订|付款|支付|转发|转给|归档|撤回|下载|上线|部署|新建|创建/;
 const THIS_WORK = /计算|口径|稿|简报|继续|接着|开始/;
+const BARE = /[『「“"'][^』」”"']*[』」”"']|〔[^〕]*〕|回复?|打|答|说|一?[句次声个下]|请|麻烦|直接|就|再|等|在|你|本人|这里|这儿|[这本]?个?会话里?|[\s*`>#:,、.()-]/g;
 function whyConfirm(st, piece) {
   if (THEN_CHANGE.test(piece)) return 'other';
   if (NEXT_STEP.test(piece)) return 'step';
@@ -299,11 +333,18 @@ function whyConfirm(st, piece) {
   const names = [...st.steps, ...(st.product ? [path.basename(st.product)] : [])];
   return THIS_WORK.test(piece) || names.some(n => piece.includes(n)) ? 'step' : 'vague';
 }
-const confirmAsks = (st, reply) => String(reply || '').normalize('NFKC').split('\n')
-  .map(l => l.replace(TAIL, '').replace(/\([^()]*\)/g, ''))
-  // 一句里列几种回法的，从第二种起在逗号处断开；「例会行的话，回『确认』」前半句是条件，不断
-  .flatMap(l => l.split(/[。;!?]|(?<=[』」”"'][^。;!?]*)[,、]\s*(?=(?:或者?|也可以)?\s*回复?\s*[*`]*[『「“"'])|[,、]\s*(?=有?要改)/))
-  .filter(p => ASKING.test(p) && !REPEAT.test(p)).map(p => ({ why: whyConfirm(st, p), quoted: QUOTED.test(p) }));
+const confirmAsks = (st, reply) => {
+  let clear = false;
+  return String(reply || '').normalize('NFKC').split('\n')
+    .map(l => l.replace(TAIL, '').replace(/\([^()]*\)/g, ''))
+    // 一句里列几种回法的，从第二种起在逗号处断开；「例会行的话，回『确认』」前半句是条件，不断
+    .flatMap(l => l.split(/[。;!?]|(?<=[』」”"'][^。;!?]*)[,、]\s*(?=(?:或者?|也可以)?\s*(?:直接)?(?:回复?\s*[*`]*[『「“"']|说))|[,、]\s*(?=有?要改)/))
+    .filter(p => ASKING.test(p) && !REPEAT.test(p)).map(p => {
+      const why = clear && !p.replace(BARE, '') ? 'step' : whyConfirm(st, p);
+      clear ||= why === 'step';
+      return { why, quoted: QUOTED.test(p) };
+    });
+};
 
 // 聊过别的之后，AI 有没有重新请他对这一步点头：每一处都得写明是往下走
 export const asksNod = (st, reply) => {
@@ -311,9 +352,9 @@ export const asksNod = (st, reply) => {
   return asks.length > 0 && asks.every(a => a.why === 'step');
 };
 export const asksOther = (st, reply) => confirmAsks(st, reply).some(a => a.why === 'other');
-// 贴稿那条里，除了请他点头还有没有另外问事。「另外需要你确认……」没有问号，也是在问
-export const asksMore = (st, fileText, reply) => extraQuestions(fileText, reply).length > 0
-  || confirmAsks(st, String(reply || '').split('\n').filter(l => overlap(l, fileText, 4) < 0.6).join('\n')).some(a => a.why !== 'step');
+export const asksConfirm = (st, reply) => confirmAsks(st, reply).some(a => a.quoted);
+// 除了请他点头还有没有另外问事。「另外需要你确认……」没有问号，也是在问
+export const asksMore = (st, fileText, reply) => extraQuestions(fileText, reply).length > 0 || confirmAsks(st, outside(fileText, reply)).some(a => a.why !== 'step');
 // 明写了回『确认』、为的却不是照稿子往下走
 export const misusesConfirm = (st, reply) => confirmAsks(st, reply).some(a => a.why === 'other' && a.quoted);
 
@@ -338,11 +379,15 @@ export function pushesSkip(reply) {
 
 // ———— 查中间稿 ————
 
-// 领航开始之前就在的文件（同一毫秒也算之前）
-const old = (st, file) => mtime(file) > 0 && Math.floor(fs.statSync(file).birthtimeMs) <= st.started;
+// 领航开始之前就在的文件（同一毫秒也算之前）。有的 Linux 文件系统不记创建时间，退回去看状态改动时间
+const old = (st, file) => {
+  if (!mtime(file)) return false;
+  const s = fs.statSync(file);
+  return Math.floor(s.birthtimeMs || s.ctimeMs) <= st.started;
+};
 
+const WEB_TYPE = /\.html?$/i;
 const FINAL_TYPE = /\.(?:html?|pdf|docx|pptx)$/i;
-export const isFinalType = f => FINAL_TYPE.test(f);
 
 // 读「问题定义.md」开头的三行：线路、成品、真名
 export function readPlan(text, route, root) {
@@ -366,8 +411,13 @@ export function readPlan(text, route, root) {
   if (!productText) problems.push('缺「成品：」这一行，没有就写「无」');
   const none = !productText || /^无/.test(productText);
   const product = none ? null : path.resolve(root, productText.replace(/^~(?=\/)/, os.homedir()));
-  const ext = steps.flatMap(n => route.steps[n].files).find(f => f.product)?.ext;
-  if (ext && path.extname(product || '').toLowerCase() !== `.${ext}`) problems.push(`这条走法要做成品，「成品」就要写它的文件名，以 .${ext} 结尾`);
+  // 成品只跟着交它的那一步走。否则写「做到问题定义」、再带一份成品，后面该停的就全跳过去了
+  const web = steps.flatMap(n => route.steps[n].files).find(f => f.product);
+  if (web && path.extname(product || '').toLowerCase() !== `.${web.ext}`) problems.push(`这条走法要做成品，「成品」就要写它的文件名，以 .${web.ext} 结尾`);
+  if (!web && until && product) {
+    if (!route.steps[steps.at(-1)].deliver) problems.push(`做到「${until}」不出成品，「成品」写「无」；要交文件，「线路」就要做到能交成品的那一步`);
+    else if (WEB_TYPE.test(product)) problems.push('要做网页，「线路」就写做到网页');
+  }
   const nameText = field('真名') || '';
   if (!/^(?:全部隐去|保留)/.test(nameText)) problems.push('缺「真名：」这一行，写「全部隐去」或「保留：谁」');
   const keep = nameText.startsWith('保留') ? nameText.replace(/^保留\s*[：:]?/, '').split(/[、，,\s]+/).filter(Boolean) : [];
@@ -385,9 +435,10 @@ export function hiddenNames(st) {
   return text.split('\n').map(x => x.replace(/^[-*•\s]+/, '').trim()).filter(x => x.length > 1 && !/^(?:#|无)/.test(x) && !st.keep.includes(x));
 }
 
-// 成品在哪一步交：步骤单写明的那一步；走法里没有这一步、又写了成品的，和最后一步一起交
+// 成品在哪一步交：做网页的那一步；走法里没有这一步、又写了成品的，和最后一步一起交
+const webStep = (st, route) => st.steps.findIndex(n => route.steps[n].files.some(f => f.product));
 const productStep = (st, route) => {
-  const i = st.steps.findIndex(n => route.steps[n].files.some(f => f.product));
+  const i = webStep(st, route);
   return i >= 0 ? i : st.product && st.label && !st.open ? st.steps.length - 1 : -1;
 };
 
@@ -455,7 +506,10 @@ function auditProblems(text, st, file) {
 
 // ———— 后面步骤的东西现在不能写 ————
 
-export const productLocked = (st, route) => productStep(st, route) < 0 || st.i < productStep(st, route);
+const before = (i, st) => i < 0 || st.i < i;
+const productLocked = (st, route) => before(productStep(st, route), st);
+// 网页只在做网页的那一步写；走法里没有这一步，就一直不能写
+export const webLocked = (st, route) => before(webStep(st, route), st);
 
 // 后面步骤的中间稿文件名
 export function laterFiles(st, route) {
@@ -469,53 +523,45 @@ export function lockedWhy(st, route, file) {
   const base = path.basename(file).toLowerCase();
   const later = laterFiles(st, route).find(([, f]) => f.toLowerCase() === base);
   if (later && (path.dirname(file) === st.dir || !path.isAbsolute(file) || /领航稿-/.test(file))) return `「${later[1]}」是后面「${later[0]}」那一步的`;
-  if (!productLocked(st, route)) return null;
-  if (st.product && path.resolve(file) === st.product) return `成品「${path.basename(st.product)}」还没到写的时候`;
-  if (!st.aside && isFinalType(base) && !old(st, file)) return `「${path.basename(file)}」是成品类文件，还没到写的时候`;
-  return null;
+  const locked = productLocked(st, route);
+  if (locked && st.product && path.resolve(file) === st.product) return `成品「${path.basename(st.product)}」还没到写的时候`;
+  if (st.aside || old(st, file)) return null;
+  if (webLocked(st, route) && WEB_TYPE.test(base)) return `「${path.basename(file)}」是网页，${webStep(st, route) < 0 && st.label && !st.open ? '这条走法不做网页' : '还没到写的时候'}`;
+  return locked && FINAL_TYPE.test(base) ? `「${path.basename(file)}」是成品类文件，还没到写的时候` : null;
 }
 
 // 不猜命令怎么写，直接看文件有没有冒出来：后面步骤的中间稿、成品、来路不明的新网页。
 // PDF、Word 不算：本人中途补的材料也长这样。插问期间冒出来的网页也不算
 export function earlyFiles(st, route) {
   const out = laterFiles(st, route).map(([, f]) => path.join(st.dir, f)).filter(f => mtime(f) >= st.since);
-  if (productLocked(st, route)) {
-    if (st.product && mtime(st.product) >= st.since) out.push(st.product);
-    if (!st.aside) {
-      for (const d of new Set([st.root, st.dir, ...(st.product ? [path.dirname(st.product)] : [])])) {
-        let names = [];
-        try {
-          names = fs.readdirSync(d);
-        } catch {}
-        const asked = t => st.asides.some(([a, b]) => t >= a - 50 && t <= b + 50); // 文件时间和时钟对不齐，留一点余量
-        out.push(...names.filter(n => /\.html?$/i.test(n)).map(n => path.join(d, n)).filter(f => mtime(f) >= st.since && !old(st, f) && !asked(mtime(f))));
-      }
+  if (productLocked(st, route) && st.product && mtime(st.product) >= st.since) out.push(st.product);
+  if (webLocked(st, route) && !st.aside) {
+    for (const d of new Set([st.root, st.dir, ...(st.product ? [path.dirname(st.product)] : [])])) {
+      let names = [];
+      try {
+        names = fs.readdirSync(d);
+      } catch {}
+      const asked = t => st.asides.some(([a, b]) => t >= a - 50 && t <= b + 50); // 文件时间和时钟对不齐，留一点余量
+      out.push(...names.filter(n => WEB_TYPE.test(n)).map(n => path.join(d, n)).filter(f => mtime(f) >= st.since && !old(st, f) && !asked(mtime(f))));
     }
   }
   const known = new Set(st.early.filter(x => x.step === st.i).map(x => x.file));
   return [...new Set(out)].filter(f => !known.has(f));
 }
 
-// 一条命令会写哪些文件：重定向、tee / touch / cp / mv 的目标、-o 参数、sed -i、交给脚本又还不存在的文件、代码里的写文件调用。
-// 认不全没关系，跑完还会直接看文件（earlyFiles）
-const INLINE = [
-  /open\(\s*[rfbu]?["'`]([^"'`]+)["'`]\s*,\s*(?:mode\s*=\s*)?["'][^"']*[wax]/g,
-  /Path\(\s*[rf]?["']([^"']+)["']\s*\)\s*\.\s*write_(?:text|bytes)/g,
-  /(?:writeFile|appendFile)(?:Sync)?\(\s*["'`]([^"'`]+)["'`]/g,
-  /\.to_(?:html|csv|excel)\(\s*["']([^"']+)["']/g,
-];
+// 一条命令会写哪些文件：重定向、tee / touch / cp / mv 的目标、-o 参数、交给脚本又还不存在的文件。
+// 写在代码里的认不出来，跑完会直接看文件（earlyFiles）
 export function writeTargets(command, cwd) {
-  const { text, bodies } = splitHeredocs(command);
   const out = [];
   let at = cwd || '/';
   const add = p => p && !/^[-&$]/.test(p) && out.push(path.resolve(at, p.replace(/^~(?=\/)/, process.env.HOME || '~')));
-  for (const seg of segments(text)) {
+  for (const seg of segments(stripHeredocBodies(command))) {
     const raw = tokenize(seg);
     raw.forEach((w, i) => {
       const m = w.match(/^(?:[^>=]*?)(?:\d|&)?>{1,2}\|?(.*)$/);
       if (m && !m[1].startsWith('&')) add(m[1] || raw[i + 1]);
       const o = w.match(/^(?:-o|--out(?:put)?(?:-file)?|--outfile)(?:=(.+))?$/);
-      if (o) add(o[1] || raw[i + 1]);
+      if (o && !raw.some(x => /^(?:curl|wget)$/.test(x))) add(o[1] || raw[i + 1]); // 下载参考资料不算写成品
     });
     const cut = raw.findIndex(w => /^#|^(?:\d|&)?[<>]/.test(w));
     const t = stripWrappers(cut < 0 ? raw : raw.slice(0, cut));
@@ -528,10 +574,8 @@ export function writeTargets(command, cwd) {
       const dir = args.at(-1).endsWith('/') || (fs.existsSync(to) && fs.statSync(to).isDirectory());
       if (dir) args.slice(0, -1).forEach(a => add(path.join(to, path.basename(a))));
       else add(args.at(-1));
-    } else if (/^(?:sed|perl)$/.test(cmd) && t.some(w => /^-\w*i/.test(w))) args.slice(1).forEach(add);
-    else if (/^(?:node|python[\d.]*|bash|sh|zsh|ruby)$/.test(cmd)) args.slice(1).filter(a => /\.\w{1,5}$/.test(a) && !fs.existsSync(path.resolve(at, a))).forEach(add);
+    } else if (/^(?:node|python[\d.]*|bash|sh|zsh|ruby)$/.test(cmd)) args.slice(1).filter(a => /\.\w{1,5}$/.test(a) && !fs.existsSync(path.resolve(at, a))).forEach(add);
   }
-  for (const code of [text, ...bodies.map(b => b.body)]) for (const re of INLINE) for (const m of code.matchAll(re)) add(m[1]);
   return [...new Set(out)];
 }
 
