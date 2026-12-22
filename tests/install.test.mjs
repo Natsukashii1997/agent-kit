@@ -514,6 +514,150 @@ test('提醒记录迁移：新位置没有同名文件时复制并规范化旧�
   assert.equal(fs.readFileSync(path.join(current, 'only.json'), 'utf8'), '[0.5,0.7]');
 });
 
+// 旧位置带一条提醒记录的临时 home（真实路径，免得 /var 和 /private/var 混着比）
+function legacyHome(t) {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ak-legacy-')));
+  const sd = path.join(home, 'state');
+  const legacyDir = path.join(home, '.claude', 'hooks', 'context-handoff');
+  const legacy = path.join(legacyDir, 'state');
+  const current = path.join(sd, 'context-handoff', 'state');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'old.json'), '[0.5]');
+  t.after(() => {
+    fs.chmodSync(fs.existsSync(legacyDir) ? legacyDir : home, 0o755);
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  return { home, sd, legacyDir, legacy, current };
+}
+const backupsOf = sd => (fs.existsSync(path.join(sd, 'backups')) ? fs.readdirSync(path.join(sd, 'backups')).map(d => path.join(sd, 'backups', d, 'context-handoff-state')) : []);
+const fail = (code, text) => Object.assign(new Error(`${code}: ${text}`), { code });
+
+// 迁移失败时安装照样装完，再卸载回到装之前（#109 审查 P1-01）
+function installsDespiteMigration({ home, sd, legacy }, why) {
+  const settings = path.join(home, '.claude', 'settings.json');
+  const mine = { model: 'x', permissions: { deny: ['Bash(my-own:*)'] } };
+  fs.writeFileSync(settings, JSON.stringify(mine));
+  const installed = runInstaller(['--apply', '--allow-any-branch'], home, sd);
+  assert.equal(installed.status, 0, `安装中断了：${installed.stderr}`);
+  assert.ok(fs.existsSync(path.join(sd, 'runtime', 'hooks', 'guard-git.mjs')), 'runtime 脚本在');
+  assert.ok(fs.existsSync(path.join(sd, 'install-manifest.json')), '安装记录在');
+  assert.match(installed.stdout, /⚠ 旧提醒记录没有迁移完/);
+  assert.match(installed.stdout, why, '写明原因');
+  assert.match(installed.stdout, /重跑 node tools\/install\.mjs --apply/, '写明怎么重试');
+  assert.equal(fs.readFileSync(path.join(legacy, 'old.json'), 'utf8'), '[0.5]', '旧记录原样留着');
+  assert.ok(!fs.lstatSync(legacy).isSymbolicLink());
+  const removed = runInstaller(['--uninstall', '--apply'], home, sd);
+  assert.equal(removed.status, 0, removed.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), mine, '卸载零残留');
+  assert.ok(!fs.existsSync(path.join(sd, 'install-manifest.json')));
+}
+
+test('提醒记录迁移失败不中断安装：旧目录不可写', { skip: process.getuid?.() === 0 && 'root 不受目录权限限制' }, t => {
+  const box = legacyHome(t);
+  fs.chmodSync(box.legacyDir, 0o555);
+  installsDespiteMigration(box, /EACCES|EPERM/);
+});
+
+test('提醒记录迁移失败不中断安装：新位置同名的是目录', t => {
+  const box = legacyHome(t);
+  fs.mkdirSync(path.join(box.current, 'old.json', 'x'), { recursive: true });
+  installsDespiteMigration(box, /EISDIR|ENOTEMPTY|EEXIST/);
+  assert.deepEqual(fs.readdirSync(box.current), ['old.json'], '不留临时文件');
+});
+
+test('提醒记录迁移：移不走（跨卷）时旧目录原样留着', t => {
+  const { home, sd, legacy, current } = legacyHome(t);
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (from === legacy) throw fail('EXDEV', 'cross-device link not permitted');
+    return rename(from, to);
+  });
+  const said = ensureHandoffConfig(sd, home, { write: true });
+  assert.match(said, /⚠ 旧提醒记录没有迁移完[\s\S]*EXDEV/);
+  assert.match(said, /不在同一个卷/);
+  assert.equal(fs.readFileSync(path.join(legacy, 'old.json'), 'utf8'), '[0.5]');
+  assert.equal(fs.readFileSync(path.join(current, 'old.json'), 'utf8'), '[0.5]', '已并入的留在新位置');
+  assert.deepEqual(fs.readdirSync(path.join(sd, 'backups')), [], '不留空的备份目录');
+});
+
+test('提醒记录迁移：建链接失败时把旧目录放回去', t => {
+  const { home, sd, legacy } = legacyHome(t);
+  t.mock.method(fs, 'symlinkSync', () => { throw fail('EPERM', 'operation not permitted, symlink'); });
+  const said = ensureHandoffConfig(sd, home, { write: true });
+  assert.match(said, /⚠ 旧提醒记录没有迁移完[\s\S]*EPERM/);
+  assert.equal(fs.readFileSync(path.join(legacy, 'old.json'), 'utf8'), '[0.5]', '旧目录放回原处');
+  assert.deepEqual(fs.readdirSync(path.join(sd, 'backups')), [], '不留空的备份目录');
+});
+
+test('提醒记录迁移：建链接时旧目录被别的会话重建，放不回去就写明备份在哪', t => {
+  const { home, sd, legacy } = legacyHome(t);
+  t.mock.method(fs, 'symlinkSync', () => {
+    fs.mkdirSync(legacy);
+    fs.writeFileSync(path.join(legacy, 'fresh.json'), '[0.7]');
+    throw fail('EEXIST', 'file already exists, symlink');
+  });
+  const said = ensureHandoffConfig(sd, home, { write: true });
+  const [backup] = backupsOf(sd);
+  assert.ok(said.includes(`旧记录完整留在 ${backup}`), said);
+  assert.equal(fs.readFileSync(path.join(backup, 'old.json'), 'utf8'), '[0.5]');
+  assert.equal(fs.readFileSync(path.join(legacy, 'fresh.json'), 'utf8'), '[0.7]', '别的会话新写的不动');
+  t.mock.restoreAll();
+  ensureHandoffConfig(sd, home, { write: true });
+  assert.equal(fs.readFileSync(path.join(sd, 'context-handoff', 'state', 'fresh.json'), 'utf8'), '[0.7]', '重试时接着并入');
+  assert.ok(fs.lstatSync(legacy).isSymbolicLink());
+});
+
+test('提醒记录迁移：新旧位置其实是同一个目录时不动（#109 审查 P2-01）', t => {
+  for (const layout of ['旧目录链接到新目录', '新 state 链接到旧 state']) {
+    const { home, sd, legacyDir, legacy, current } = legacyHome(t);
+    if (layout === '旧目录链接到新目录') {
+      fs.mkdirSync(sd);
+      fs.renameSync(legacyDir, path.dirname(current));
+      fs.symlinkSync(path.dirname(current), legacyDir, 'dir');
+    } else {
+      fs.mkdirSync(path.dirname(current), { recursive: true });
+      fs.symlinkSync(legacy, current, 'dir');
+    }
+    assert.doesNotMatch(ensureHandoffConfig(sd, home), /待并入|移到/, layout);
+    assert.doesNotMatch(ensureHandoffConfig(sd, home, { write: true }), /⚠|已移到/, layout);
+    for (const dir of [legacy, current]) assert.equal(fs.readFileSync(path.join(dir, 'old.json'), 'utf8'), '[0.5]', `${layout}：${dir}`);
+    assert.deepEqual(backupsOf(sd), [], `${layout}：没有移走`);
+  }
+});
+
+test('提醒记录迁移：装完写明移到哪里、并入几条；没有记录时预览也说会移走（#109 审查 P3-01）', t => {
+  const { home, sd, legacy } = legacyHome(t);
+  fs.writeFileSync(path.join(legacy, 'bad.json'), '{坏');
+  const done = runInstaller(['--apply', '--allow-any-branch', '--only', 'claude'], home, sd);
+  assert.equal(done.status, 0, done.stderr);
+  const [backup] = backupsOf(sd).filter(d => fs.existsSync(d));
+  assert.ok(done.stdout.includes(`旧位置的提醒记录已并入 1 条（另有 1 条读不出，没并入）；旧 state 已移到 ${backup}`), done.stdout);
+  assert.doesNotMatch(done.stdout, /待并入/, '装完不再写成待办');
+
+  const empty = legacyHome(t);
+  fs.rmSync(path.join(empty.legacy, 'old.json'));
+  assert.match(ensureHandoffConfig(empty.sd, empty.home), /旧位置没有提醒记录[\s\S]*旧 state 会移到/);
+});
+
+test('isOurHook 先按 shell 规则展开 ~、$HOME 和 env 写法；重装不重复登记（#109 审查 P2-02）', t => {
+  const { home, sd } = legacyHome(t);
+  const rel = '.claude/hooks/context-handoff/context_handoff.py';
+  const ours = [
+    `python3 ~/${rel}`, `python3 $HOME/${rel}`, `python3 "$HOME/${rel}"`, `python3 "\${HOME}/${rel}"`, `python3 "$HOME"/${rel}`,
+    `/usr/bin/env python3 ~/${rel}`, `/usr/bin/env python3 "${home}/${rel}"`, `env PYTHONUTF8=1 python3 $HOME/${rel}`,
+  ];
+  for (const command of ours) assert.equal(isOurHook({ command }, { home, state: sd }), true, command);
+  const theirs = [
+    `python3 '$HOME/${rel}'`, `python3 "~/${rel}"`, `python3 $HOMEBREW/${rel}`, `python3 ~other/${rel}`, `/usr/bin/env python3 ~/other/context_handoff.py`, `/usr/bin/env python3`, `python3 "没收尾 ${rel}`,
+  ];
+  for (const command of theirs) assert.equal(isOurHook({ command }, { home, state: sd }), false, command);
+  const settings = path.join(home, '.claude', 'settings.json');
+  fs.writeFileSync(settings, JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: ours.map(command => ({ type: 'command', command })) }] } }));
+  assert.equal(quiet(() => main(['--apply', '--only', 'claude', '--allow-any-branch'], home, { AGENT_KIT_STATE_DIR: sd })), 0);
+  const commands = JSON.parse(fs.readFileSync(settings, 'utf8')).hooks.UserPromptSubmit.flatMap(g => g.hooks.map(h => h.command));
+  assert.equal(commands.filter(c => c.includes('context_handoff.py')).length, 1, commands.join('\n'));
+});
+
 test('上下文提醒配置：没有旧位置时拷示例；预览不写', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-home-'));
   const sd = path.join(home, 'state');
