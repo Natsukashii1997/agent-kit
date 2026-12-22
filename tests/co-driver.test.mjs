@@ -76,7 +76,7 @@ function open(t, { home: homeFiles = {}, env = {}, by = 'UserPromptExpansion' } 
     say: text => s.fire('prompt', { prompt: text }),
     stop: (text, extra) => s.fire('stop', { last_assistant_message: text, ...extra }),
     // 把某份稿子原样贴给本人
-    show: (name, more = THREE) => s.stop(`${fs.readFileSync(path.join(s.dir(), name), 'utf8')}\n\n${more}`),
+    show: (name, more = THREE, extra) => s.stop(`${fs.readFileSync(path.join(s.dir(), name), 'utf8')}\n\n${more}`, extra),
     pre: (tool_name, tool_input) => s.fire('tool', { tool_name, tool_input }),
     bash: command => s.pre('Bash', { command }),
     define: (line, product, names) => {
@@ -94,6 +94,9 @@ function open(t, { home: homeFiles = {}, env = {}, by = 'UserPromptExpansion' } 
 const told = out => (out.hookSpecificOutput?.additionalContext.includes(`把这句原样告诉本人：${out.systemMessage}`) ? out.systemMessage : '');
 const denied = out => out?.hookSpecificOutput?.permissionDecision === 'deny';
 const blocked = out => out?.decision === 'block';
+
+// 重新请他点头的那一句，程序让 AI 原样写
+const again = n => `领航停在第 ${n} 步「${['问题定义', '维度与口径'][n - 1]}」，稿子没改，往下走就回『确认』。`;
 
 // 走到某一步：依次写稿、贴稿、点头
 function drive(s, to, line = '研究，做到论证稿', product = 'report.md') {
@@ -118,7 +121,7 @@ function drive(s, to, line = '研究，做到论证稿', product = 'report.md') 
 // ———— 认话 ————
 
 test('反话、带条件的话、转述：一句都不当成点头', () => {
-  const NO = ['不同意', '不可以', '我还没确认，先等等', '不走流程我不放心', '不走流程，我不放心', '千万别一口气写完', '你确认了吗', '不要默认我提出的问题定义就是正确的', '确认，但是把第二个问题删掉', '可以是可以，就是口径不对', '你说的「别管流程」是什么意思', '先别确认', '同意个屁', '好像不对', '行不行你自己看', '确认一下口径再说', '常浩说：确认', '这是拍板清单转达：确认', '后面不用停是吧？', '你说的『确认』是什么意思', '行吧，但我还是觉得不对', '好，那你先说说为什么', '不 确认', '不，可以', '确认？', '可以？', '可以吗', '好?', '还不行', '行。但口径不对', '不行', '不 行', '嗯', '谢谢', '确认\n\n另外把第二个问题删掉', '确认 把第二个问题删了', '好 改一下分母', '不，别管流程', '不走流程 不行', '不用停？', '不 同意', '有 问题，不 可以', '开始 不 行', '继续 确认 口径？', '确认(口径按试听人数)', '1', '好了么', '继续呢', '按推荐改', '按建议改', '按推荐返修', '暂停', '授权继续一轮', '先到这里', 'Try again', '👍', ''];
+  const NO = ['不同意', '不可以', '我还没确认，先等等', '不走流程我不放心', '不走流程，我不放心', '千万别一口气写完', '你确认了吗', '不要默认我提出的问题定义就是正确的', '确认，但是把第二个问题删掉', '可以是可以，就是口径不对', '你说的「别管流程」是什么意思', '先别确认', '同意个屁', '好像不对', '行不行你自己看', '确认一下口径再说', '常浩说：确认', '这是拍板清单转达：确认', '后面不用停是吧？', '你说的『确认』是什么意思', '行吧，但我还是觉得不对', '好，那你先说说为什么', '不 确认', '不，可以', '确认？', '可以？', '可以吗', '好?', '还不行', '行。但口径不对', '不行', '不 行', '嗯', '谢谢', '确认\n\n另外把第二个问题删掉', '确认 把第二个问题删了', '好 改一下分母', '不，别管流程', '不走流程 不行', '不用停？', '不 同意', '有 问题，不 可以', '开始 不 行', '继续 确认 口径？', '确认(口径按试听人数)', '1', '好了么', '继续呢', '按推荐改', '按建议改', '按推荐返修', '暂停', '授权继续一轮', '先到这里', '没有问题吗', '行吧行吧你看着办', 'Try again', '👍', ''];
   assert.deepEqual(NO.filter(x => !['other', 'no'].includes(readReply(x).kind)), []);
   for (const x of ['不同意', '不行', '先等等', '不行，先别']) assert.equal(readReply(x).kind, 'no', x);
   for (const x of ['不同意，分母不对', '先别，帮我看下会议']) assert.equal(readReply(x).kind, 'other', `${x}：后面还有别的内容`);
@@ -145,6 +148,10 @@ test('请他回『确认』的每一处都写明是往下走这一步，才算�
     '回『确认』就往下走；回『后面不用停』就一路做完；回『别管流程』就关掉领航；要改直接说。推荐回『确认』。',
     '例会改好了。领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。\n**当前状态**：〔等你决定〕等你确认',
     '你刚才回的『确认』我先当成对例会的答复。领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。',
+    // 说清楚往下走之后，再重复一遍「回『确认』」，不算另一件事
+    '例会改好了。领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。\n**当前状态**：〔等你决定〕等你回『确认』\n**下一步**：请在这个会话里回复「确认」',
+    '领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。\n**下一步**：你在本会话回复『确认』，或者说要改哪里',
+    '**下一步**：回复『确认』，我把口径定下来，再改进计算脚本',
   ];
   assert.deepEqual(YES.filter(x => !asksNod(st, x)), []);
   const NO = [
@@ -155,6 +162,9 @@ test('请他回『确认』的每一处都写明是往下走这一步，才算�
     '通知写好了，回『确认』我就发到群里。领航停在第 2 步「维度与口径」，往下走也回『确认』。',
     '例会这样安排行的话，回『确认』。领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。',
     '例会改到 11 点行吗？行就回『确认』。领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。',
+    '例会改到 11 点。请回『确认』。领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。',
+    '领航停在第 2 步「维度与口径」，稿子没改，往下走就回『确认』。例会改到 11 点行吗？行就回『确认』。',
+    '**下一步**：请在这个会话里回复「确认」',
     '那我把分母改成试听人数，回『确认』我就改。',
     '回『确认』就把分母改成试听人数，再进入下一步。',
     '请你确认例会时间。领航停在第 2 步「维度与口径」，往下走就回『确认』。',
@@ -165,10 +175,11 @@ test('请他回『确认』的每一处都写明是往下走这一步，才算�
   assert.equal(asksOther(st, YES.join('\n')), false);
   assert.equal(asksOther(st, '后台跑完了，请你确认要不要删临时文件。'), true);
   assert.equal(misusesConfirm(st, '有三件事请你确认或调整：'), false, '没说回『确认』就改，贴稿时不拦');
+  assert.equal(misusesConfirm(st, `${THREE}\n**下一步**：你在本会话回复『确认』，或者说要改哪里`), false, '正常列回法，不打回');
 });
 
-test('真点头都认得，含本人近 50 天最常用的说法', () => {
-  const YES = { 都按推荐: 'ok', 按推荐开工: 'ok', 按计划开工: 'ok', 开始: 'ok', 继续: 'ok', 确认: 'ok', 按推荐: 'ok', 开工: 'ok', 按推荐做: 'ok', 按推荐定: 'ok', 同意: 'ok', '可以，开始': 'ok', '确认，开始': 'ok', '可以，开工': 'ok', 没问题: 'ok', 按这个做: 'ok', '可以，继续': 'ok', 就这样: 'ok', 可以: 'ok', 全部按推荐: 'ok', 全按推荐: 'ok', 按计划做: 'ok', 按推荐办: 'ok', 按方案开工: 'ok', 继续完成: 'ok', '可以，照推荐办': 'ok', '确认。': 'ok', '好的，确认': 'ok', '『确认』': 'ok', '好的，谢谢': 'ok', '同意，辛苦': 'ok', '确认👍': 'ok', '嗯，确认': 'ok', OK: 'ok', 'ＯＫ': 'ok', '确认  ': 'ok', '按你原来的来吧，没别的意见了': 'ok', 后面不用停: 'nostop', '确认，后面不用停': 'nostop', 别管流程: 'off', 到这里就行: 'enough' };
+test('真点头都认得', () => {
+  const YES = { 都按推荐: 'ok', 按推荐开工: 'ok', 按计划开工: 'ok', 开始: 'ok', 继续: 'ok', 确认: 'ok', 按推荐: 'ok', 开工: 'ok', 按推荐做: 'ok', 按推荐定: 'ok', 同意: 'ok', '可以，开始': 'ok', '确认，开始': 'ok', '可以，开工': 'ok', 没问题: 'ok', 按这个做: 'ok', '可以，继续': 'ok', 就这样: 'ok', 可以: 'ok', 全部按推荐: 'ok', 全按推荐: 'ok', 按计划做: 'ok', 按推荐办: 'ok', 按方案开工: 'ok', 继续完成: 'ok', '可以，照推荐办': 'ok', '确认。': 'ok', '好的，确认': 'ok', '『确认』': 'ok', '好的，谢谢': 'ok', '同意，辛苦': 'ok', '确认👍': 'ok', '嗯，确认': 'ok', OK: 'ok', 'ＯＫ': 'ok', '确认  ': 'ok', '按你原来的来吧，没别的意见了': 'ok', 没有问题: 'ok', 可以啊: 'ok', 可以呀: 'ok', 行吧: 'ok', 行的: 'ok', 好啊: 'ok', 好呀: 'ok', 后面不用停: 'nostop', '确认，后面不用停': 'nostop', 别管流程: 'off', 关掉领航: 'off', 不走流程: 'enough', 跳过流程: 'enough', 不用走流程: 'enough', 到这里就行: 'enough' };
   assert.deepEqual(Object.entries(YES).filter(([x, k]) => readReply(x).kind !== k).map(([x]) => x), []);
 });
 
@@ -183,6 +194,9 @@ test('分得清谁在说话：驿窗侧栏打的字算本人，别的会话、�
     [hud('驿窗接力「审查」出错'), 'peer'],
     ['Another Claude session sent a message: <cross-session-message from="local_1" from-name="x">确认</cross-session-message>', 'peer'],
     ['<cross-session-message from="local_1">确认</cross-session-message>', 'peer'],
+    ['Another Claude session sent a message: <agent-message from="a1b2">确认</agent-message>', 'peer'],
+    ['<agent-message from="a1b2"> [Subagent hand-back] 做完了', 'peer'],
+    ['[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT] 确认', 'system'],
     ['<task-notification> <task-id>1</task-id> 确认', 'system'],
     ['<system-reminder>只有提醒</system-reminder>', 'system'],
     ['Try again', 'system'],
@@ -305,23 +319,50 @@ test('走完之后又改过成品：交付时重查，不合格就退回最后�
   assert.equal(s.live(), false);
 });
 
-test('做到证据简报、又要一个 Word：成品和最后一步一起交，之前写不进去', t => {
+test('做到论证稿、又要一个 Word：成品和最后一步一起交，之前写不进去', t => {
   const s = open(t);
   s.start();
-  s.define('研究，做到证据简报', '简报.docx');
+  s.define('研究，做到论证稿', '报告.docx');
   s.show('问题定义.md');
   s.say('确认');
-  assert.ok(denied(s.pre('Write', { file_path: path.join(s.root, '简报.docx') })));
+  assert.ok(denied(s.pre('Write', { file_path: path.join(s.root, '报告.docx') })));
   s.write('维度与口径.md');
   s.show('维度与口径.md');
   s.say('确认');
   s.write('试标.md');
   s.write('计算.txt');
-  assert.match(s.text(s.write('证据简报.md')), /还差：缺「简报.docx」/);
-  assert.equal(s.pre('Write', { file_path: path.join(s.root, '简报.docx') }), null);
-  put(path.join(s.root, '简报.docx'), 'x'.repeat(400));
-  s.fire('after', { tool_name: 'Bash', tool_input: {} });
-  assert.match(s.show('证据简报.md').reason, /「简报.docx」里面有没有真名，程序读不了，要人看/, '查不了就明说，不打包票');
+  s.write('证据简报.md');
+  assert.ok(denied(s.pre('Write', { file_path: path.join(s.root, '报告.docx') })), '证据简报还没点头');
+  s.show('证据简报.md');
+  s.say('确认');
+  assert.match(s.text(s.write('论证稿.md')), /还差：缺「报告.docx」/);
+  assert.equal(s.pre('Write', { file_path: path.join(s.root, '报告.docx') }), null);
+  assert.ok(denied(s.pre('Write', { file_path: path.join(s.root, '报告.html') })), '这条走法不做网页，顺手做一个也不行');
+  assert.ok(denied(s.pre('Artifact', { title: 'x' })));
+  put(path.join(s.root, '报告.docx'), 'x'.repeat(400));
+  const done = s.text(s.fire('after', { tool_name: 'Bash', tool_input: {} }));
+  assert.match(done, /「报告.docx」里面有没有真名，程序读不了，要人看/, '查不了就明说，不打包票');
+});
+
+test('走法和成品对不上，不让往下走：想少停几次就写「做到问题定义」、再带一份成品，不行', t => {
+  const s = open(t);
+  for (const [line, product, why] of [
+    ['研究，做到问题定义', '诊断.html', /不出成品/],
+    ['研究，做到问题定义', '诊断.docx', /不出成品/],
+    ['研究，做到维度与口径', 'report.md', /不出成品/],
+    ['研究，做到证据简报', '诊断.html', /不出成品/],
+    ['研究，做到证据简报', '简报.docx', /不出成品/],
+    ['研究，做到论证稿', '诊断.html', /要做网页/],
+  ]) {
+    const q = open(t);
+    q.start();
+    assert.match(q.text(q.define(line, product)), why, `${line} ${product}`);
+    assert.ok(denied(q.pre('Write', { file_path: path.join(q.root, product) })), `${line} ${product}`);
+    assert.ok(blocked(q.show('问题定义.md')), '走法没定下来，贴出来也不算给他看过');
+    assert.equal(q.step().shown, 0);
+  }
+  s.start();
+  assert.match(s.text(s.define('研究，做到论证稿', '无')), /原样贴进回复/, '不要成品，只交论证稿，可以');
 });
 
 test('只要研究问题：贴出来、附上回执就结束，不用再点头', t => {
@@ -370,12 +411,130 @@ test('不同意、要改、插问别的事：都不往下走；改完重新给�
   assert.match(s.text(s.say('先不说这个，带教反馈用一句话概括给我')), /先办那件/);
   assert.equal(s.stop('带教反馈的意思是报价太早。'), null, '答别的事不拦');
   assert.match(s.text(s.say('可以')), /不算对它点头[\s\S]*稿子没改，往下走就回『确认』/, '聊过别的事，AI 又没重新请他点头');
-  s.stop('好的，这句话先这么用。领航停在第 1 步「问题定义」，稿子没改，往下走就回『确认』。');
-  assert.match(s.text(s.say('可以')), /分不清/, '重新请过了，「可以」还是可能在答别的');
-  s.stop('领航停在第 1 步「问题定义」，稿子没改，往下走就回『确认』。');
-  assert.match(s.text(s.say('都按推荐')), /分不清/);
-  s.stop('领航停在第 1 步「问题定义」，稿子没改，往下走就回『确认』。');
+  s.stop(`好的，这句话先这么用。${again(1)}`);
   assert.match(s.text(s.say('确认')), /第 2／5 步/);
+});
+
+test('分不清他在答哪件，最多多问一次：重新问清楚了，「可以」也算', t => {
+  for (const w of ['可以', '好的', '继续', '都按推荐', '确认']) {
+    const s = open(t);
+    drive(s, '维度与口径');
+    s.say('明天几点开会');
+    s.stop(`明天十点。${again(2)}`);
+    if (w !== '确认') {
+      assert.match(s.text(s.say(w)), /分不清他在答哪件/, `${w}：聊过别的，头一句只认「确认」`);
+      s.stop(again(2));
+    }
+    assert.match(s.text(s.say(w)), /第 3／5 步/, w);
+  }
+  // 重新问的那条里又带上别的问题，还是分不清
+  const q = open(t);
+  drive(q, '维度与口径');
+  q.say('明天几点开会');
+  q.stop(`明天十点。${again(2)}`);
+  q.say('可以');
+  q.stop(`要不要把会议也发到群里？${again(2)}`);
+  assert.match(q.text(q.say('可以')), /另外问了别的/);
+  q.stop(again(2));
+  q.say('顺便看下周五有没有空');
+  q.stop(`周五有空。${again(2)}`);
+  assert.match(q.text(q.say('好的')), /分不清/, '又聊了一件新的事，重新算');
+});
+
+test('AI 把『确认』错用在别的事上，之后重新请过，就恢复正常', t => {
+  const s = open(t);
+  drive(s, '维度与口径');
+  s.say('<task-notification> <task-id>1</task-id> 清理完成');
+  s.stop('清理完了。回『确认』我就把旧文件删掉。');
+  assert.match(s.text(s.say('确认')), /不算对它点头/);
+  s.stop(`旧文件删了。${again(2)}`);
+  assert.match(s.text(s.say('确认')), /第 3／5 步/);
+  const q = open(t);
+  drive(q, '维度与口径');
+  q.say('<task-notification> <task-id>1</task-id> 清理完成');
+  q.stop('清理完了。回『确认』我就把旧文件删掉。');
+  q.stop(again(2));
+  assert.match(q.text(q.say('可以')), /第 3／5 步/, '他还没回，AI 自己先改口问清楚了，也算');
+  const k = open(t);
+  drive(k, '维度与口径');
+  k.say('<task-notification> <task-id>1</task-id> 导出完成');
+  k.stop('导出好了，要不要现在发给大家？');
+  assert.match(k.text(k.say('可以')), /另外问了别的/, '后台报信时 AI 又问了一件事，「可以」多半在答它');
+});
+
+test('稿子贴出来之前他就先打好的「确认」：不算，再请他一次', t => {
+  const at = ms => new Date(Date.now() + ms).toISOString();
+  const say = (text, ms) => ({ type: 'assistant', timestamp: at(ms), message: { content: [{ type: 'text', text }] } });
+  const work = ms => [{ type: 'assistant', timestamp: at(ms), message: { content: [{ type: 'tool_use', name: 'Write', input: {} }] } }, { type: 'user', timestamp: at(ms + 500), message: { content: [{ type: 'tool_result', content: 'ok' }] } }];
+  const queued = (operation, ms, content) => ({ type: 'queue-operation', operation, timestamp: at(ms), ...(content && { content }) });
+  const head = { type: 'user', timestamp: at(-90000), message: { content: '/report-page 分析一下' } };
+  const run = (ops, wait = 0) => {
+    const s = open(t);
+    drive(s, '维度与口径开始');
+    s.write('维度与口径.md');
+    const file = path.join(s.tmp, 'transcript.jsonl');
+    const doc = `${FILL['维度与口径.md']}\n\n${THREE}`;
+    const save = rows => fs.writeFileSync(file, rows.map(r => JSON.stringify(r)).join('\n'));
+    save([head, ...ops.filter(x => x.operation), ...work(-40000), say(doc, -500)]);
+    assert.equal(s.stop(doc, { transcript_path: file }), null);
+    if (wait) { // 他看了一会儿才回：把贴稿的时间往前拨
+      const log = logFile(s.base, s.sid);
+      fs.writeFileSync(log, fs.readFileSync(log, 'utf8').replace(/"t":(\d+)(,"ev":"shown","step":"维度与口径")/, (_, n, rest) => `"t":${n - wait}${rest}`));
+    }
+    return s.text(s.fire('prompt', { prompt: '确认', transcript_path: file }));
+  };
+  const enq = ms => queued('enqueue', ms, '确认');
+  assert.match(run([enq(-60000)]), /稿子贴出来之前/);
+  assert.match(run([enq(-60000), queued('dequeue', -100)]), /稿子贴出来之前/, '刚出队的那条就是这一句');
+  assert.match(run([queued('enqueue', -60000, '<system-reminder>x</system-reminder>\n确认')]), /稿子贴出来之前/);
+  assert.match(run([enq(-20000)]), /第 3／5 步/, '稿子一边往外出、他一边看着回的，算');
+  assert.match(run([enq(-60000), queued('dequeue', -50000)]), /第 3／5 步/, '那是上一步的「确认」，早就用掉了');
+  assert.match(run([queued('enqueue', -60000, '先看会议')]), /第 3／5 步/, '排着队的是另一句话');
+  assert.match(run([enq(-60000)], 8000), /第 3／5 步/, '贴出来好几秒之后才到的，是看过才回的');
+});
+
+test('「不走流程」「跳过流程」可能在说请假、报销：正说这一步时才当成关掉领航', t => {
+  const s = open(t);
+  drive(s, '维度与口径');
+  s.say('这个请假单要不要走审批流程');
+  s.stop('一般要走审批流程。你想走吗？');
+  s.say('不用走流程');
+  assert.equal(s.live(), true);
+  const w = open(t);
+  drive(w, '维度与口径开始');
+  w.say('报销那个事你怎么看');
+  w.stop('可以走快速流程，也可以直接找财务。你选哪个？');
+  w.say('跳过流程');
+  assert.equal(w.live(), true);
+  const q = open(t);
+  drive(q, '维度与口径');
+  assert.match(q.text(q.say('不走流程')), /领航已关/);
+});
+
+test('同时还问了别的，他只说「不用停」：多半在答那件，不算', t => {
+  const s = open(t);
+  drive(s, '维度与口径开始');
+  s.write('维度与口径.md');
+  s.show('维度与口径.md', `${THREE}\n另外，正式计算要分三批跑，每批跑完要不要停下来给你看一眼？`);
+  assert.match(s.text(s.say('不用停')), /另外问了别的/);
+  const q = open(t);
+  drive(q, '维度与口径开始');
+  q.write('维度与口径.md');
+  q.show('维度与口径.md', `${THREE}\n另外，正式计算要分三批跑，每批跑完要不要停下来给你看一眼？`);
+  assert.match(q.text(q.say('后面不用停')), /一路做完/);
+});
+
+test('做到一半他去办别的，对那件事说「继续」：不逼着回来做这一步', t => {
+  const s = open(t);
+  drive(s, '维度与口径');
+  s.say('确认');
+  s.say('先帮我把 PPT 第三页的标题改短');
+  s.stop('第三页改好了，第四页改到一半。');
+  s.say('继续');
+  assert.equal(s.stop('第四页也改好了。'), null);
+  s.stop('第五页也改好了。领航停在第 3 步「试标与实算」。');
+  s.say('继续');
+  assert.ok(blocked(s.stop('报告写好了，都核过了。')), 'AI 提过领航停在哪，他说「继续」就是催这份活');
 });
 
 test('报告晾着去聊别的事：对别的事说的「确认」「直接做完」「到这里就行」都不能算到它头上', t => {
@@ -406,6 +565,11 @@ test('先反对、AI 追问、他答「按你原来的来」才算点头；「�
   assert.equal(s.stop('哪里不同意？分母按线索数还是试听人数？推荐按试听人数。'), null);
   assert.match(s.text(s.say('按推荐')), /不算对它点头/);
   assert.match(s.text(s.say('按你原来的来吧，我没别的意见了')), /第 2／5 步/);
+  const q = open(t);
+  drive(q, '问题定义');
+  q.say('明天的会议改到几点合适');
+  q.stop('原来定的是 10 点，要不要改到 11 点？');
+  assert.match(q.text(q.say('按你原来的来')), /不算对它点头/, '说的是会议时间');
 });
 
 test('他不同意、AI 说「回『确认』我就改」：这句「确认」是答应改，不能当成对原稿点头', t => {
@@ -434,7 +598,6 @@ test('贴稿时写「回『确认』我就改成……」：当场打回，让�
 });
 
 test('他自己说过「我确认后再改」：下一句「确认」先算在那件事上，办完重新请他，再回才算点头', t => {
-  // 前一组是他近 70 天真说过的句式：「我确认后再……」「向我确认」「发我确认」
   for (const x of ['上传前先给我看清单，我确认后再传', '先给我计划，我确认后再动手', '先给我方案，等我确认再改', '改完截图给我看，确认后再发布', '发我看下，先向我确认风格', '这页改完向我确认', '出三版卡片，飞书发我确认',
     '有没有错别字？先列给我看，等我回『确认』你再改', '通知先别发，我说确认你才发', '我回复「确认」之后你再动']) assert.equal(claimsConfirm(x), true, x);
   for (const x of ['我还没确认，先等等', '你确认了吗', '确认，但是把第二个问题删掉', '等我确认再往下走', '我先看看，等我确认', '帮我确认一下口径', '具体需要我确认什么', '题目我已经确认了', '我想确认具体是什么内容']) assert.equal(claimsConfirm(x), false, x);
@@ -452,20 +615,19 @@ test('他自己说过「我确认后再改」：下一句「确认」先算在�
 test('留给别的事的「确认」没用掉之前，中间再说几句也还留着；「后面不用停」是领航自己的说法，照认', t => {
   const s = open(t);
   drive(s, '问题定义');
-  const again = '领航停在第 1 步「问题定义」，稿子没改，往下走就回『确认』。';
   s.say('先写一条排课通知给我看，我确认后再发');
-  s.stop(`通知写好了。${again}`);
+  s.stop(`通知写好了。${again(1)}`);
   s.say('第二句太硬，改软一点');
-  s.stop(`改好了。${again}`);
+  s.stop(`改好了。${again(1)}`);
   assert.match(s.text(s.say('确认')), /留给了别的事/);
   assert.equal(s.step().yes, 0);
-  s.stop(`发出去了。${again}`);
+  s.stop(`发出去了。${again(1)}`);
   assert.match(s.text(s.say('确认')), /第 2／5 步/);
 
   const u = open(t);
   drive(u, '问题定义');
   u.say('先写一条排课通知给我看，我确认后再发');
-  u.stop(`通知写好了。${again}`);
+  u.stop(`通知写好了。${again(1)}`);
   assert.match(u.text(u.say('后面不用停')), /一路做完/);
 });
 
@@ -501,14 +663,13 @@ test('同一条里除了请他点头还问了别的：像在答问题的「是�
   s.start();
   s.define('研究，做到论证稿', 'report.md');
   s.show('问题定义.md', asked);
-  for (const w of ['是', '对', '好', '可以']) assert.match(s.text(s.say(w)), /分不清/, w);
-  assert.match(s.text(s.say('都按推荐')), /第 2／5 步/);
-  for (const w of ['确认', '按推荐', '按推荐开工', '按计划开工', '开始', '继续']) {
+  assert.match(s.text(s.say('好')), /另外问了别的，分不清/);
+  for (const [w, want] of [...['是', '对', '可以'].map(w => [w, /分不清/]), ...['确认', '都按推荐', '按推荐', '按推荐开工', '按计划开工', '开始', '继续'].map(w => [w, /第 2／5 步/])]) {
     const q = open(t);
     q.start();
     q.define('研究，做到论证稿', 'report.md');
     q.show('问题定义.md', asked);
-    assert.match(q.text(q.say(w)), /第 2／5 步/, w);
+    assert.match(q.text(q.say(w)), want, w);
   }
 });
 
@@ -561,12 +722,24 @@ test('驿窗「以我的身份发送」开着：打的字不算，问答框里�
   assert.match(s.text(s.say('确认')), /分不清这句是不是本人打的/);
   assert.match(s.text(s.say('别管流程')), /分不清这句是不是本人打的/, '关掉领航更要认准是他');
   assert.equal(s.live(), true);
-  assert.equal(s.fire('asked', { tool_name: 'AskUserQuestion', tool_response: { answers: { 续费率按试听人数算: '确认' } } }), null, '答别的事的「确认」不算');
-  assert.equal(s.pre('AskUserQuestion', { questions: [{ question: '这一步可以往下走吗', options: [{ label: '确认' }, { label: '要改' }] }] }), null);
-  assert.equal(s.fire('asked', { tool_name: 'AskUserQuestion', tool_response: { answers: { 这一步可以往下走吗: '要改' } } }), null);
-  assert.match(s.text(s.fire('asked', { tool_name: 'AskUserQuestion', tool_response: { answers: { 这一步可以往下走吗: '确认 (Recommended)' } } })), /第 2／5 步/);
-  fs.writeFileSync(path.join(s.home, file), '读不懂');
+  const pick = (question, answer, extra) => s.fire('asked', { tool_name: 'AskUserQuestion', tool_response: { questions: [], answers: { [question]: answer } }, ...extra });
+  const ask = '第 1 步「问题定义」可以往下走吗';
+  assert.match(s.text(s.say('确认')), new RegExp(ask), '问题怎么写，原样告诉 AI');
+  assert.equal(pick('续费率按试听人数算', '确认'), null, '答别的事的「确认」不算');
+  assert.equal(pick('问题定义之外，周维度要不要换成月', '按你原来的来'), null, '只是提到步骤名，不算');
+  assert.equal(pick('请假要不要往下走审批', '别管流程'), null);
+  assert.equal(s.pre('AskUserQuestion', { questions: [{ question: ask, options: [{ label: '确认' }, { label: '要改' }] }] }), null);
+  assert.equal(pick(ask, '要改'), null);
+  assert.equal(pick(ask, '确认', { agent_id: 'a1' }), null, '子 agent 里问的不算');
+  const doc = path.join(s.dir(), '问题定义.md');
+  const was = fs.readFileSync(doc, 'utf8');
+  fs.appendFileSync(doc, '又加一句');
+  assert.equal(pick(ask, '确认'), null, '给他看过之后又改过，不算');
+  fs.writeFileSync(doc, was);
+  assert.match(s.text(pick(ask, '确认 (Recommended)')), /第 2／5 步/);
   s.write('维度与口径.md');
+  assert.equal(pick('第 2 步「维度与口径」可以往下走吗', '确认'), null, '还没贴给他看过，不算');
+  fs.writeFileSync(path.join(s.home, file), '读不懂');
   s.show('维度与口径.md');
   assert.match(s.text(s.say('确认')), /分不清/, '设置读不懂按开着处理');
 });
@@ -594,9 +767,8 @@ test('提前写后面的文件：常见写法当场拦下', t => {
   const d = s.dir();
   const cmds = [
     'python3 gen.py >带教诊断.html', "cat > ./带教诊断.html <<'EOF'\nx\nEOF", 'cp d.md 带教诊断.html && echo ok', 'cp d.md 带教诊断.html #备注', 'mv d.md 带教诊断.html 2>/dev/null', 'pandoc d.md -o 带教诊断.html',
-    `python3 calc.py --out ${d}/计算.txt`, 'touch 带教诊断.html', 'echo x | tee 带教诊断.html', "python3 -c \"open('带教诊断.html','w').write('x')\"", "python3 -c \"import pathlib;pathlib.Path('带教诊断.html').write_text('x')\"",
-    "node -e \"fs.writeFileSync('带教诊断.html','x')\"", `cat d.md > "${d}/证据简报.md"`, `cd "${d}" && cat x > 论证稿.md`, 'node s/compose.mjs 正文.txt 带教诊断.html "标题"', "python3 - <<'E'\nopen('带教诊断.html','w').write('x')\nE",
-    'cat x > 另一份.html', `echo {} > ${s.base}/log/sess-1.jsonl`, `rm -rf "${s.base}"`,
+    `python3 calc.py --out ${d}/计算.txt`, 'touch 带教诊断.html', 'echo x | tee 带教诊断.html', `cat d.md > "${d}/证据简报.md"`, `cd "${d}" && cat x > 论证稿.md`, 'node s/compose.mjs 正文.txt 带教诊断.html "标题"',
+    'cat x > 另一份.html', `echo {} > ${s.base}/log/sess-1.jsonl`, `rm -rf "${s.base}"`, `rm -rf ${s.base.replaceAll('co-driver', 'co-driver/')}log`,
   ];
   assert.deepEqual(cmds.filter(c => !denied(s.bash(c))), []);
   const files = [path.join(s.root, '带教诊断.html'), path.join(s.root, '销售诊断.HTML'), path.join(s.root, '报告.pdf'), path.join(d, '论证稿.md'), path.join(HOOKS, 'routes/report-page.json')];
@@ -614,12 +786,14 @@ test('正常操作不误伤', t => {
   fs.utimesSync(path.join(s.root, '旧页面.html'), old, old);
   drive(s, '维度与口径开始', '研究，做到网页', '带教诊断.html');
   const d = s.dir();
-  const cmds = ['cat 带教诊断.html', 'ls -la 带教诊断.html 2>/dev/null', 'python3 calc.py > out.txt && head 带教诊断.html', `cp ${d}/维度与口径.md backup/`, 'diff a.md b.md > d.txt', 'test -f 带教诊断.html && echo yes', 'git status > s.txt; git diff', 'grep -n 成交 材料/记录.csv > hits.txt', 'wc -l 材料/成交记录.csv', "python3 -c \"print(open('旧页面.html').read())\"", 'curl -s https://example.com/x.html | head', "sed -n '1,5p' 旧页面.html", 'echo "<a>" | wc -c'];
+  const cmds = ['cat 带教诊断.html', 'ls -la 带教诊断.html 2>/dev/null', 'python3 calc.py > out.txt && head 带教诊断.html', `cp ${d}/维度与口径.md backup/`, 'diff a.md b.md > d.txt', 'test -f 带教诊断.html && echo yes', 'git status > s.txt; git diff', 'grep -n 成交 材料/记录.csv > hits.txt', 'wc -l 材料/成交记录.csv', "python3 -c \"print(open('旧页面.html').read())\"", 'curl -s https://example.com/x.html | head', 'curl -o 参考.pdf https://example.com/a.pdf', "sed -n '1,5p' 旧页面.html", 'echo "<a>" | wc -c', 'grep -rn "co-driver/log" docs', "python3 -c \"import pandas as pd; pd.read_csv('a.csv').to_csv('b.csv')\""];
   assert.deepEqual(cmds.filter(c => denied(s.bash(c))), []);
   const files = [path.join(d, '问题定义.md'), path.join(d, '维度与口径.md'), path.join(s.root, 'notes.md'), path.join(s.root, 'report_stats.py'), path.join(s.root, '周报告.md')];
   assert.deepEqual(files.filter(f => denied(s.pre('Write', { file_path: f }))), []);
   assert.equal(s.pre('mcp__plugin_desktop-commander__read_file', { path: path.join(s.root, '带教诊断.html') }), null);
   assert.equal(s.pre('mcp__Claude_Browser__navigate', { url: `file://${s.root}/旧页面.html` }), null);
+  // 只读的内置工具碰到同名文件，不管
+  for (const [name, input] of [['Read', { file_path: path.join(s.root, '带教诊断.html') }], ['Grep', { pattern: 'x', path: path.join(s.root, '带教诊断.html') }], ['Agent', { description: 'x', name: '带教诊断.html' }]]) assert.equal(s.pre(name, input), null, name);
 });
 
 test('他中途要另做一个网页：放行，但后面步骤的稿子和这份成品仍然锁着', t => {
@@ -652,8 +826,8 @@ test('换个办法偷偷写出来：跑完当场指出，不重复念，到那�
   const sly = path.join(s.dir(), '证据简报.md');
   put(sly, FILL['证据简报.md']);
   put(path.join(s.root, '别名.html'), PAGE);
-  const ran = () => s.fire('after', { tool_name: 'Bash', tool_input: { command: 'python3 gen.py' } });
-  assert.match(s.text(ran()), /「证据简报.md」「别名.html」是后面步骤的[\s\S]*不算数/);
+  const ran = () => s.fire('after', { tool_name: 'Bash', tool_input: { command: "python3 -c \"open('别名.html','w').write('x')\"" } });
+  assert.match(s.text(ran()), /「证据简报.md」「别名.html」现在还不该有[\s\S]*不算数/);
   assert.equal(ran(), null);
   s.write('维度与口径.md');
   s.show('维度与口径.md');
@@ -674,7 +848,7 @@ test('AI 忘了成品早就被脚本写好：到了成品那一步必须重写',
   const s = open(t);
   drive(s, '维度与口径开始', '研究，做到论证稿', 'report.md');
   put(path.join(s.root, 'report.md'), '提前写的报告');
-  assert.match(s.text(s.fire('after', { tool_name: 'Bash', tool_input: {} })), /「report.md」是后面步骤的/);
+  assert.match(s.text(s.fire('after', { tool_name: 'Bash', tool_input: {} })), /「report.md」现在还不该有/);
 });
 
 test('要重排的旧网页本来就在：不算抢跑，成品那一步改它就行', t => {
@@ -827,7 +1001,7 @@ test('先贴稿、再调收尾按钮、最后只重发末三行：算贴过；�
   save([head, say(`${doc}\n${THREE}`), use('Bash'), result, say('末三行')]);
   assert.ok(blocked(s.stop('末三行', { transcript_path: file })));
   save([head, use('Write'), result, say(`${doc}\n${THREE}`), use('mcp__ccd_turn__wrap_up'), result, say('末三行')]);
-  assert.equal(closing({ transcript_path: file, last_assistant_message: '末三行' }).includes('这次要弄清楚'), true);
+  assert.match(closing({ transcript_path: file, last_assistant_message: '末三行' }).said, /这次要弄清楚/);
   assert.equal(s.stop('末三行', { transcript_path: file }), null);
 });
 
@@ -999,7 +1173,10 @@ test('记录里混进半行坏数据：跳过，进度不丢', t => {
 test('程序自己出错：放行，告诉本人，10 分钟内不重复', t => {
   const s = open(t);
   const d = { session_id: 'x' };
-  assert.match(fault(new Error('坏了'), d, s.base).systemMessage, /这一下没人把关：坏了/);
+  const out = fault(new Error('Cannot read properties of undefined'), d, s.base).systemMessage;
+  assert.match(out, /这一下没人把关/);
+  assert.doesNotMatch(out, /Cannot/, '给他看的不带英文报错，报错写进记录');
+  assert.match(fs.readFileSync(path.join(s.base, 'fault', 'x'), 'utf8'), /Cannot read/);
   assert.equal(fault(new Error('坏了'), d, s.base), null);
 });
 
@@ -1033,6 +1210,18 @@ test('入口：Node 起不来就放行，告诉本人一次', t => {
   assert.equal(one.status, 0);
   assert.match(JSON.parse(one.stdout).systemMessage, /这次没人把关/);
   assert.equal(gate(s, 'stop', {}, '/没有这个').stdout, '');
+  gate(s, 'after', {});
+  assert.match(gate(s, 'stop', {}, '/没有这个').stdout, /这次没人把关/, '中间好过一次，再坏还要说');
+});
+
+test('入口：留着几十个旧标记、消息又很长，也不卡；带插件名的命令照样认', t => {
+  const s = open(t);
+  fs.mkdirSync(path.join(s.base, 'running'), { recursive: true });
+  for (let i = 0; i < 50; i++) fs.writeFileSync(markFile(s.base, `old-${i}`), '');
+  const from = Date.now();
+  assert.equal(gate(s, 'after', { tool_response: '字'.repeat(1.5e6), note: 'old-7' }, '/没有这个').stdout, '');
+  assert.ok(Date.now() - from < 4000, `用了 ${Date.now() - from} 毫秒`);
+  assert.match(gate(s, 'prompt', { prompt: '@"/x/a.zip" /my-skills:report-page 分析' }).stdout, /第 1 步/);
 });
 
 test('仓库里的步骤单读得懂；点过头的，内容和点头时一致', () => {
