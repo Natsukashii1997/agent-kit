@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isEntry, parseJson, readStdin } from '../lib/common.mjs';
 import {
-  append, asksMore, asksNod, asksOther, asksOwner, checkStep, clock, closing, commandIn, coverage, drift, earlyFiles, filesOf, finalProblems, findSkill, fold, hasReceipt, HERE, isLast,
+  append, asksMore, asksNod, asksOther, asksOwner, checkStep, claimsConfirm, clock, closing, commandIn, coverage, drift, earlyFiles, filesOf, finalProblems, findSkill, fold, hasReceipt, HERE, isLast,
   lineName, loadRoute, lockedWhy, markFile, missingLines, misusesConfirm, places, productLocked, pushesSkip, readLog, readReply, readText, receipt, SHOWN_AT, speaker,
   stepName, typedIsOwner, writeTargets,
 } from './core.mjs';
@@ -193,7 +193,7 @@ function prompt(c) {
   const file = waiting ? path.basename(checkStep(st, c.route).file) : '';
 
   if (reply.kind === 'other' || reply.kind === 'no') {
-    c.log({ ev: 'talk', ...(reply.kind === 'no' && { no: true }) });
+    c.log({ ev: 'talk', ...(reply.kind === 'no' && { no: true }), ...(claimsConfirm(text) && { claimed: true }) });
     if (!waiting) return c.say(`${where}还没做完。说的是这件事就接着做；说的是别的事就先办那件，办完提一句领航停在哪一步。`);
     if (st.aside) return c.say(`${where}还在等他点头。这句话不是点头，照常办他说的，不用每次提领航。他要接着做这份，就原样写一句：${askAgain(st)}`);
     return c.say(`${where}：这句话不是点头。要改稿子就直接改「${file}」，不用先问能不能改，改完把内容原样贴给他看；说的是别的事就先办那件，这一步继续等。稿子没动的话，结尾原样写一句：${askAgain(st)}`);
@@ -215,7 +215,9 @@ function prompt(c) {
     if (st.aside && reply.clear) c.log({ ev: 'back' }); // 「继续」「确认」这类话是催这份活，回到这一步
     return c.say(`${where}还没做完，也还没给本人看过这一步的内容，这句话不算对它点头。说的是这件事就接着做；说的是别的事就先办那件，办完提一句领航停在哪一步。`);
   }
-  const why = notNod(st, reply, text);
+  const claimed = st.claimed && reply.kind === 'ok';
+  if (claimed) c.log({ ev: 'talk', claimed: false }); // 用掉了：再请他一次，下一句「确认」就算这一步的
+  const why = claimed ? '他前面把「确认」留给了别的事' : notNod(st, reply, text);
   if (why) return c.say(`${where}：${why}，「${quote(text)}」不算对它点头。先照这句话办。稿子要跟着改就改完重新贴给他看；不用改就原样写一句：${askAgain(st)}`);
   if (reply.kind === 'enough') return turnOff(c, text);
   const check = checkStep(st, c.route);

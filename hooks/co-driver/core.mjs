@@ -88,7 +88,7 @@ export function fold(events) {
   const st = {
     skill: s.skill, root: s.root, dir: s.dir, skillDir: s.skillDir, transcript: s.transcript, started: s.t, since: s.t,
     label: null, open: false, steps: [FIRST], product: null, keep: [], i: 0,
-    shown: null, talked: false, asking: false, aside: false, asides: [], seen: false, nostop: null, end: null, receipt: false,
+    shown: null, talked: false, asking: false, claimed: false, aside: false, asides: [], seen: false, nostop: null, end: null, receipt: false,
     blocks: 0, told: '', rows: {}, early: [], notes: [],
   };
   const row = () => (st.rows[st.steps[st.i]] ||= { shown: 0, asks: 0 });
@@ -100,7 +100,7 @@ export function fold(events) {
   const next = t => {
     back(t);
     st.i += 1;
-    Object.assign(st, { was: st.since, since: t, shown: null, talked: false, asking: false, blocks: 0, told: '' });
+    Object.assign(st, { was: st.since, since: t, shown: null, talked: false, asking: false, claimed: false, blocks: 0, told: '' });
   };
   for (const e of events.slice(from + 1)) {
     if (e.step !== undefined && e.step !== st.steps[st.i]) continue; // 两个钩子同时推进同一步，只算一次
@@ -108,7 +108,7 @@ export function fold(events) {
     else if (e.ev === 'shown') {
       row().shown += 1;
       back(e.t);
-      Object.assign(st, { shown: { digest: e.digest, multi: e.multi }, talked: false, asking: true, seen: true, blocks: 0 });
+      Object.assign(st, { shown: { digest: e.digest, multi: e.multi }, talked: false, asking: true, claimed: false, seen: true, blocks: 0 });
     } else if (e.ev === 'yes') {
       Object.assign(row(), { quote: e.quote, at: e.t, digest: st.shown?.digest });
       if (e.nostop) st.nostop = e.quote;
@@ -125,7 +125,7 @@ export function fold(events) {
         st.asides.push([e.t, Infinity]);
         st.aside = true;
       }
-      Object.assign(st, { talked: Boolean(st.shown), asking: false });
+      Object.assign(st, { talked: Boolean(st.shown), asking: false, claimed: e.claimed ?? st.claimed });
     } else if (e.ev === 'back') back(e.t);
     else if (e.ev === 'asking') st.asking = e.on;
     else if (e.ev === 'prompt') st.blocks = 0;
@@ -180,6 +180,14 @@ export function readReply(text) {
   const sure = original || has('sure');
   return { kind: ['no', 'off', 'enough', 'nostop'].find(has) || 'ok', original, sure, clear: sure || has('all') || has('go') };
 }
+
+// 他插进来办别的事时常说「我确认后再发」「改完向我确认」：下一句「确认」是给那件事的。
+// 说的就是往下走这一步的不算。句式照他近 70 天的原话定（2026-12-23）
+const CLAIM = new RegExp([
+  '(?:我(?:回复?|说|打)?|(?:^|[，,。；;]))\\s*[『「“"\']?确认[』」”"\']?(?:了|之后|以后|后)?[，,]?\\s*你?(?:再|才)(?![^。！!？?；;，,\\n]{0,6}(?:往下|下一步|继续))', // 我确认后再……
+  '(?:向|跟|和|给|让|发)我(?:来|再)?确认(?!什么|哪)', // 向我确认、发我确认
+].join('|'));
+export const claimsConfirm = text => CLAIM.test(text);
 
 // 这条消息是谁说的。owner：本人打的字（含从驿窗侧栏打的）；peer：别的会话或别的 AI 转来的；system：后台通知之类。
 // text 去掉了驿窗外壳和系统附在前面的提醒

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { asksNod, asksOther, asksOwner, closing, commandIn, coverage, extraQuestions, loadRoute, logFile, markFile, misusesConfirm, pushesSkip, readReply, routeDigest, speaker, writeTargets } from '../hooks/co-driver/core.mjs';
+import { asksNod, asksOther, asksOwner, claimsConfirm, closing, commandIn, coverage, extraQuestions, loadRoute, logFile, markFile, misusesConfirm, pushesSkip, readReply, routeDigest, speaker, writeTargets } from '../hooks/co-driver/core.mjs';
 import { fault, handle } from '../hooks/co-driver/gate.mjs';
 
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'co-driver');
@@ -431,6 +431,42 @@ test('贴稿时写「回『确认』我就改成……」：当场打回，让�
   const text = fs.readFileSync(path.join(s.dir(), '问题定义.md'), 'utf8');
   assert.equal(s.stop(`${text}\n\n${THREE}`), null);
   assert.match(s.text(s.say('确认')), /第 2／5 步/);
+});
+
+test('他自己说过「我确认后再改」：下一句「确认」先算在那件事上，办完重新请他，再回才算点头', t => {
+  // 前一组是他近 70 天真说过的句式：「我确认后再……」「向我确认」「发我确认」
+  for (const x of ['上传前先给我看清单，我确认后再传', '先给我计划，我确认后再动手', '先给我方案，等我确认再改', '改完截图给我看，确认后再发布', '发我看下，先向我确认风格', '这页改完向我确认', '出三版卡片，飞书发我确认',
+    '有没有错别字？先列给我看，等我回『确认』你再改', '通知先别发，我说确认你才发', '我回复「确认」之后你再动']) assert.equal(claimsConfirm(x), true, x);
+  for (const x of ['我还没确认，先等等', '你确认了吗', '确认，但是把第二个问题删掉', '等我确认再往下走', '我先看看，等我确认', '帮我确认一下口径', '具体需要我确认什么', '题目我已经确认了', '我想确认具体是什么内容']) assert.equal(claimsConfirm(x), false, x);
+  const s = open(t);
+  drive(s, '问题定义');
+  s.say('先放一放。带教反馈里有没有错别字？先列给我看，等我回『确认』你再改');
+  // 真机试跑里 AI 的写法：把两件事分开了，但他多半还是照自己说的回「确认」
+  s.stop('有两处不通顺。只想改反馈就回「改带教反馈」。\n\n领航停在第 1 步「问题定义」，稿子没改，往下走就回『确认』。');
+  assert.match(s.text(s.say('确认')), /留给了别的事/);
+  assert.equal(s.step().yes, 0);
+  s.stop('两处都改好了。领航停在第 1 步「问题定义」，稿子没改，往下走就回『确认』。');
+  assert.match(s.text(s.say('确认')), /第 2／5 步/);
+});
+
+test('留给别的事的「确认」没用掉之前，中间再说几句也还留着；「后面不用停」是领航自己的说法，照认', t => {
+  const s = open(t);
+  drive(s, '问题定义');
+  const again = '领航停在第 1 步「问题定义」，稿子没改，往下走就回『确认』。';
+  s.say('先写一条排课通知给我看，我确认后再发');
+  s.stop(`通知写好了。${again}`);
+  s.say('第二句太硬，改软一点');
+  s.stop(`改好了。${again}`);
+  assert.match(s.text(s.say('确认')), /留给了别的事/);
+  assert.equal(s.step().yes, 0);
+  s.stop(`发出去了。${again}`);
+  assert.match(s.text(s.say('确认')), /第 2／5 步/);
+
+  const u = open(t);
+  drive(u, '问题定义');
+  u.say('先写一条排课通知给我看，我确认后再发');
+  u.stop(`通知写好了。${again}`);
+  assert.match(u.text(u.say('后面不用停')), /一路做完/);
 });
 
 test('等他点头的时候，后台任务报信、AI 顺口请他确认别的事：这句「确认」不算', t => {
