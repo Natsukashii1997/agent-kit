@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isEntry, parseJson, readStdin } from '../lib/common.mjs';
 import {
-  append, asksConfirm, asksMore, asksNod, asksOther, asksOwner, checkStep, claimsConfirm, clock, closing, commandIn, coverage, drift, earlyFiles, filesOf, finalProblems, findSkill, fold, hasReceipt, HERE, isLast,
+  append, asksConfirm, asksMore, asksNod, asksOwner, checkStep, claimsConfirm, clock, closing, commandIn, coverage, drift, earlyFiles, filesOf, finalProblems, findSkill, fold, hasReceipt, HERE, isLast,
   lineName, loadRoute, lockedWhy, markFile, missingLines, misusesConfirm, places, plain, pushesSkip, readLog, readReply, readText, receipt, sentTooEarly, SHOWN_AT, speaker,
   stepName, typedIsOwner, webLocked, writeTargets,
 } from './core.mjs';
@@ -122,7 +122,9 @@ function start(c) {
     if (d.agent_id || events.slice(events.findLastIndex(e => e.ev === 'start') + 1).every(e => e.ev === 'prompt')) return null;
     return c.say(`${live.skill} 的领航还在进行：第 ${live.i + 1} 步「${stepName(live)}」，接着做这一步。本人想另起一份，先请他回『别管流程』关掉这份，再重新打命令。`);
   }
-  if (!route.ready) return tell(d, `${name} 的领航步骤单还没给本人点头，或者点头之后又改过，这次没有启用。`);
+  if (!route.approved.date && !route.ready) return null; // 没点过头的，装上也什么都不做
+  // 他打一次命令，应用先后报「展开命令」和「发消息」两次，只在后一次说
+  if (!route.ready) return d.hook_event_name === 'UserPromptExpansion' ? null : tell(d, `${name} 的领航步骤单在本人点头之后又改过，这次没有启用。`);
   if (d.agent_id) return tell(d, `${name} 是在子 agent 里调用的，没法停下来给本人看，领航没有启动。`);
 
   const root = env.CLAUDE_PROJECT_DIR || d.cwd;
@@ -173,7 +175,7 @@ function turnOff(c, text) {
 }
 
 // 他这句话算不算对这一步点头。算就返回空串，不算返回原因。
-// 分不清的最多多问一次：重新问清楚之后（refused），整句同意就算
+// 分不清的先多问一次：重新问清楚之后（refused），整句同意就算。还认不出来，就让 AI 整份重贴，从头请他
 function notNod(st, reply, text) {
   if (st.claimed && reply.kind === 'ok') return '他前面把「确认」留给了别的事';
   if (!st.asking) return reply.original && !st.aside ? '' : '你上一条没有请他对这一步点头，或者别的事也让他回『确认』，分不清他在答哪件';
@@ -221,7 +223,9 @@ function prompt(c) {
   }
   const why = notNod(st, reply, text) || (sentTooEarly(st, c.d.transcript_path, text) ? '这句是在稿子贴出来之前发的，他那时还没看到' : '');
   if (why) c.log({ ev: 'refused' });
-  if (why) return c.say(`${where}：${why}，「${quote(text)}」不算对它点头。先照这句话办。稿子要跟着改就改完重新贴给他看；不用改就原样写一句：${askAgain(st)}别的事要他回话，换个说法，不要也写『确认』。`);
+  if (why) return c.say(`${where}：${why}，「${quote(text)}」不算对它点头。先照这句话办。${st.refused
+    ? `他回了不止一次都没认出来，别再让他猜：把「${file}」整份重贴一遍，这条里不问别的事。${PASTE}${THREE_WAYS}`
+    : `稿子要跟着改就改完重新贴给他看；不用改就原样写一句：${askAgain(st)}别的事要他回话，换个说法，不要也写『确认』。`}`);
   if (reply.kind === 'enough') return turnOff(c, text);
   const check = checkStep(st, c.route);
   if (!check.ok || check.digest !== st.shown.digest) return c.say(`${where}：本人点头了，但「${file}」在给他看过之后又改过，不算。把现在的内容原样贴给他，再请他回一次。`);
@@ -338,15 +342,14 @@ function stop(c) {
   if (p.show) {
     const text = readText(p.check.file);
     const pasted = coverage(text, said) >= SHOWN_AT;
-    // 已经给他看过，正等他回话。每次都看一眼：这条里请他回『确认』，为的是不是这一步，有没有又问别的（away：只问了别的）。
+    // 已经给他看过，正等他回话。AI 又开口的，看这条是不是还在为这一步请他：只为别的事问他的（away），他下一句回什么都先不算。
     // 聊过别的之后整份重贴的，按重新给他看一次算
     if (st.shown?.digest === p.check.digest && !(st.talked && pasted)) {
       const again = asksNod(st, said);
       const more = asksMore(st, text, said);
-      const on = !asksOther(st, said) && (again || st.asking);
+      const on = again || (st.asking && !more);
       const multi = more || (!again && st.multi);
-      const away = more && !again;
-      if (on !== st.asking || multi !== st.multi || away) c.log({ ev: 'asking', on, multi, away, from });
+      if (on !== st.asking || multi !== st.multi) c.log({ ev: 'asking', on, multi, away: !on, from });
       return null;
     }
     if (!pasted && st.aside && !st.shown) return null; // 稿子刚写好他就问起别的，先答他，贴稿等回到这一步

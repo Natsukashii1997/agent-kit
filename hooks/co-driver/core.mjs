@@ -315,18 +315,22 @@ const outside = (fileText, reply) => String(reply || '').split('\n').filter(l =>
 // AI 请他回『确认』的每一处，各是为了什么。他回一句「确认」只能算在一件事头上，所以要先看 AI 是在为哪件事要这句话。
 // step：照稿子往下走这一步；other：别的事，或者确认之后再改稿子；vague：看不出来；
 // apart：用的是另一句话，比如『确认发送』，混不了；same：收尾那几行里看不出为了什么的，当成重复前面说过的。
-// 只看提出请求的说法（回『确认』、请你确认某事），「你刚才回的『确认』」不算，「推荐回『确认』」也不算。
+// 只看提出请求的说法（回『确认』、请你确认某事），「你刚才回的『确认』」「你原话是回『确认』就改」「没有等你确认」不算，「推荐回『确认』」也不算。
+// 请求前面说的是已经做完的事（「改后的稿子」「已经换成试听人数」），不当成要他这句『确认』去做。
 // 用历次试跑里 AI 的原话对过（2026-12-23）
-const ASKING = /(?:回复?|说|打|答)(?:一?[句次声个下])?\s*:?\s*[*`]*[『「“"'][*`]*确认|(?:请|麻烦|要|等|让|跟|和|需要)你(?:本人|再|来)?确认(?=[^,。;!?\n」』]{2})/;
-const REPEAT = /^\s*(?:我)?(?:推荐|建议)(?:你)?(?:直接)?回复?\s*[『「“"'][^』」”"']*[』」”"']\s*$/;
+const ASKING = /(?:回复?|说|打|答)(?:一?[句次声个下])?\s*:?\s*[*`]*[『「“"'][*`]*确认|(?<![没不](?:有|用|必|再|需)?)(?:请|麻烦|要|等|让|跟|和|需要)你(?:本人|再|来)?确认(?=[^,。;!?\n」』]{2})/;
+const REPEAT = /^\s*(?:我)?(?:推荐|建议)(?:你)?(?:直接)?回复?\s*[『「“"'][^』」”"']*[』」”"']\s*$|(?:原话|说的|说过)(?:是|:)?\s*回复?\s*[『「“"']/;
 const QUOTED = /[『「“"'][*`]*确认/;
 const EXACT = /[『「“"'][*`]*确认[*`]*[』」”"']/;
 const THEN_CHANGE = /(?:就|再|来)改(?![进善])|改成|改为|换成|删掉|去掉|加上|补上|调整/;
 const NEXT_STEP = /往下|下一步|进入|第\s*[\d一二三四五六七]+\s*(?:\/\s*\d+\s*)?步|领航|这一步/;
 const DEED = /改(?![进善])|删|换|发(?![现生展])|合并|提交|替换|推送|安装|装上|预约|预订|付款|支付|转发|转给|归档|撤回|下载|上线|部署|新建|创建/;
+const DONE = /(?:已经?|刚刚?)(?:改成|改为|换成|删掉|去掉|加上|补上|调整|[改换删发])|(?:改成|改为|换成|删掉|去掉|加上|补上|调整|[改换删发])(?:[了后好完]|过(?!去))/g;
 const THIS_WORK = /计算|口径|稿|简报|继续|接着|开始/;
-function whyConfirm(st, piece) {
-  if (QUOTED.test(piece) && !EXACT.test(piece)) return 'apart';
+function whyConfirm(st, whole) {
+  if (QUOTED.test(whole) && !EXACT.test(whole)) return 'apart';
+  const at = whole.search(QUOTED);
+  const piece = at < 0 ? whole.replace(DONE, '') : whole.slice(0, at).replace(DONE, '') + whole.slice(at);
   if (THEN_CHANGE.test(piece)) return 'other';
   if (NEXT_STEP.test(piece)) return 'step';
   if (DEED.test(piece)) return 'other';
@@ -334,9 +338,9 @@ function whyConfirm(st, piece) {
   return THIS_WORK.test(piece) || names.some(n => piece.includes(n)) ? 'step' : 'vague';
 }
 const confirmAsks = (st, reply) => String(reply || '').normalize('NFKC').split('\n').flatMap(line => line
-  .replace(TAIL, '').replace(/\([^()]*\)/g, '')
-  // 一句里列几种回法的，从第二种起在逗号处断开；「例会行的话，回『确认』」前半句是条件，不断
-  .split(/[。;!?]|(?<=[』」”"'][^。;!?]*)[,、]\s*(?=(?:或者?|也可以)?\s*(?:直接)?(?:回复?\s*[*`]*[『「“"']|说))|[,、]\s*(?=有?要改)/)
+  .replace(TAIL, '').replace(/\([^()]*\)/g, '').replace(/(\*\*|`)确认\1/g, '『确认』')
+  // 一句里列几种回法的，从第二种起断开；「例会行的话，回『确认』」前半句是条件，不断
+  .split(/[。;!?]|(?<=[』」”"'])\s*(?=或者?(?:直接)?(?:告诉|说))|(?<=[』」”"'][^。;!?]*)[,、]\s*(?=(?:或者?|也可以)?\s*(?:直接)?(?:回复?\s*[*`]*[『「“"']|说))|[,、]\s*(?=有?要改)/)
   .filter(p => ASKING.test(p) && !REPEAT.test(p)).map(p => {
     const why = whyConfirm(st, p);
     return { why: why === 'vague' && TAIL.test(line) ? 'same' : why, exact: EXACT.test(p) };
@@ -348,7 +352,6 @@ export const asksNod = (st, reply) => {
   const asks = confirmAsks(st, reply).map(a => a.why);
   return asks.includes('step') && !asks.includes('other') && (st.refused || !asks.includes('vague'));
 };
-export const asksOther = (st, reply) => confirmAsks(st, reply).some(a => a.why === 'other');
 export const asksConfirm = (st, reply) => confirmAsks(st, reply).some(a => a.exact);
 // 除了请他点头还有没有另外问事。「另外需要你确认……」没有问号，也是在问
 export const asksMore = (st, fileText, reply) => extraQuestions(fileText, reply).length > 0 || confirmAsks(st, outside(fileText, reply)).some(a => !['step', 'same'].includes(a.why));
