@@ -202,7 +202,7 @@ export const claimsConfirm = text => CLAIM.test(text);
 const HUD = /^The agent-hud plugin sent a message:\n([\s\S]*?)\n\nThis is how Claude Code surfaces/;
 const PEER = /^(?:Another Claude session sent a message:\s*)?<(?:cross-session|agent)-message\b|^\[Agent HUD · 来自 |^ChatGPT 对「|^驿窗接力「/;
 // 最后两句是应用断线重试时自己发的，不是本人在说别的事
-const SYSTEM = /^(?:\[MESSAGE FROM NON-USER SOURCE|<(?:task-notification|scheduled-task|ci-monitor-event|side-sessions-event|local-command|command-name|bash-)|Stop hook feedback|This session is being continued|Try again$|Continue from where you left off\.?$)/;
+const SYSTEM = /^(?:\[MESSAGE FROM NON-USER SOURCE|\[Cross-session (?:idle|delivery) notice\]|<(?:task-notification|scheduled-task|ci-monitor-event|side-sessions-event|local-command|command-name|bash-)|Stop hook feedback|This session is being continued|Try again$|Continue from where you left off\.?$)/;
 export function speaker(prompt) {
   const text = String(prompt || '').replace(/^(?:\s*<system-reminder>[\s\S]*?<\/system-reminder>)+/, '').trim();
   const inner = (text.match(HUD)?.[1] ?? text).trim();
@@ -322,8 +322,12 @@ const ASKING = new RegExp([
   `(?<once>『确认』(?:之|以)?后${THEN}|${NOT}(?:(?<![\\p{L}\\p{N}])|(?:请|要|等|让|给|需要)?你(?:本人|再|来)?|一)确认(?:(?=再|才|就)|[^,『』]{0,12}?(?:之后|以后|之前|以前|[前后了完]|的话)+${THEN}))`,
   `(?<check>${NOT}(?:请|麻烦|要|等|让|给|跟|和|需要)你(?:本人|再|来)?确认(?=[^,」』]{2}))`,
 ].join('|'), 'gu');
-// 紧挨着『确认』前面是在转述他或者 AI 说过的话，不算请他：「你原话是回『确认』就改」「我上轮说回『确认』会两件事一起通过，说错了」
-const retold = (before, after) => /原话(?:是|说|[:『「“"])*$/.test(before) || (/(?:上一?[轮条次回]|刚才|刚刚)[你我说是又里]*$/.test(before) && !/就|我会|我来|我再/.test(after));
+// 紧挨着『确认』前面是在复述，不算请他。复述他的：「你原话是回『确认』就改」「你先前说回『确认』再改」「你刚才回『确认』，我就改了」。
+// 复述 AI 自己的，后面不能又说要做什么：「我上轮说回『确认』会两件事一起通过，说错了」算，「我刚才说回『确认』就群发」不算
+const PAST = '上一?[轮条次回]|刚才|刚刚|先前';
+const HIS = new RegExp(`(?:原话|(?<![按照])你[^,:]{0,6}(?:说|要求|让我))[了过好的是说]*(?::?[『「“"])?(?:等[你我])?$|(?:你(?:${PAST}|之前|前面)|(?:${PAST})你)[又是里]*$`);
+const MINE = new RegExp(`(?:(?:${PAST})[我说是又里过]*|我[^,:]{0,6}说[了过的是]*)$`);
+const retold = (before, after) => HIS.test(before) || (MINE.test(before) && !/就|我会|我来|我再/.test(after));
 
 // 是不是在说这一步。认得的说法才算，认不出就当是别的事：『确认』前面只能是看哪儿、没问题就、在这里这类话，后面头一件得是往下走
 const squash = s => s.toLowerCase().replace(/〔[^〕]*〕/g, '').replace(/[^\p{L}\p{N}『』,:、()]+/gu, '');
@@ -339,7 +343,7 @@ function phrases(st) {
   const which = '(?:的|新|上面|改后|贴过|[这那][份套个版些])*';
   return {
     before: new RegExp(`${doc}|${step}|领航还?停在|稿子没改|往下[走做算]|开始|算|(?:三种)?回法|${HERE_IN}|没有?问题|没意见|同意|ok|的话|上面|贴过|改后|下面是|[这那][份套个版些]|建议|直接|没有|看完|[请你我看再也就的按照等要]`, 'g'),
-    after: new RegExp(`^(?:(?:之|以)?后)?(?:[那我你就便会再才能不去]|接着|继续|即可|两个字)*(?:$|[行好]$|可以$|往下|${step}|(?:进入|开始)(?:下一步|${step}|${which}${doc})|(?:开始|正式|实际)*(?:$|计算$|算$|跑数$|做?分析$|[写做定][出成]?(?:$|${which}${doc}))|(?:等于)?(?:[两几]件事?)?[都全]?[按照]${which}(?:${doc}|往下|开始|继续|[走做来写]))`),
+    after: new RegExp(`^(?:(?:之|以)?后)?(?:[那我你就便会再才能不去]|接着|继续|即可|两个字)*(?:$|[行好]$|可以$|往下|${step}|(?:进入|开始)(?:下一步|${step}|${which}${doc})|(?:开始|正式|实际)*(?:$|计算$|算$|跑数$|做?分析$|[写做定][出成]?(?:$|${which}${doc}))|(?:等于)?(?:[两几]件事?)?[都全]?[按照]${which}(?:${doc}|往下|开始|继续|[走做来写])|(?:这[次句])?只?(?:对应|针对|指|算)(?:的是)?${which}(?:${doc}|${step}|领航|这一步))`),
     check: new RegExp(`^${which}(?:${doc}|${step}|这一步)`),
   };
 }
