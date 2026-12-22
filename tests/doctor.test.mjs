@@ -69,6 +69,8 @@ test('拆掉的 hook 还挂在设置里（#314）：报 ⚠ 并点名，别处�
   const old = check(`"/n" "${path.join(dir, 'runtime', 'hooks', 'restate-guard.mjs')}"`);
   assert.equal(old.status, 'warn');
   assert.ok(old.detail.some(d => d.includes('已拆的 hook 还挂着：restate-guard.mjs')), old.detail.join('；'));
+  const legacy = check(`"/usr/bin/python3" "${path.join(home, '.claude', 'hooks', 'context-handoff', 'context_handoff.py')}" --state-dir "/s"`);
+  assert.ok(legacy.detail.some(d => d.includes('已拆的 hook 还挂着：context-handoff/context_handoff.py')), '旧位置的也点名');
   assert.equal(check('"/n" "/other-project/hooks/restate-guard.mjs"').status, 'ok');
 });
 

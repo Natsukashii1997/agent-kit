@@ -153,9 +153,12 @@ export function ourClaudeEvents(node = stableNode(), base = KIT, python = stable
 export function mergeHooks(config, groups, { remove = false, event = 'PreToolUse', roots, mine = h => isOurHook(h, roots) } = {}) {
   const out = structuredClone(config || {});
   out.hooks ||= {};
-  const kept = (out.hooks[event] || [])
-    .map(g => ({ ...g, hooks: (g.hooks || []).filter(h => !mine(h)) }))
-    .filter(g => g.hooks.length);
+  // 没有自家条目的组原样留下，别人空着的组也不动
+  const kept = (out.hooks[event] || []).flatMap(g => {
+    const hooks = (g.hooks || []).filter(h => !mine(h));
+    if (hooks.length === (g.hooks || []).length) return [g];
+    return hooks.length ? [{ ...g, hooks }] : [];
+  });
   out.hooks[event] = remove ? kept : [...kept, ...groups];
   if (!out.hooks[event].length) delete out.hooks[event];
   if (!Object.keys(out.hooks).length) delete out.hooks;

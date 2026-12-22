@@ -208,6 +208,16 @@ test('〔已结束〕却自认没做完：看整条消息，拦一次（#254）'
   assert.equal(unfinishedClaim(ended('本地已验证并且线上未验证。')), '未验证');
   assert.equal(unfinishedClaim(ended('前端已修复同时后端还没有验证。')), '还没有验证');
   assert.equal(unfinishedClaim(ended('测试已经通过另外线上尚未验证。')), '尚未验证');
+  // 说的不是本次交付：照实写出来不该被拦（#314 审查 P2-01）
+  assert.equal(unfinishedClaim(ended('我推测它扛得住断网，但没验证过。')), null, '推断');
+  assert.equal(unfinishedClaim(ended('## 还要留意的两点（推断，未验证）')), null, '推断');
+  assert.equal(unfinishedClaim(ended('线上未验证，推断没问题。')), '未验证', '推断写在后面，前面那句照样算');
+  assert.equal(unfinishedClaim(ended('顺带发现自检报告统计错了，没修。')), null, '顺带发现');
+  assert.equal(unfinishedClaim(ended('导出还没有验证。顺带发现统计错了。')), '还没有验证', '只管同一句');
+  assert.equal(unfinishedClaim(ended('还没修的：[#744](https://github.com/o/r/issues/744) 收件箱锁。')), null, '已经开单');
+  assert.equal(unfinishedClaim(`代你定：关掉 #717｜因为：挂着会让人误以为没修；已生效｜撤回：重新打开\n${ended('修好了，线上验过。')}`), null, '账本行');
+  assert.equal(unfinishedClaim(ended('登录页没有验证码输入框。')), null, '「验证码」不是「验证」');
+  assert.equal(unfinishedClaim(ended('只读审查，按要求没跑测试。')), null, '没跑测试不在判词里');
   assert.match(endedReason('未验证'), /〔已结束〕只用在交代的事全部做完并验证过的时候/);
   assert.match(endedReason('未验证'), /误判），就只重发「当前状态」那一行/, '误判时不用重发整条答复');
 });

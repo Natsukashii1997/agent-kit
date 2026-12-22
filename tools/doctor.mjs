@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntry, readPause, stateDir } from '../hooks/lib/common.mjs';
 import { inspect } from './global-instructions.mjs';
-import { RETIRED_HOOKS } from './install.mjs';
+import { isOurHook, RETIRED_HOOKS } from './install.mjs';
 import { HOOK_NAMES } from '../git-hooks/config.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -102,8 +102,8 @@ function checkHooks({ home, run, env, dir }) {
   const organizeOk = cmds => cmds.some(c => c.includes(ORGANIZE) && c.includes(runtimeHooks));
   const hasOrganize = organizeOk(startCmds) && organizeOk(promptCmds);
   const organizeConfig = fs.existsSync(path.join(dir, 'session-organize-once', 'config.json'));
-  // 已经拆掉的 hook 还挂着（装的是旧版，或有人手动加回来）
-  const retired = Object.values(settings.hooks || {}).flatMap(gs => gs.flatMap(g => g.hooks.map(h => h?.command || ''))).flatMap(c => RETIRED_HOOKS.filter(f => c.includes(path.join(runtimeHooks, f))));
+  // 已经拆掉的 hook 还挂着（装的是旧版，或有人手动加回来）。是不是自家的，和安装时清旧条目用同一个判断：按脚本位置认
+  const retired = Object.values(settings.hooks || {}).flatMap(gs => gs.flatMap(g => g.hooks)).filter(h => isOurHook(h, { state: dir, home })).flatMap(h => RETIRED_HOOKS.filter(f => h.command.includes(`hooks/${f}`)));
   // 收尾检查（#254、#305）
   const stopCmds = (settings.hooks?.Stop || []).flatMap(g => (g.hooks || []).map(h => h.command || ''));
   // 只认安装写进去的那种形状：「"<node>" "<runtime>/hooks/wrapup-guard.mjs"」，脚本路径要是解释器的参数，不能只出现在注释里
@@ -163,7 +163,7 @@ function checkHooks({ home, run, env, dir }) {
   // 装的是状态目录 runtime/ 里的副本（hook 脚本、LESSONS.md）：仓库里改了 hooks/ 或 LESSONS.md（比如加了新坑的「触发」行），要重装才生效
   const runtime = path.join(dir, 'runtime');
   let stale = [];
-  const files = ['LESSONS.md', ...['hooks', 'git-hooks'].flatMap(d => fs.readdirSync(path.join(KIT, d), { recursive: true }).filter(f => (f.endsWith('.mjs') || f.endsWith('.py') || f.endsWith('.md') || f === 'pre-push' || f === 'commit-msg' || f.endsWith(`${path.sep}pre-push`) || f.endsWith(`${path.sep}commit-msg`)) && !f.includes('__pycache__')).map(f => path.join(d, f)))];
+  const files = ['LESSONS.md', ...['hooks', 'git-hooks'].flatMap(d => fs.readdirSync(path.join(KIT, d), { recursive: true }).filter(f => (f.endsWith('.mjs') || f.endsWith('.py') || f === 'pre-push' || f === 'commit-msg' || f.endsWith(`${path.sep}pre-push`) || f.endsWith(`${path.sep}commit-msg`)) && !f.includes('__pycache__')).map(f => path.join(d, f)))];
   // 只要 Claude 或 Codex 的任何一个事件里还有任何一条命令指向 agent-kit 钩子脚本（成对的只剩一处也算），或运行目录还在，就查副本（#181 审查 P2-04）
   // 有意按字符串包含做保守匹配：命令里只是提到脚本路径（注释、echo 的参数）也算装着，最多多报一次副本不一致，不会漏查（#181 审查 P3-04）
   const kitScripts = files.filter(f => f.endsWith('.mjs') || f.endsWith('.py'));

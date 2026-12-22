@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // 收尾检查（Stop）。本轮最后一条消息写了「**当前状态**：〔状态词〕」时查两件事，各自命中就拦一次；另外把「代你定」记进账本。
 //   1.〔已结束〕却自认没做完（#254）：同一条消息里写着「未验证」「没修」「替身通过」等。来由：2026-12-07 企微数字人报告自认三处没修、没逐屏对比，
-//     状态却写〔已结束〕，被常浩整份作废。引号、反引号、代码块里的字是引用，不算；同一小句里说已经补完的也不算（见 unfinishedClaim）。
+//     状态却写〔已结束〕，被常浩整份作废。引号、反引号、代码块里的字是引用，不算；同一小句里说已经补完的也不算。
+//     推断、顺带发现、范围外、已开 issue 的问题和「代你定」行，说的不是本次交付，也不算：规则要求把这些照实写出来，不能因为写了就拦（见 unfinishedClaim）。
 //   2. 改过稿子却没列改动清单（#305）：本轮成功用 Edit / MultiEdit 改过已有的界面文件（html、css、vue、jsx、tsx 等），改过已发布的 Artifact，或用 lark-cli docs +update 改过飞书文档，
 //     消息里没有「本轮改动：」这一行。来由：2026-12-08～12-21 复盘里 5 次纠正是改稿时动了没点名的术语、配色、图表，被要求改回。
 //     不拦：本轮用 Write 新建的文件、本轮新发布的 Artifact（分不清哪个是新建的，本轮有新发布就整类不查）、本轮用 docs +create 新建过飞书文档（同理整类不查）。
@@ -11,7 +12,8 @@
 // 被拦下后只要补发一小段（含「当前状态」那一行），不用重发整条答复；补过一次（stop_hook_active）就放行。
 // 消息取 Stop 输入的 last_assistant_message，没有才用会话记录里本轮最后一段文字。
 // 一轮：从最后一条不是工具结果的 user 记录开始（文字、图片、附件都算），会话记录整份读，不截断。
-// 2026-12-23 以前还查「有没有按钮框」「问你的依据」「把跑测试交给本人」，常浩定去掉（#314，登记见 docs/DECIDED.md）。
+// 2026-12-23 拆掉的（#314，登记见 docs/DECIDED.md）：「有没有按钮框」「问你的依据」两项是常浩选的；
+// 「把跑测试交给本人」一项和判词里的「没跑测试」「没来得及」是会话代定。
 // 用本机规则判断，不调模型、不外发；记录只写时间、会话、状态词、结论，不写正文。
 // 出任何错都静默放行（退出 0、不输出）。状态目录里有 wrapup-guard.off 就整个不查（卸载不删它，重装后仍生效）。
 // AGENT_KIT_NO_LOG=1 不写记录。
@@ -90,18 +92,26 @@ export function ledgerEntries(text) {
 }
 
 // 〔已结束〕= 交代的事全部做完、验证过。返回消息里自认没做完的词，没有返回 null
-const UNFINISHED = /(?:尚?未经?|还?没有?)验证|没验过|(?:尚?未|还?没有?)修(?![改订饰])|没改完|没对比|没逐屏|替身通过/;
+const UNFINISHED = /(?:尚?未经?|还?没有?)验证(?!码)|没验过|(?:尚?未|还?没有?)修(?![改订饰])|没改完|没对比|没逐屏|替身通过/;
 // 同一小句里说的是「已经解决了」：否定（没有未验证的、无未修项）、补完（已补验、已修复）。
 // 小句按标点切，也按转折词（但、不过、然而、可是、却、仍）和并列词（并且、同时、另外、此外、而且）切：
 // 「本地已验证但线上未验证」要拦，一件事做完不能替另一件事销掉「未验证」（#255 审查 P2-02）
 const RESOLVED = /没有未|无未|不存在未|没有没|已(?:经)?(?:全部|都)?(?:补|修复|修好|修完|验证|验过|通过|处理|关闭)|补齐|补上|补完/;
-const CLAUSE = /[。；;！!？?，,\n]|但是|但|不过|然而|可是|却|仍然|仍|并且|同时|另外|此外|而且/;
+const CLAUSE = /[，,]|但是|但|不过|然而|可是|却|仍然|仍|并且|同时|另外|此外|而且/;
+// 说的不是本次交付：带 issue 链接的句子、「代你定」行整句不看；句子里出现「推断」「推测」「顺带」「范围外」之后的部分不看，
+// 前面的照看：「线上未验证，推断没问题」要拦，「推断没问题，未验证」不拦（#314）
+const ISSUE_LINK = /issues\/\d+/;
+const LEDGER_ROW = /^[\s>*•-]*代你定[：:].*$/gm;
+const ASIDE = /推断|推测|顺带|范围外/;
 const QUOTED_TEXT = /```[\s\S]*?```|`[^`\n]*`|「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/g;
 export function unfinishedClaim(text) {
   if (closing(text)?.status !== '已结束') return null;
-  for (const clause of String(text).replace(QUOTED_TEXT, '').split(CLAUSE)) {
-    const m = clause.match(UNFINISHED);
-    if (m && !RESOLVED.test(clause)) return m[0];
+  for (const sentence of String(text).replace(LEDGER_ROW, '').replace(QUOTED_TEXT, '').split(/[。；;！!？?\n]/)) {
+    if (ISSUE_LINK.test(sentence)) continue;
+    for (const clause of sentence.split(ASIDE)[0].split(CLAUSE)) {
+      const m = clause.match(UNFINISHED);
+      if (m && !RESOLVED.test(clause)) return m[0];
+    }
   }
   return null;
 }
