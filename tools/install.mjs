@@ -35,15 +35,45 @@ const ORGANIZE_TIMEOUT_SEC = 5;
 export const ORGANIZE_LEGACY_DIR = home => path.join(home, '.claude', 'hooks', 'session-organize-once');
 export const HANDOFF_LEGACY_DIR = home => path.join(home, '.claude', 'hooks', 'context-handoff');
 
-function scriptInCommand(command) {
+// 把命令按 shell 的规则拆成词，展开 ~ 和 $HOME（单引号里不展开）；引号没收尾就返回空
+function shellWords(command, home) {
+  const words = [];
+  const part = /(\s+)|"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|((?:[^\s"'\\]|\\[\s\S])+)/y;
+  let word = null;
+  while (part.lastIndex < command.length) {
+    const m = part.exec(command);
+    if (!m) return [];
+    if (m[1] !== undefined) {
+      if (word !== null) words.push(word);
+      word = null;
+      continue;
+    }
+    let text = m[3];
+    if (m[2] !== undefined) text = m[2].replace(/\\(["\\$`])|\$(?:HOME\b|\{HOME\})/g, (_, c) => c ?? home);
+    if (m[4] !== undefined) {
+      const tilde = word === null && /^~(?=\/|$)/.test(m[4]);
+      text = (tilde ? home : '') + (tilde ? m[4].slice(1) : m[4]).replace(/\\([\s\S])|\$(?:HOME\b|\{HOME\})/g, (_, c) => c ?? home);
+    }
+    word = (word ?? '') + text;
+  }
+  if (word !== null) words.push(word);
+  return words;
+}
+
+// 命令里跑的脚本：「解释器 脚本 …」的第二个词；env 开头的（/usr/bin/env python3 脚本）先跳过 env 和它的选项、变量
+function scriptInCommand(command, home) {
   if (typeof command !== 'string') return null;
-  const m = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(command);
-  return m ? (m[4] || m[5] || m[6]) : null;
+  const words = shellWords(command, home);
+  if (path.basename(words[0] || '') === 'env') {
+    words.shift();
+    while (/^-|^\w+=/.test(words[0] || '')) words.shift();
+  }
+  return words[1] || null;
 }
 
 export function isOurHook(h, roots = {}) {
   const { kit = KIT, state = stateDir(), home = os.homedir() } = roots;
-  const script = scriptInCommand(h?.command);
+  const script = scriptInCommand(h?.command, home);
   if (!script || !path.isAbsolute(script)) return false;
   const resolved = path.resolve(script);
   const inside = (file, root) => file === root || file.startsWith(root + path.sep);
@@ -120,14 +150,19 @@ function writeThresholdsAtomic(file, values) {
   } finally {
     fs.closeSync(fd);
   }
-  fs.renameSync(temp, file);
+  try {
+    fs.renameSync(temp, file);
+  } catch (err) {
+    fs.rmSync(temp, { force: true });
+    throw err;
+  }
 }
 
 function mergeHandoffState(legacyState, currentState) {
-  if (!fs.existsSync(legacyState) || !fs.statSync(legacyState).isDirectory()) return 0;
   let merged = 0;
   fs.mkdirSync(currentState, { recursive: true });
-  for (const name of fs.readdirSync(legacyState).filter(f => f.endsWith('.json'))) {
+  const names = fs.readdirSync(legacyState).filter(f => f.endsWith('.json'));
+  for (const name of names) {
     const oldFile = path.join(legacyState, name);
     const newFile = path.join(currentState, name);
     const oldValues = readThresholds(oldFile);
@@ -149,43 +184,62 @@ function mergeHandoffState(legacyState, currentState) {
     writeThresholdsAtomic(newFile, [...new Set([...newValues, ...oldValues])].sort((a, b) => a - b));
     merged++;
   }
-  return merged;
+  return { merged, skipped: names.length - merged };
 }
 
+const sameDir = (a, b) => {
+  try {
+    return realDir(a) === realDir(b);
+  } catch {
+    return false;
+  }
+};
+
+// 把旧位置的提醒记录并进新位置，旧 state 移进备份、原处换成指向新 state 的链接。返回要告诉用户的话。
+// 旧记录没迁完只会多提醒一次，不值得让安装停在半路：任何一步出错都只提示，旧记录留着（#109 审查 P1-01）
 function collectLegacyHandoffState(sd, home, { write = false } = {}) {
   const legacyState = path.join(HANDOFF_LEGACY_DIR(home), 'state');
   const currentState = path.join(sd, 'context-handoff', 'state');
-  const notes = [];
-  let legacyInfo;
-  try { legacyInfo = fs.lstatSync(legacyState); } catch { return notes; }
-  if (legacyInfo.isSymbolicLink()) {
-    const target = path.resolve(path.dirname(legacyState), fs.readlinkSync(legacyState));
-    if (target === path.resolve(currentState)) return notes;
-    notes.push(`旧提醒记录路径 ${legacyState} 是指向别处的符号链接，不动`);
-    return notes;
+  let info;
+  try { info = fs.lstatSync(legacyState); } catch { return []; }
+  // 新旧位置经链接指到同一个目录：已经共用，再移走就会链接到自己（P2-01）
+  if (sameDir(legacyState, currentState)) return [];
+  if (info.isSymbolicLink()) {
+    if (path.resolve(path.dirname(legacyState), fs.readlinkSync(legacyState)) === path.resolve(currentState)) return [];
+    return [`旧提醒记录路径 ${legacyState} 是指向别处的符号链接，不动`];
   }
-  if (!legacyInfo.isDirectory()) {
-    notes.push(`旧提醒记录路径 ${legacyState} 不是目录（文件或其他类型），不动`);
-    return notes;
-  }
-  if (!write) {
-    const count = fs.readdirSync(legacyState).filter(f => f.endsWith('.json')).length;
-    if (count) notes.push(`旧位置有 ${count} 条提醒记录待并入`);
-    return notes;
-  }
-  const count = mergeHandoffState(legacyState, currentState);
-  const backups = path.join(sd, 'backups', `${stamp()}-${Date.now()}`);
-  fs.mkdirSync(backups, { recursive: true });
-  const backup = path.join(backups, 'context-handoff-state');
-  fs.renameSync(legacyState, backup);
+  if (!info.isDirectory()) return [`旧提醒记录路径 ${legacyState} 不是目录（文件或其他类型），不动`];
+  const backup = path.join(sd, 'backups', write ? `${stamp()}-${Date.now()}` : '<时间>', 'context-handoff-state');
+  let kept = `旧记录原样留在 ${legacyState}`;
   try {
-    fs.symlinkSync(currentState, legacyState, 'dir');
+    if (!write) {
+      const count = fs.readdirSync(legacyState).filter(f => f.endsWith('.json')).length;
+      return [`${count ? `旧位置有 ${count} 条提醒记录待并入` : '旧位置没有提醒记录'}；旧 state 会移到 ${backup}，原处换成指向新 state 的符号链接`];
+    }
+    const { merged, skipped } = mergeHandoffState(legacyState, currentState);
+    fs.mkdirSync(path.dirname(backup), { recursive: true });
+    try {
+      fs.renameSync(legacyState, backup);
+      try {
+        fs.symlinkSync(currentState, legacyState, 'dir');
+      } catch (err) {
+        try {
+          fs.renameSync(backup, legacyState);
+        } catch (back) {
+          kept = `旧目录也放不回原处（${back.message}），旧记录完整留在 ${backup}`;
+        }
+        throw err;
+      }
+    } catch (err) {
+      // 没移成或已放回去：空的备份目录不留；里面有东西时 rmdir 会失败，正好不动
+      try { fs.rmdirSync(path.dirname(backup)); } catch {}
+      throw err;
+    }
+    return [`旧位置的提醒记录已并入 ${merged} 条${skipped ? `（另有 ${skipped} 条读不出，没并入）` : ''}；旧 state 已移到 ${backup}，原处换成指向新 state 的符号链接`];
   } catch (err) {
-    fs.renameSync(backup, legacyState);
-    throw err;
+    const how = err.code === 'EXDEV' ? `新旧位置不在同一个卷，移不过去：手动移走 ${legacyState} 后` : '处理好上面的原因后';
+    return [`⚠ 旧提醒记录没有迁移完，不影响安装，只是可能多提醒一次。原因：${err.message}。${kept}。${how}重跑 node tools/install.mjs --apply`];
   }
-  notes.push(`旧位置的 ${count} 条提醒记录已并入；旧 state 已备份到 ${backup}，原位置改为共用新 state 的符号链接`);
-  return notes;
 }
 
 // 上下文提醒的配置和记录：配置已有就不动，没有就从旧位置迁移或拷示例；同名记录合并阈值后收编旧 state。
@@ -193,7 +247,6 @@ export function ensureHandoffConfig(sd, home, { write = false, kit = KIT } = {})
   const dir = path.join(sd, 'context-handoff');
   const dest = path.join(dir, 'config.json');
   const legacy = HANDOFF_LEGACY_DIR(home);
-  const legacyState = path.join(legacy, 'state');
   const notes = [];
   if (fs.existsSync(dest)) notes.push(`上下文提醒配置已在 ${dest}，不动`);
   else {
@@ -781,7 +834,7 @@ function install(argv, home, env) {
     const legacyRestate = `"${path.join(runtime, 'hooks', 'restate-guard.mjs')}"`;
     after = mergeHooks(after, [], { remove: true, event: 'MessageDisplay', mine: h => typeof h.command === 'string' && h.command.endsWith(legacyRestate) });
     plan.push(`Claude Code：${file}`);
-    if (!remove) plan.push(`  ${ensureOrganizeConfig(sd, home)}`, `  ${ensureHandoffConfig(sd, home)}`);
+    if (!remove && !apply) plan.push(`  ${ensureOrganizeConfig(sd, home)}`, `  ${ensureHandoffConfig(sd, home)}`);
     if (remove) {
       plan.push(manifest.claude ? `  去掉安装时加的 ${(manifest.claude.deny || []).length} 条 deny、${(manifest.claude.ask || []).length} 条 ask 规则和本工具的 hook；你原有的同名规则不动；首轮整理、上下文提醒的配置和记录，wrapup-guard 的记录和 wrapup-guard.off 开关留在状态目录` : '  找不到安装记录，权限规则不动（只去掉本工具的 hook）');
       delete nextManifest.claude;
@@ -843,10 +896,6 @@ function install(argv, home, env) {
     if (nextManifest.claude) fs.writeFileSync(manifestFile, `${JSON.stringify(nextManifest, null, 2)}\n`);
     else fs.rmSync(manifestFile, { force: true });
   } else {
-    if (doClaude) {
-      ensureOrganizeConfig(sd, home, { write: true });
-      ensureHandoffConfig(sd, home, { write: true });
-    }
     const now = new Date().toISOString();
     nextManifest.remindChangedAt = remindChangedAt(runtime, manifest, now);
     copyRuntime(runtime);
@@ -854,6 +903,8 @@ function install(argv, home, env) {
     nextManifest.installedAt = now;
     fs.mkdirSync(sd, { recursive: true });
     fs.writeFileSync(manifestFile, `${JSON.stringify(nextManifest, null, 2)}\n`);
+    // 拷配置、迁旧记录放在最后：万一出错，runtime 和安装记录已经齐了，能用也能卸干净；输出照实际做了的写
+    if (doClaude) plan.push('首轮整理和上下文提醒的配置、记录：', `  ${ensureOrganizeConfig(sd, home, { write: true })}`, `  ${ensureHandoffConfig(sd, home, { write: true })}`);
   }
   console.log(`${plan.join('\n')}\n\n已写入 ${writes.length} 个设置文件（JSON 会重排成 2 空格缩进，内容不变）。新开的 Claude Code / Codex 会话才生效；Claude 里可用 /hooks 查看，Codex 第一次可能要你确认信任这两个 hook。然后跑 node tools/doctor.mjs 核对。`);
   return 0;
