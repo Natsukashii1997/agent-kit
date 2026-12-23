@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isEntry, parseJson, readStdin } from '../lib/common.mjs';
 import {
-  append, askAgain, asksConfirm, asksOwner, checkStep, claimsConfirm, clock, closing, commandIn, confirms, coverage, drift, earlyFiles, extraQuestions, filesOf, finalProblems, findSkill, fold, hasReceipt, HERE, isLast,
+  alsoAnswers, append, askAgain, asksConfirm, asksOwner, checkStep, claimsConfirm, clock, closing, commandIn, confirms, coverage, drift, earlyFiles, extraQuestions, filesOf, finalProblems, findSkill, fold, hasReceipt, HERE, isLast,
   lineName, loadRoute, lockedWhy, markFile, missingLines, ONLY, places, plain, pushesSkip, readLog, readReply, readText, receipt, sentTooEarly, SHOWN_AT, speaker,
   stepName, typedIsOwner, WAYS, webLocked, writeTargets,
 } from './core.mjs';
@@ -189,13 +189,11 @@ function notNod(st, reply, text) {
   if (!st.asking) return reply.original && !st.aside ? '' : '你上一条没有请他对这一步点头，或者别的事也让他回『确认』，分不清他在答哪件';
   if (reply.sure || (reply.kind === 'nostop' && /后面/.test(text))) return '';
   if (st.later && !st.refused) return '刚才还聊过别的，分不清他在答哪件';
-  // 贴稿那条里还问了别的：「继续」「按推荐」照算，除非那个问题里也有这个词；「都按推荐」把别的也包进去了，照算
-  const shared = !/[都全]/.test(text) && text.split(/[^\p{L}\p{N}]+/u).some(w => w && st.multi.includes(plain(w)));
-  return st.multi && (st.later || !reply.clear || shared) ? '上一条里除了请他点头，还另外问了别的，分不清他在答哪件' : '';
+  return st.multi && (st.later || !reply.clear || alsoAnswers(reply, st.multi)) ? '上一条里除了请他点头，还另外问了别的，分不清他在答哪件' : '';
 }
 
 function prompt(c) {
-  const st = c.state();
+  const st = { ...c.state(), blocks: 0 }; // 新的一轮，前面打回过的翻篇了
   if (st.end) return null;
   const { who, text } = speaker(c.d.prompt);
   const attached = Array.isArray(c.d.attachments) && c.d.attachments.length > 0;
@@ -360,7 +358,7 @@ function stop(c) {
     const again = st.shown?.digest === p.check.digest && (st.justShown || !pasted); // 这一轮贴过了又补几句，或者没重贴、只是再请他一次
     const first = pasted || !again || st.justShown;
     const { asked, other } = isLast(st) ? {} : confirms(st, text, said, { first, early });
-    const multi = plain(extraQuestions(st, text, `${early}\n${said}`).join('')).slice(0, 500) || (st.justShown ? st.multi : ''); // 会话记录读不到时，贴稿那条里问过的还记着
+    const multi = extraQuestions(st, text, `${early}\n${said}`).join('\n').normalize('NFKC').toLowerCase().slice(0, 1000) || (st.justShown ? st.multi : ''); // 会话记录读不到时，贴稿那条里问过的还记着
     const back = { ...st, blocks: st.blocks + 1 }; // 打回之后补的话，写法按打回过的来
     if (again) {
       const on = (first || asked) && !other;
