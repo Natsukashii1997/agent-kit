@@ -19,17 +19,19 @@ import path from 'node:path';
 import { isEntry, parseJson, readStdin } from '../lib/common.mjs';
 import {
   append, askAgain, asksConfirm, asksOwner, checkStep, claimsConfirm, clock, closing, commandIn, confirms, coverage, drift, earlyFiles, extraQuestions, filesOf, finalProblems, findSkill, fold, hasReceipt, HERE, isLast,
-  lineName, loadRoute, lockedWhy, markFile, missingLines, places, plain, pushesSkip, readLog, readReply, readText, receipt, sentTooEarly, SHOWN_AT, speaker,
+  lineName, loadRoute, lockedWhy, markFile, missingLines, ONLY, places, plain, pushesSkip, readLog, readReply, readText, receipt, sentTooEarly, SHOWN_AT, speaker,
   stepName, typedIsOwner, WAYS, webLocked, writeTargets,
 } from './core.mjs';
 
 const MAX_BLOCKS = 3;
 const MANUAL_MAX = 8000; // 钩子一次最多给 AI 一万字符，手册太长就让它自己读
-const THREE_WAYS = `结尾原样写这一行：${WAYS}收尾的「下一步」也写回『确认』就往下走，这条里别处不要再提『确认』两个字；别的事要他回话，换个说法。真有要他选的事，稿子里先按你推荐的写好，再在结尾列出来问，这样他回『确认』或『都按推荐』就不用再改；没有就不问。不要推荐『后面不用停』和『别管流程』。`;
 const PASTE = '先用两三句说清这一步定了什么、最该看哪一处，再把文件内容原样贴进回复。不改写、不缩写，直接贴，不放进代码框。';
-// 贴稿之后再请他点头，让 AI 照抄这一句
-const sayAgain = st => `原样写一句：${askAgain(st)}收尾的「下一步」也写这一句。这条里别处不要再提『确认』两个字，也不用跟他解释；别的事要他回话，换个说法。`;
-const notOurs = (s, ours) => `「${quote(s, 60)}」这句不对：请他点头的这条里，『确认』两个字只能出现在程序给的那句话里。该改的先改进稿子再贴；拿不准的，稿子按你推荐的写好，在结尾列出来问；别的事要他回话，换个说法。稿子没动就不用重贴，补发一小段，别处不要再出现『确认』，原样写：${ours}`;
+// 请他点头的那句话，AI 照抄：贴稿那条写三种回法，之后再请他写领航停在哪
+const nodLine = (st, first) => `${st.blocks ? ONLY : ''}${first ? WAYS : askAgain(st)}`;
+const OWN_WORD = '这条里别处不要再提『确认』两个字；别的事要他回话，让他回那件事自己的词，比如『发周报』。';
+const threeWays = st => `结尾原样写这一行：${nodLine(st, true)}收尾的「下一步」也写回『确认』就往下走。${OWN_WORD}真有要他选的事，稿子里先按你推荐的写好，再在结尾列出来问，这样他回『确认』或『都按推荐』就不用再改；没有就不问。不要推荐『后面不用停』和『别管流程』。`;
+const sayAgain = st => `原样写一句：${nodLine(st)}收尾的「下一步」也写这一句。${OWN_WORD}也不用跟他解释。`;
+const notOurs = (s, st, first) => `「${quote(s, 60)}」这句不对：请他点头的这条里，『确认』两个字只能出现在程序给的那句话里。该改的先改进稿子，再整份重贴；拿不准的，稿子按你推荐的写好，在结尾列出来问；稿子没动就补发一小段，不用重贴。${OWN_WORD}结尾原样写：${nodLine(st, first)}`;
 const askBox = st => `第 ${st.i + 1} 步「${stepName(st)}」可以往下走吗`;
 const quote = (s, n = 40) => (s.length > n ? `${s.slice(0, n)}…` : s).replace(/\s+/g, ' ');
 
@@ -67,7 +69,7 @@ function brief(c, st) {
   const out = [`领航：${st.skill} 第 ${st.i + 1}${total} 步「${stepName(st)}」。`, ...step.do, `写到：${filesOf(st, c.route).map(f => f.path).join('　')}`];
   if (st.i === 0) out.push('选「单子外」的，贴稿时要写明：点头之后领航就结束，后面没人把关。');
   if (step.pause && last) out.push(`这是最后一步，写好就交给本人。${PASTE}`);
-  else if (step.pause && !st.nostop) out.push(`这一步要本人点头，写好就给他看，然后结束本轮。${PASTE}${THREE_WAYS}`);
+  else if (step.pause && !st.nostop) out.push(`这一步要本人点头，写好就给他看，然后结束本轮。${PASTE}${threeWays(st)}`);
   else out.push('这一步不用停，文件齐了程序会给你下一步。');
   if (!last) out.push('后面步骤的文件和成品现在写不进去，提前写了也不算数。');
   const manual = step.manual && st.skillDir ? readText(path.join(st.skillDir, step.manual)) : null;
@@ -186,8 +188,10 @@ function notNod(st, reply, text) {
   if (st.claimed && reply.kind === 'ok') return '他前面把「确认」留给了别的事';
   if (!st.asking) return reply.original && !st.aside ? '' : '你上一条没有请他对这一步点头，或者别的事也让他回『确认』，分不清他在答哪件';
   if (reply.sure || (reply.kind === 'nostop' && /后面/.test(text))) return '';
-  if (st.talked && !st.refused) return '刚才还聊过别的，分不清他在答哪件';
-  return st.multi && (st.talked || !reply.clear) ? '上一条里除了请他点头，还另外问了别的，分不清他在答哪件' : '';
+  if (st.later && !st.refused) return '刚才还聊过别的，分不清他在答哪件';
+  // 贴稿那条里还问了别的：「继续」「按推荐」照算，除非那个问题里也有这个词；「都按推荐」把别的也包进去了，照算
+  const shared = !/[都全]/.test(text) && text.split(/[^\p{L}\p{N}]+/u).some(w => w && st.multi.includes(plain(w)));
+  return st.multi && (st.later || !reply.clear || shared) ? '上一条里除了请他点头，还另外问了别的，分不清他在答哪件' : '';
 }
 
 function prompt(c) {
@@ -235,7 +239,7 @@ function prompt(c) {
   const why = notNod(st, reply, text) || (sentTooEarly(st, c.d.transcript_path, text) ? '这句是在稿子贴出来之前发的，他那时还没看到' : '');
   if (why) c.log({ ev: 'refused' });
   if (why) return c.say(`${where}：${why}，「${quote(text)}」不算对它点头。先照这句话办。${st.refused
-    ? `他回了不止一次都没认出来，别再让他猜：把「${file}」整份重贴一遍，这条里不问别的事。${PASTE}${THREE_WAYS}`
+    ? `他回了不止一次都没认出来，别再让他猜：把「${file}」整份重贴一遍，这条里不问别的事。${PASTE}${threeWays(st)}`
     : `稿子要跟着改就改完重新贴给他看；不用改就${sayAgain(st)}`}`);
   if (reply.kind === 'enough') return turnOff(c, text);
   const check = checkStep(st, c.route);
@@ -311,7 +315,7 @@ function after(c) {
     key = `show:${p.check.digest}`;
     text = isLast(p.st)
       ? `「${path.basename(p.check.file)}」齐了，这是最后一步。${PASTE}回执在收尾时给你。`
-      : `「${path.basename(p.check.file)}」齐了，给本人看，然后结束本轮，等他点头。${PASTE}${THREE_WAYS}`;
+      : `「${path.basename(p.check.file)}」齐了，给本人看，然后结束本轮，等他点头。${PASTE}${threeWays(p.st)}`;
   } else if (p.check && !p.check.ok && p.check.started) [text, key] = [`第 ${p.st.i + 1} 步「${stepName(p.st)}」还差：${p.check.problems.join('；')}。`, `gap:${p.check.problems.join()}`];
   if (p.st.aside && p.check?.touched >= p.st.asides.at(-1)[0]) c.log({ ev: 'back' });
   if (!key || p.st.told === key) text = '';
@@ -342,37 +346,33 @@ function stop(c) {
   const p = progress(c);
   const { st } = p;
   const last = String(c.d.last_assistant_message || '');
-  const { said, fresh, from } = closing(c.d);
+  const { said, early, from } = closing(c.d);
   if (st.end === 'finished') return handIn(c, said);
   if (st.end) return null;
   if (pushesSkip(last)) return c.block('不要劝本人关掉后面的确认。补发一小段更正就行，写清你推荐哪种改法、或者说明没有要改的；稿子贴过的不用重贴。');
   // 他在办别的，这一步还没给他看过：记下 AI 提没提领航停在哪，好认他下一句「继续」是催哪件
-  if (st.aside && !st.shown && /领航/.test(said) !== st.asking) c.log({ ev: 'asking', on: !st.asking, multi: false, from });
+  if (st.aside && !st.shown && /领航/.test(said) !== st.asking) c.log({ ev: 'asking', on: !st.asking, multi: '', from });
   const step = c.route.steps[stepName(st)];
   const name = `第 ${st.i + 1} 步「${stepName(st)}」`;
   if (p.show) {
     const text = readText(p.check.file);
     const pasted = coverage(text, said) >= SHOWN_AT;
-    const newTurn = st.turn === 'new'; // 他或后台又说过话之后，AI 的第一次收尾
-    const again = st.shown?.digest === p.check.digest && !(newTurn && pasted); // 新的一轮里整份重贴的，按重新给他看一次算
-    const first = !again || st.turn === 'show';
-    const { asked, other } = isLast(st) ? {} : confirms(st, text, fresh, { first });
-    const bad = other && notOurs(other, first ? WAYS : askAgain(st));
-    const more = extraQuestions(text, said).length > 0;
-    // 已经给他看过，正等他回话。贴稿那一轮里又补几句的，照旧算在请他；之后新开的一轮，写了那句原话才算，
-    // 没写的（away）他下一句回什么都先不算。请他的那条里别处又写了『确认』，当场打回
+    const again = st.shown?.digest === p.check.digest && (st.justShown || !pasted); // 这一轮贴过了又补几句，或者没重贴、只是再请他一次
+    const first = pasted || !again || st.justShown;
+    const { asked, other } = isLast(st) ? {} : confirms(st, text, said, { first, early });
+    const multi = plain(extraQuestions(st, text, `${early}\n${said}`).join('')).slice(0, 500) || (st.justShown ? st.multi : ''); // 会话记录读不到时，贴稿那条里问过的还记着
+    const back = { ...st, blocks: st.blocks + 1 }; // 打回之后补的话，写法按打回过的来
     if (again) {
-      const on = !other && (asked || (st.asking && !newTurn));
-      const multi = more || (!asked && st.multi);
-      if (newTurn || on !== st.asking || multi !== st.multi) c.log({ ev: 'asking', on, multi, away: !on, from });
-      return bad && (asked || first) ? c.block(bad) : null;
+      const on = (first || asked) && !other;
+      if (!(st.justShown || st.later) || on !== st.asking || multi !== st.multi) c.log({ ev: 'asking', on, multi, from });
+      return other && (first || asked) ? c.block(notOurs(other, back, first)) : null; // 没在请他点头的，他回「确认」本来就不算，不用打回
     }
     if (!pasted && st.aside && !st.shown) return null; // 稿子刚写好他就问起别的，先答他，贴稿等回到这一步
-    if (!pasted) return c.block(`${name}要给本人看的是「${path.basename(p.check.file)}」的原文，回复里没有贴全，或者改写过。${PASTE}${isLast(st) ? '' : THREE_WAYS}`);
+    if (!pasted) return c.block(`${name}要给本人看的是「${path.basename(p.check.file)}」的原文，回复里没有贴全，或者改写过。${PASTE}${isLast(st) ? '' : threeWays(back)}`);
     const missing = missingLines(p.check.plan ? text : '', said);
     if (missing.length) return c.block(`开头三行要原样给本人看到，回复里缺：${missing.join('　')}。补发一小段写上就行，稿子不用重贴。`);
-    if (bad) return c.block(bad);
-    c.log({ ev: 'shown', step: stepName(st), digest: p.check.digest, multi: more, from });
+    if (other) return c.block(notOurs(other, back, first));
+    c.log({ ev: 'shown', step: stepName(st), digest: p.check.digest, multi, from });
     if (st.open) return { systemMessage: `领航提醒：这次的做法不在 ${st.skill} 的步骤单上。回『确认』之后领航就结束，后面没人把关。` };
     if (!isLast(st)) return null;
     c.log({ ev: 'end', how: 'finished' });

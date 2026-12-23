@@ -81,10 +81,10 @@ export function readLog(base, sid) {
 }
 
 // 刚走到一步、还没给本人看时的样子。
-// shown 给他看过的那一版；asking AI 最近一条是不是在请他对这一步点头；multi 那条里还问没问别的；
-// asked、from 那条发出的时间，和 AI 开口之前最后一条记录的时间；turn AI 最近一条是哪一轮的：show 贴稿那一轮，new 之后他或后台又说了话、AI 的回复还没查，ask 查过了；talked 看过之后又聊了别的，或者 AI 又问了别的；
+// shown 给他看过的那一版；asking AI 最近一条是不是在请他对这一步点头；multi 那条里还另外要他回什么（只留文字）；
+// asked、from 那条发出的时间，和 AI 开口之前最后一条记录的时间；justShown 稿子就是这一轮贴的；later 贴稿那一轮之后，AI 又说过话；
 // claimed 他说过「我确认后再发」；refused 他回过一次同意、没分清是答哪件，已经让 AI 重新问
-const FRESH = { shown: null, asking: false, multi: false, asked: 0, from: 0, turn: 'show', talked: false, claimed: false, refused: false, blocks: 0, told: '' };
+const FRESH = { shown: null, asking: false, multi: '', asked: 0, from: 0, justShown: false, later: false, claimed: false, refused: false, blocks: 0, told: '' };
 
 // 从记录推出现在走到哪。只认最后一次 start 之后的
 export function fold(events) {
@@ -113,7 +113,7 @@ export function fold(events) {
     else if (e.ev === 'shown') {
       row().shown += 1;
       back(e.t);
-      Object.assign(st, { ...FRESH, told: st.told, shown: { digest: e.digest }, asking: true, multi: e.multi, asked: e.t, from: e.from, seen: true });
+      Object.assign(st, { ...FRESH, told: st.told, shown: { digest: e.digest }, asking: true, multi: e.multi, asked: e.t, from: e.from, justShown: true, seen: true });
     } else if (e.ev === 'yes') {
       Object.assign(row(), { quote: e.quote, at: e.t, digest: st.shown?.digest });
       if (e.nostop) st.nostop = e.quote;
@@ -130,14 +130,14 @@ export function fold(events) {
         st.asides.push([e.t, Infinity]);
         st.aside = true;
       }
-      Object.assign(st, { talked: Boolean(st.shown), asking: false, refused: false, claimed: e.claimed || st.claimed });
+      Object.assign(st, { asking: false, refused: false, claimed: e.claimed || st.claimed });
     } else if (e.ev === 'back') back(e.t);
     else if (e.ev === 'refused') Object.assign(st, { asking: st.asking && !st.claimed, refused: true, claimed: false });
     else if (e.ev === 'asking') {
       if (e.on && !st.asking) Object.assign(st, { asked: e.t, from: e.from });
-      Object.assign(st, { asking: e.on, multi: e.multi, turn: st.turn === 'new' ? 'ask' : st.turn, ...(e.away && { talked: true }) });
-    } else if (e.ev === 'prompt') Object.assign(st, { blocks: 0, turn: 'new' });
-    else if (e.ev === 'notice') st.turn = 'new';
+      Object.assign(st, { asking: e.on, multi: e.multi, later: st.later || !st.justShown });
+    } else if (e.ev === 'prompt') Object.assign(st, { blocks: 0, justShown: false });
+    else if (e.ev === 'notice') st.justShown = false;
     else if (e.ev === 'block') st.blocks += 1;
     else if (e.ev === 'told') st.told = e.key;
     else if (e.ev === 'ask') row().asks += 1;
@@ -242,30 +242,29 @@ function tailLines(file, max = 4 * 1024 * 1024) {
   }
 }
 
-// 本轮最后一次真干活之后 AI 说的话（said），其中上次收尾被打回之后说的（fresh），和它开口之前最后一条记录的时间（from）。
-// 有的会话答完还要调收尾按钮再重发末三行，只看最后一条会以为它没贴稿，也会漏掉前一条里问的事；打回之前写错的那句已经让它改了，不再翻出来
+// 这一轮 AI 对他说的话：said 最后一次真干活之后的，early 那之前的；from 是 said 开口之前最后一条记录的时间。
+// 有的会话答完还要调收尾按钮再重发末三行，只看最后一条会以为它没贴稿，也会漏掉前几条里问的事
 const NOT_WORK = /^mcp__ccd_turn__/;
 export function closing(input) {
   const last = String(input.last_assistant_message || '');
-  const texts = [];
+  const said = [];
+  const early = [];
   let from = 0;
-  let before = null; // 倒着读，读到打回那条时已经收了几段
+  let worked = false;
   try {
     for (const line of tailLines(input.transcript_path).reverse()) {
       const r = /"type":"(?:user|assistant)"/.test(line) ? parseJson(line) : null;
       if (!r || r.isSidechain) continue;
-      if (r.type === 'user') from = Date.parse(r.timestamp) || 0;
-      if (r.type === 'user' && r.isMeta && /^Stop hook feedback/.test(r.message?.content)) before ??= texts.length;
+      if (r.type === 'user' && !worked) from = Date.parse(r.timestamp) || 0;
       if (isTurnStart(r)) break;
       if (r.type !== 'assistant') continue;
       const blocks = r.message.content;
-      if (blocks.some(b => b.type === 'tool_use' && !NOT_WORK.test(b.name))) break;
-      texts.unshift(...blocks.filter(b => b.type === 'text').map(b => b.text));
+      if (blocks.some(b => b.type === 'tool_use' && !NOT_WORK.test(b.name))) worked = true;
+      (worked ? early : said).unshift(...blocks.filter(b => b.type === 'text').map(b => b.text));
     }
   } catch {}
-  const late = texts.includes(last) ? [] : [last]; // 最后一条可能还没落盘
-  const tail = [...(before === null ? texts : before ? texts.slice(-before) : []), ...late];
-  return { said: [...texts, ...late].join('\n\n'), fresh: tail.join('\n\n'), from };
+  if (!said.includes(last)) said.push(last); // 最后一条可能还没落盘
+  return { said: said.join('\n\n'), early: early.join('\n\n'), from };
 }
 
 // 他这句话是不是在 AI 开口之前就打好了。AI 还在干活时发的话，应用先排着队，这一轮停了马上送进来，那时他还没看到稿子。
@@ -314,70 +313,97 @@ const sentences = s => String(s || '').match(/[^。！!？?；;\n]+[？?]?/g) ||
 const CHOICE = /(?:请|要|等|由|需要)(?:你|本人)(?:来)?(?:定|选|拍板|决定)|你(?:来)?(?:定|选)一/;
 const NO_CHOICE = /(?:没有?|不用|不需要|无需)[^，,]{0,8}(?:定|选|拍板|决定)/; // 「这一步没有另外要你选的事」
 const isQuestion = s => /[？?]$/.test(s.trim()) || (CHOICE.test(s) && !NO_CHOICE.test(s));
-const JUST_CONFIRM = /^[^，,]{0,14}(?:可以|行|对|确认|没问题|同意)(?:吗|么)[？?]$/;
+// 等他一句同意就去办别的：「周报写好了，同意的话我就群发」「回『可以』我就发」
+const CONSENT = /(?:同意|可以|行|好|没问题|没意见|ok|点个?头|批准|放行|需要|要)(?:的话)?[』」”"'`*]*[，,\s]*(?:我|就)/i;
+const offersNod = s => [...s.matchAll(/[『「“"]([^』」”"\n]{1,8})[』」”"]/g)].some(([, w]) => readReply(w).kind === 'ok' && !/^[都全]/.test(w)); // 『都按推荐』把这一步也包进去了
 
-// 贴出来的文件内容之外，还另外问了本人什么。问了，他只回「好」就分不清在答哪件。末尾固定的几行收尾格式不算
+// 收尾固定的几行
 const TAIL = /^[\s*>#-]*(?:当前状态|下一步|本次完成|主线|问你的依据)/;
-export const extraQuestions = (fileText, reply) => sentences(String(reply || '').split('\n').filter(l => !TAIL.test(l)).join('\n')).filter(s => isQuestion(s) && !JUST_CONFIRM.test(s.trim()) && overlap(s, fileText, 4) < 0.6);
+// 是不是稿子里的话：整句要像，最后半句也要像，免得前面抄一大段稿子、末尾接着问别的
+const fromDraft = (s, fileText) => [s, s.split(/[，,：:]/).at(-1)].every(x => overlap(x, fileText, 4) >= 0.6);
+// 稿子之外还另外要他回什么：问了问题，或者等他一句同意就去办别的。他只回「好」就分不清在答哪件。
+// 整句说的都是这一步的不算；带「确认」的归 confirms 查；收尾几行里的问号多半是格式，只看后一种
+export function extraQuestions(st, fileText, reply) {
+  const known = knows(st);
+  return String(reply || '').split('\n').flatMap(l => {
+    const tail = TAIL.test(l);
+    return sentences(l.replace(TAIL, '')).filter(s => ((!tail && isQuestion(s)) || CONSENT.test(s) || offersNod(s)) && !s.includes('确认') && !clauses(s.normalize('NFKC')).every(c => LOOK.test(c) || known(c)) && !fromDraft(s, fileText));
+  });
+}
 
 // 请他点头只有两种说法，都由程序给，AI 照抄：贴稿那条写 WAYS，之后再请他写 askAgain。那一条里「确认」两个字不许出现在别处。
-// 不去猜别的写法是什么意思：写法列不全，猜漏一种，就把他答别的事的「确认」算进来了。打回让 AI 换个说法，多花它几秒，不用他多回一次
+// 不去猜别的写法是什么意思：写法列不全，猜漏一种，就把他答别的事的「确认」算进来了。打回让 AI 换个说法，多花它几秒，不用他多回一次。
+// 打回过的，前面再加 ONLY：写歪的那条他也看得到，光补一句回法，他眼前还是两件事
 export const WAYS = '回『确认』就往下走；回『后面不用停』就一路做完；回『别管流程』就关掉领航；要改直接说。';
+export const ONLY = '『确认』只管这一步：';
 export const askAgain = st => `领航停在第 ${st.i + 1} 步「${stepName(st)}」，稿子没改，往下走就回『确认』。`;
 
-const oneQuote = s => s.normalize('NFKC').replace(/[『「“"'`*]+确认[』」”"'`*]+/g, '『确认』');
+// 「确认」写成繁体、中间夹了加粗或看不见的字符，也认；「准确认出」「明确认定」不是
+const oneQuote = s => s.normalize('NFKC').replace(/[确確][\s*_`\p{Cf}]*[认認]/gu, '确认').replace(/(?<=[明准正精]确)认/g, '').replace(/[『「“"'`*]+确认[』」”"'`*]+/g, '『确认』');
 // 另外几种回法，和「要改直接说」：「或者直接说要改的地方」
-const OTHER_WAY = /^(?:或|也可以|.{0,6}要改).*(?:直接说|告诉我|说(?:改?哪|要改|一声|$))|^(?:『[^』]*』)?[就会]*(?:一路做完|关掉领航)$|^我?(?:推荐|建议)$|^(?:即可|就行|就好|就可以)$/;
-const squash = s => s.toLowerCase().replace(/〔[^〕]*〕/g, '').replace(/[/|]/g, ',').replace(/[^\p{L}\p{N}『』,:、()]+/gu, '');
+const OTHER_WAY = /^(?:或|也可以|.{0,6}要改).{0,8}(?:直接说|告诉我|说(?:改?哪|要改|一声|$))|^(?:『[^』]*』)?[就会]*(?:一路做完|关掉领航)$|^我?(?:推荐|建议)$|^(?:即可|就行|就好|就可以)$/;
+const squash = s => s.toLowerCase().replace(/〔[^〕]*〕/g, '').replace(/[/|。;!?]/g, ',').replace(/[^\p{L}\p{N}『』,:、()]+/gu, '');
 const clauses = s => squash(s.replace(/(?:或者?|[,、])?(?:回复?|或者?)\s*[『「“"][^』」”"]*[』」”"]/g, ',')).split(/[,:、()]+/).filter(c => c && !OTHER_WAY.test(c));
 const HERE_IN = '在?(?:这里|(?:本|当前|这个)(?:会话|对话)框?里?)';
-const LOOK = new RegExp(`^(?:[请你先再]|${HERE_IN})*看`); // 「看上面的判断 1」：看哪儿随它写
+const LOOK = /^[请你先再]*看/; // 「看上面的判断 1」：看哪儿随它写
 
 // 只说这一步用得到的词。整句每个字都在里面才算在说这一步，剩下一个不认识的，就当是在说别的事
 function wordsOf(st) {
   const names = st.steps.flatMap(n => [n, ...n.split(/[与和]/)]).map(plain).filter(Boolean).sort((a, b) => b.length - a.length);
-  return new RegExp(`(?:${names.join('|')}|稿子?|口径|定义|简报|推荐|成品)(?:md|html)?|第[\\d一二三四五六七八九十]+步|领航|停在|没改|往下[走做算]|下一步|开始|继续|接着|进入|计算|分析|报告|(?:三种)?回法|${HERE_IN}|没有?问题|没意见|同意|ok|的话|上面|下面是|改后|已?贴[过出]|[这那][份套个版些步]|建议|直接|没有|本人|[请你我它看再也就的按照等要会才能不没还仍在之以前后写做算好完了]`, 'g');
+  return new RegExp(`(?:${names.join('|')}|稿子?|口径|定义|简报|推荐|成品)(?:md|html)?|第[\\d一二三四五六七八九十]+步|领航|停在|没改|往下[走做算]|下一步|开始|继续|接着|进入|计算|分析|报告|(?:三种)?回法|${HERE_IN}|没有?问题|没意见|同意|确认|可以|ok|的话|上面|下面是|改后|已?贴[过出]|[这那][份套个版些步]|建议|直接|没有|本人|[请你我它看再也就的按照等要会才能不没还仍在之以前后写做算好完了行吗]`, 'g');
 }
 
-// 那一条里的「确认」：asked 有没有程序给的话；other 第一句不该有的，没有就是空串。
-// 收尾那几行（当前状态、下一步）可以把请他点头这件事再说一遍，但只能用认得的词。
-// first 贴稿那一轮：正文里也可以单说一遍「回『确认』就往下走」，之后再单说，就看不出是哪件事往下走
-export function confirms(st, fileText, reply, { first = false } = {}) {
+const knows = st => {
   const words = wordsOf(st);
-  const known = list => list.every(c => !c.replace(words, ''));
+  return c => !c.replace(words, '');
+};
+
+// 这一轮里的「确认」：asked 有没有程序给的话；other 第一句不该有的，没有就是空串。打回之后照着补了那句，前面写歪的就不算了。
+// 收尾那几行（当前状态、下一步）可以把请他点头这件事再说一遍，但只能用认得的词。
+// first 贴稿那一轮：正文里也可以单说一遍「回『确认』就往下走」，之后再单说，就看不出是哪件事往下走。
+// early 是干活途中说的，「我先确认一下数据」这类话多，只查让他回话的
+export function confirms(st, fileText, said, { first = false, early = '' } = {}) {
+  const known = knows(st);
   // 成品名是他随便起的，先换成统一叫法再认；和原话里的词撞上的不换
   const { base = '', name = '' } = st.product ? path.parse(st.product) : {};
-  const names = [base, name].map(n => n.normalize('NFKC')).filter(n => n.length > 1 && !plain(WAYS + askAgain(st)).includes(plain(n)));
-  const tidy = s => oneQuote(names.reduce((x, n) => x.replaceAll(n, '成品'), s.normalize('NFKC')));
-  const lines = String(reply || '').split('\n');
-  const all = plain(tidy(lines.join('')));
+  const names = [base, name].map(n => n.normalize('NFKC')).filter(n => !plain(WAYS + askAgain(st)).includes(plain(n)));
+  const tidy = s => names.reduce((x, n) => x.replaceAll(n, '成品'), oneQuote(s)).replace(/『确认』只管这一步:/g, '').replace(/已经?确认(?!的话|[后就再才])/g, '');
+  const draft = plain(tidy(String(fileText || '')));
+  const ours = [WAYS, askAgain(st)].map(plain);
+  const old = String(early).split('\n').filter(asksConfirm);
+  const lines = [...old, ...String(said || '').split('\n')];
   let other = '';
   for (const [n, raw] of lines.entries()) {
-    if (other || !raw.includes('确认') || overlap(raw, fileText, 4) >= 0.6) continue; // 稿子自己的内容不查
+    const back = lines.slice(Math.max(0, n - 2), n).join(''); // 原话中间换了行、逗号写成句号，也认
+    if (other && ours.some(x => plain(back + raw).includes(plain(ONLY) + x) && !plain(back).includes(plain(ONLY) + x))) other = '';
     const line = tidy(raw).replace(/^[\s>*#-]*\d+[.、)]\s*/, '');
+    if (other || !line.includes('确认')) continue;
     const tail = TAIL.test(line);
-    const place = first || tail || plain(line).includes(plain(WAYS));
-    const ours = raw.split(/[。；;！!？?]/); // 打回时给 AI 看它自己写的原句
-    let prior = tidy(lines.slice(Math.max(0, n - 2), n).join('')); // 原话中间换了行、逗号写成句号，也认
-    for (const [k, part] of line.replace(TAIL, '').split(/[。;!?]/).entries()) {
-      const s = part.replace(/已经?确认/g, '');
-      const at = s.indexOf('确认');
-      if (at >= 0) {
-        const quoted = s[at - 1] === '『';
-        const before = s.slice(0, quoted ? at - 1 : at);
-        const rest = clauses(s.slice(at + (quoted ? 3 : 2)));
+    const free = first || n < old.length;
+    const place = free || tail || plain(line).includes(plain(WAYS));
+    const parts = tail ? [raw] : raw.split(/[。；;！!？?]/); // 打回时给 AI 看它自己写的原句
+    let prior = tidy(back);
+    // 正文一句一句看；收尾那几行整行一起看，「周报要不要群发？等你确认」不能只看后半句
+    for (const [k, part] of (tail ? [line.replace(TAIL, '')] : line.split(/[。;!?]/)).entries()) {
+      for (let at = part.indexOf('确认'); at >= 0; at = part.indexOf('确认', at + 2)) {
+        const quoted = part[at - 1] === '『';
+        const before = part.slice(0, quoted ? at - 1 : at);
+        const after = part.slice(at + (quoted ? 3 : 2));
+        if (draft.includes(`${plain(before).slice(-6)}确认${plain(after).slice(0, 6)}`)) continue; // 稿子自己的原文不查
+        const rest = clauses(after);
         const lead = before.replace(/(?:回复?|说)(?:一?[句次声个下]|:|\s)*$/, '');
         const asks = quoted || lead !== before;
-        const seen = clauses(lead).every(c => (first && LOOK.test(c)) || known([c]));
+        const seen = clauses(lead).every(c => (free && LOOK.test(c)) || known(c));
         const ok = plain(`${prior}${before}确认`).endsWith(plain(askAgain(st))) ? !rest.length
-          : place && seen && (asks && rest.length ? rest.length === 1 && /^[我就会那]*往下走$/.test(rest[0]) : tail && known(rest));
-        if (!ok) other = (ours[k] || part).replace(TAIL, '').replace(/^[\s*:：>#|-]+/, '').trim();
+          : place && seen && (asks && rest.length ? rest.length === 1 && /^[我就会那]*往下走$/.test(rest[0]) : tail && rest.every(known));
+        if (!ok) other = (parts[k] || part).replace(TAIL, '').replace(/^[\s*:：>#|-]+|[\s*。|]+$/g, '');
+        break; // 后面还有『确认』的，上面已经当成夹带
       }
       prior += part;
       if (other) break;
     }
   }
-  return { asked: all.includes(plain(askAgain(st))) || all.includes(plain(WAYS)), other };
+  return { asked: ours.some(x => plain(said).includes(x)), other };
 }
 // 稿子还没写好就请他确认
 export const asksConfirm = reply => /(?<!不用|不必|别)回复?(?:一?[句次声个下]|[我:]|\s)*(?:『确认』|确认)/.test(oneQuote(String(reply || '')));
