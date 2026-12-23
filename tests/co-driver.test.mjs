@@ -12,6 +12,7 @@ import { fault, handle } from '../hooks/co-driver/gate.mjs';
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'co-driver');
 const GATE = path.join(HOOKS, 'gate.sh');
 const EVENT = { start: 'UserPromptExpansion', prompt: 'UserPromptSubmit', tool: 'PreToolUse', after: 'PostToolUse', asked: 'PostToolUse', stop: 'Stop', session: 'SessionStart' };
+const ONLY = '『确认』只管这一步：'; // 打回过的，程序给的那句前面多这半句
 const THREE = '回『确认』就往下走；回『后面不用停』就一路做完；回『别管流程』就关掉领航；要改直接说。';
 
 const DEFINE = (line, product = '无', names = '全部隐去') => `线路：${line}
@@ -159,6 +160,7 @@ test('重新请他点头，只认程序给的话：排版、换行、标点有�
     // 收尾那几行再说一遍
     `${again(2)}\n**当前状态**：〔等你决定〕等你回『确认』\n**下一步**：${again(2)}`, `${again(2)}\n**下一步**：在这个对话框里回复『确认』即可`, `${again(2)}\n**下一步**：你确认后我就往下走`,
     `${again(2)}\n**下一步**：看上面的口径，回『确认』就往下走；要改直接说。`, `${again(2)}\n**当前状态**：〔等你决定〕分析口径还在等你确认，还没开始计算。`,
+    `${again(2)}\n**当前状态**：〔等你决定〕第 2 步「维度与口径」写好了。等你确认，确认后往下走。`, `${again(2)}\n**下一步**：这版可以吗？回『确认』就往下走。`,
     `例会时间已确认，明天十点。${again(2)}`, `周报要发就回『发送』。${again(2)}`,
   ];
   const clean = x => { const { asked, other } = confirms(STEP2, '', x); return asked && !other; };
@@ -180,6 +182,9 @@ test('请他点头的那条里，别处又出现『确认』的一律指出来�
   // 收尾那几行也一样；原话后面接着加事，也是两件
   assert.deepEqual([...ASKS, ...SNEAKS].filter(x => !confirms(STEP2, '', `${again(2)}\n**下一步**：${x}。`).other), []);
   for (const x of ['，同时我把周报群发。', '，我接着往下，周报同时群发。', '我就往下走并清空临时目录。', '（另外周报也发）。', '，分母用试听人数。']) assert.ok(confirms(STEP2, '', `${again(2).slice(0, -1)}${x}`).other, x);
+  // 收尾那几行整行一起看，拆成两句写的也认得出
+  const two = ['当前状态**：〔等你决定〕周报要不要群发？等你确认。', '当前状态**：〔等你决定〕周报我建议群发。等你确认。', '下一步**：旧稿删不删？回『确认』就往下走。', '下一步**：等你确认。周报也一起发。', '下一步**：回『确认』就往下走；周报也一起发。', '当前状态**：〔等你决定〕等你确认！周报我先发了。'];
+  assert.deepEqual(two.filter(x => !confirms(STEP2, '', `${again(2)}\n**${x}`).other), []);
   // 单独说「回『确认』就往下走」，看不出是哪件事往下走：贴稿那一轮行，之后不行
   assert.ok(confirms(STEP2, '', `后台迁移跑到一半。回『确认』就往下走。\n${again(2)}`).other);
 });
@@ -190,11 +195,18 @@ test('贴稿那条：照抄程序给的那句，怎么排版都认；换了说�
   assert.deepEqual([...SNEAKS, '回『确认』，按上面的推荐往下走', '你回『确认』，我就进入第 3 步，按这份口径实际计算', '回『确认』：按这份简报写 report.md，阈值写 30%', '回『确认』就往下走，要改分母就直接说，我换成你说的'].filter(x => !confirms(STEP2, '', `${THREE}\n${x}。`, first).other), []);
   for (const x of ['推荐回『确认』：这样我就把周报发了', '周报可以发了，推荐回『确认』', '我推荐回『确认』：口径和你上次定的一致。', '稿子已贴出，等你确认后继续往下走。', '有三件事请你确认或调整：', '后台跑完了，请你确认要不要删临时文件。', '没问题就回『确认』']) assert.equal(confirms(STEP2, '', x, first).other, x.replace(/。$/, ''), x);
   assert.equal(confirms(STEP2, '要求：客户说「确认」之后再付款，回复里写清金额和日期。', '要求：客户说「确认」之后再付款，回复里写清金额和日期。', first).other, '', '稿子自己的内容不查');
+  // 前面抄一大段稿子、末尾夹一件别的事，照样打回
+  const copied = '转化率：分子是成交人数，分母是当月分到的线索数，起止 10 月 1 日至 12 月 20 日，全量，差异还不能确认';
+  assert.equal(confirms(STEP2, `${copied}。`, `- **${copied}**`, first).other, '');
+  assert.equal(confirms(STEP2, `${copied}。`, `${copied}，回『确认』我就群发`, first).other, `${copied}，回『确认』我就群发`);
   // 成品名带括号、加号也认，不报错；和原话里的词撞上的，不会把原话换坏
   const odd = { ...STEP2, product: '/x/带教诊断(终稿 v2+.html' };
   assert.equal(confirms(odd, '', '**下一步**：等你确认后写带教诊断(终稿 v2+.html', first).other, '');
   assert.equal(confirms(odd, '', '**下一步**：带教诊断(终稿 v2+.html 做好了，回『确认』我就发。', first).other, '带教诊断(终稿 v2+.html 做好了，回『确认』我就发', '给它看原句');
   for (const product of ['/x/往下走.md', '/x/往下.md', '/x/确认.md']) assert.equal(confirms({ ...STEP2, product }, '', THREE, first).other, '', product);
+  // 写成繁体、中间夹了加粗或看不见的字符，也是『确认』；「准确认出」「明确认定」不是
+  for (const x of ['回『確認』我就群发', '回『确**认**』我就群发', '回『确 认』我就群发', '回『确\u200b认』我就群发', '你已经确认的话我就把周报群发', '回『确认』就往下走，或者我先把周报群发了你再直接说', '回『确认』就往下走，回『确认』我也把周报发了']) assert.equal(confirms(STEP2, '', `${THREE}\n${x}。`, first).other, x);
+  for (const x of ['这样才能准确认出重复的单子。', '哪些算续费已经明确认定。', '第 1 步你已确认，这里不再改。', '要改直接说，或者告诉我哪处不对。']) assert.equal(confirms(STEP2, '', `${x}\n${THREE}`, first).other, '', x);
   const own = '回「确认」就发带教诊断报告.html'; // 稿子里的原句提到成品名，也还是稿子的内容
   assert.equal(confirms({ ...STEP2, product: '/x/带教诊断报告.html' }, own, own, first).other, '');
 });
@@ -248,11 +260,16 @@ test('看得出回复里有没有原文、有没有另外问事、是不是真�
   const doc = FILL['证据简报.md'];
   assert.ok(coverage(doc, `先说结论。\n\n**${doc.replaceAll('。', '。\n- ')}**\n\n${THREE}`) > 0.9, '只换排版算原样');
   assert.ok(coverage(doc, '判断是问题出在试听后面，依据是六十条线索里只有四人成交，同期新人好得多，报价可能太早，录音缺失所以语气核不了，建议先改报价时机。') < 0.5, '改写过的不算');
-  assert.deepEqual(extraQuestions(DEFINE('研究，做到网页'), `${DEFINE('研究，做到网页')}\n\n这版可以吗？\n${THREE}`), [], '稿子里自带的研究问题、单纯请他点头，不算另外问事');
-  assert.equal(extraQuestions(DEFINE('研究，做到网页'), `${DEFINE('研究，做到网页')}\n\n另外，续费率是不是按试听人数算？\n${THREE}`).length, 1);
-  assert.deepEqual(extraQuestions(DEFINE('研究，做到网页'), `${DEFINE('研究，做到网页')}\n\n问你的依据：授权边界｜这一步要你定\n**当前状态**：〔等你决定〕等你确认问题定义\n**下一步**：你回『确认』，可以吗？`), [], '末尾固定的收尾格式不算另外问事');
-  assert.deepEqual(extraQuestions('正文', '这一步没有另外要你选的事。'), []);
-  assert.equal(extraQuestions('正文', '有两处我先按推荐写了，需要你选：').length, 1);
+  assert.deepEqual(extraQuestions(STEP2, DEFINE('研究，做到网页'), `${DEFINE('研究，做到网页')}\n\n这版可以吗？\n${THREE}`), [], '稿子里自带的研究问题、单纯请他点头，不算另外问事');
+  assert.equal(extraQuestions(STEP2, DEFINE('研究，做到网页'), `${DEFINE('研究，做到网页')}\n\n另外，续费率是不是按试听人数算？\n${THREE}`).length, 1);
+  assert.deepEqual(extraQuestions(STEP2, DEFINE('研究，做到网页'), `${DEFINE('研究，做到网页')}\n\n问你的依据：授权边界｜这一步要你定\n**当前状态**：〔等你决定〕等你确认问题定义\n**下一步**：你回『确认』，可以吗？`), [], '末尾固定的收尾格式不算另外问事');
+  assert.deepEqual(extraQuestions(STEP2, '正文', '这一步没有另外要你选的事。'), []);
+  assert.equal(extraQuestions(STEP2, '正文', '有两处我先按推荐写了，需要你选：').length, 1);
+  // 没写问号，等他一句同意就去办别的，也算；说的都是这一步的不算
+  for (const x of ['另外周报的事：回『可以』我就群发。', '周报写好了，同意的话我就群发。', '点个头我就把周报群发。', '周报：『好』就发，『不』就先放着。', '**下一步**：周报没意见我就群发。']) assert.equal(extraQuestions(STEP2, '正文', `${x}\n${THREE}`).length, 1, x);
+  for (const x of ['没问题就往下走。', '回『可以』也行。', '回『都按推荐』也一样。', '看过没问题，我就进入第 3 步。', '**下一步**：同意就往下走。']) assert.deepEqual(extraQuestions(STEP2, '正文', `${x}\n${THREE}`), [], x);
+  const copied = '重点看同批线索的逐段转化，从分到线索、约上试听、来了试听到成交，一段一段比';
+  assert.equal(extraQuestions(STEP2, `${copied}。`, `${copied}，要不要我把周报也发了？`).length, 1, '前面抄稿子、末尾接着问别的');
   assert.equal(asksOwner('10 月的成交表打不开，请补发一份。'), true);
   assert.equal(asksOwner('分母按线索数还是试听人数？'), true);
   assert.equal(asksOwner('第一步做完了，需要我继续做第二步吗？'), false, '该做的接着做，不拿「要不要继续」当提问');
@@ -264,6 +281,7 @@ test('看得出回复里有没有原文、有没有另外问事、是不是真�
 test('研究做到论证稿：三处都停，点头才往下走，回执每步一行', t => {
   const s = open(t);
   const first = s.text(s.start());
+  assert.match(first, /结尾原样写这一行：回『确认』就往下走[\s\S]*别处不要再提『确认』/);
   assert.match(first, /第 1 步「问题定义」/);
   assert.match(first, /手册正文 references\/stage1/);
   assert.equal(fs.readFileSync(path.join(s.dir(), '.gitignore'), 'utf8'), '*\n');
@@ -474,7 +492,7 @@ test('重新请他点头的那条里别处又写了『确认』：当场打回�
   const mixed = `明天十点。会议通知写好了，回『确认』我就发到群里。\n\n${again(2)}`;
   const s = open(t);
   drive(s, '维度与口径');
-  s.say('明天几点开会');
+  assert.match(s.text(s.say('明天几点开会')), /别处不要再提『确认』/, '事先就提醒它');
   const out = s.stop(mixed);
   assert.ok(blocked(out));
   assert.match(out.reason, /^「会议通知写好了，回『确认』我就发到群里」这句不对/);
@@ -1224,28 +1242,79 @@ test('同一轮里分几条说的一起看：别处写歪的『确认』打回�
   const result = { type: 'user', message: { content: [{ type: 'tool_result', content: 'ok' }] } };
   const back = { type: 'user', isMeta: true, message: { content: 'Stop hook feedback:\n这句不对' } };
   const BAD = '先说一件事：回『确认』我就清空临时目录。';
-  const FIX = `更正：清空临时目录请回『清空』。\n${THREE}`;
-  const run = rows => {
+  const run = (rows, first = [use('Write'), result]) => {
     const s = open(t);
     s.start();
     s.define('研究，做到论证稿', 'report.md');
     const doc = `${fs.readFileSync(path.join(s.dir(), '问题定义.md'), 'utf8')}\n${THREE}`;
-    const said = [{ type: 'user', message: { content: '/report-page 分析一下' } }, use('Write'), result];
+    const said = [{ type: 'user', message: { content: '/report-page 分析一下' } }, ...first];
     const stop = (...more) => {
       said.push(...more);
       fs.writeFileSync(path.join(s.tmp, 't.jsonl'), said.map(r => JSON.stringify(r)).join('\n'));
       return s.stop(said.at(-1).message.content.at(-1).text, { transcript_path: path.join(s.tmp, 't.jsonl') });
     };
     const out = rows(doc).map(x => stop(...x)).at(-1);
-    assert.match(out?.reason || '', /^「先说一件事：回『确认』我就清空临时目录」这句不对/);
-    assert.equal(stop(back, say(FIX)), null, '补的那段对了就放行');
-    assert.match(s.text(s.say('确认')), /第 2／5 步/);
+    return { s, stop, doc, why: out?.reason || '' };
   };
-  run(doc => [[say(BAD), say(doc)]]); // 先问别的事，再贴稿
-  run(doc => [[say(BAD, doc)]]);
-  run(doc => [[say(BAD), use('mcp__ccd_turn__update_plan'), result, say(doc)]]);
-  run(doc => [[say(doc)], [say(BAD), say('**当前状态**：〔等你决定〕等你点头')]]); // 贴完又补两条
-  run(doc => [[say(doc)], [say(BAD)]]);
+  const cases = [
+    [doc => [[say(BAD), say(doc)]]], // 先问别的事，再贴稿
+    [doc => [[say(BAD, doc)]]],
+    [doc => [[say(BAD), use('mcp__ccd_turn__update_plan'), result, say(doc)]]],
+    [doc => [[say(doc)], [say(BAD), say('**当前状态**：〔等你决定〕等你点头')]]], // 贴完又补两条
+    [doc => [[say(doc)], [say(BAD)]]],
+    [doc => [[say(doc)]], [say('我先确认一下数据。', BAD), use('Write'), result]], // 写稿之前说的，他也看得到
+  ];
+  for (const [rows, first] of cases) {
+    const { s, stop, why } = run(rows, first);
+    assert.match(why, /^「先说一件事：回『确认』我就清空临时目录」这句不对/);
+    assert.equal(stop(back, say(`更正：清空临时目录请回『清空』。\n${ONLY}${THREE}`)), null, '补的那段对了就放行');
+    assert.match(s.text(s.say('确认')), /第 2／5 步/);
+  }
+  // 光补一句回法，他眼前还是两件事：不带「只管这一步」的接着打回，补对了才算
+  for (const x of [THREE, again(1), '**下一步**：回『确认』就往下走', '清空的事先不提了。']) {
+    const { s, stop } = run(...cases[0]);
+    assert.ok(blocked(stop(back, say(x))), x);
+    assert.equal(stop(back, say(`${ONLY}${THREE}`)), null, x);
+    assert.match(s.text(s.say('确认')), /第 2／5 步/, x);
+  }
+  // 干活途中说的「先确认一下数据」不是在让他回话
+  assert.equal(run(doc => [[say(doc)]], [say('我先确认一下数据，等你确认过的口径不动。'), use('Write'), result]).why, '');
+  // 贴稿过了，收尾行写歪被打回：改对了，他回一次就算，不用再请一遍
+  const w = run(doc => [[say(doc)], [back, say('**下一步**：在这个会话回复「确认」，我就开始第 2 步写口径')]]);
+  assert.match(w.why, /这句不对/);
+  assert.equal(w.stop(back, say(`**下一步**：${ONLY}${THREE}`)), null);
+  assert.match(w.s.text(w.s.say('确认')), /第 2／5 步/);
+  // 打回之后改了稿子重贴：程序给的那句从头就带「只管这一步」
+  const r = run(doc => [[say(BAD), say(doc)]]);
+  const next = r.s.write('问题定义.md', `${DEFINE('研究，做到论证稿', 'report.md')}\n3. 报价时机差在哪？`);
+  assert.ok(r.s.text(next).includes(`${ONLY}${THREE}`));
+});
+
+test('为别的事让他回『可以』『开始』：他照着回，先不算对这一步点头；「确认」「都按推荐」照算', t => {
+  const run = (more, note) => {
+    const s = open(t);
+    drive(s, note ? '维度与口径' : '维度与口径开始');
+    if (note) {
+      s.say(NOTE);
+      assert.equal(s.stop(`后台跑完了。${again(2)}\n${more}`), null, more);
+    } else {
+      s.write('维度与口径.md');
+      assert.equal(s.show('维度与口径.md', `${THREE}\n${more}`), null, more);
+    }
+    return s;
+  };
+  const cases = [
+    ...['可以', '好', '行', '同意', '按推荐', '开始', '继续'].map(w => [`另外周报的事：回『${w}』我就群发。`, w]),
+    ['另外周报点个头我就群发。', '好的'], ['周报没意见的话我就群发。', '没意见'], ['周报要不要现在开始群发？', '开始'], ['周报要不要现在开始群发？', '好，开始'],
+  ];
+  for (const [more, w] of cases) {
+    for (const note of [false, true]) {
+      const s = run(more, note);
+      assert.match(s.text(s.say(w)), /分不清他在答哪件/, `${more} → ${w}`);
+      assert.match(s.text(s.say('确认')), /第 3／5 步/, `${more} → ${w}，再回「确认」`);
+    }
+    if (w === '好的') for (const x of ['都按推荐', '继续', '开工']) assert.match(run(more).text(run(more).say(x)), /第 3／5 步/, x);
+  }
 });
 
 test('压缩、重开之后 AI 又说了别的：他回「确认」先不算，带上那句原话才算', t => {
@@ -1260,7 +1329,7 @@ test('压缩、重开之后 AI 又说了别的：他回「确认」先不算，�
   const q = open(t);
   drive(q, '维度与口径');
   q.fire('session', { source: 'resume' });
-  assert.match(q.text(q.say('确认')), /第 3／5 步/);
+  assert.match(q.text(q.say('可以')), /第 3／5 步/);
 });
 
 test('稿子是后台写完的、AI 还不知道下一步：收尾时把下一步给它', t => {
@@ -1387,6 +1456,9 @@ test('没有本人点头的步骤单不启用；点头之后改过也不启用',
   assert.match(told(s.say('/report-page 分析一下')), /点头之后又改过/);
   const bySkill = () => s.fire('start', { hook_event_name: 'PreToolUse', tool_name: 'Skill', tool_input: { skill: 'report-page' } });
   assert.equal(bySkill(), null, '他打完命令，AI 又调一次 skill，不再说第二遍');
+  const log = logFile(s.base, s.sid);
+  fs.writeFileSync(log, fs.readFileSync(log, 'utf8').replace(/"t":(\d+)/g, (_, n) => `"t":${n - 660000}`));
+  assert.match(told(bySkill()), /点头之后又改过/, '过了 10 分钟再用，再说一遍');
   s.sid = 'sess-2';
   assert.match(told(bySkill()), /点头之后又改过/, 'AI 自己调的也说');
   assert.equal(s.live(), false);
