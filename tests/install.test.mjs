@@ -93,7 +93,7 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.deepEqual(after.permissions.ask, ['Bash(git reset --hard *)'], '#27 起不加先问规则，原有的不动');
   assert.ok(after.permissions.deny.includes('Bash(git push --force * main)'));
   const counts = Object.fromEntries(Object.entries(after.hooks).map(([event, groups]) => [event, groups.length]));
-  assert.deepEqual(counts, { PreToolUse: 3, PostToolUse: 1, SessionStart: 1, UserPromptSubmit: 1, Stop: 1 }, '只挂这几处（#314）');
+  assert.deepEqual(counts, { PreToolUse: 5, PostToolUse: 3, SessionStart: 2, UserPromptSubmit: 2, UserPromptExpansion: 1, Stop: 2 }, '只挂这几处（#314），领航员占 8 处（#315）');
   for (const f of RETIRED_HOOKS) assert.ok(!JSON.stringify(after.hooks).includes(path.basename(f)), `${f} 不再挂`);
   assert.equal(after.hooks.PreToolUse[2].matcher, 'Bash');
   assert.ok(after.hooks.PreToolUse[2].hooks[0].command.endsWith('bash-precheck.mjs"'));
@@ -111,7 +111,7 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.ok(!fs.existsSync(path.join(state, 'runtime', 'hooks', 'session-organize-once', '__pycache__')));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(organizeDir, 'config.json'), 'utf8')), JSON.parse(fs.readFileSync(new URL('../config/session-organize-once.example.json', import.meta.url), 'utf8')), '没有旧配置时拷示例');
   const cmds = after.hooks.PreToolUse.flatMap(g => g.hooks);
-  assert.ok(cmds.every(h => h.command.includes(path.join(state, 'runtime', 'hooks')) && h.timeout === (h.command.includes('guard-git.mjs') ? 30 : 10)), '合并前核对要读 PR、重算改动，guard-git 给 30 秒');
+  assert.ok(cmds.every(h => h.command.includes(path.join(state, 'runtime', 'hooks')) && h.timeout === (h.command.includes('guard-git.mjs') ? 30 : h.command.includes('gate.sh') ? 20 : 10)), '合并前核对要读 PR、重算改动，guard-git 给 30 秒；领航员要读会话记录，给 20 秒');
   assert.ok(fs.existsSync(path.join(state, 'runtime', 'LESSONS.md')));
   assert.ok(fs.existsSync(path.join(state, 'runtime', 'hooks', 'lib', 'common.mjs')));
   assert.equal(fs.readdirSync(path.dirname(settings)).filter(f => f.includes('bak')).length, 0, '备份不留在 ~/.claude 里');
@@ -127,6 +127,15 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.match(guard.stdout, /"deny"/);
   const precheck = spawnSync('/bin/sh', ['-c', cmds.find(c => c.command.includes('bash-precheck.mjs')).command], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'cd /x && rm -f "$O"/*.zip' } }), encoding: 'utf8', env: { ...process.env, ...env, AGENT_KIT_NO_LOG: '1' } });
   assert.match(precheck.stdout, /"deny"/);
+  // 领航员（#315）：脚本用 runtime 副本，进度记在状态目录；没有领航任务的会话什么都不说、什么都不写
+  const gates = Object.values(after.hooks).flat().flatMap(g => g.hooks).filter(h => h.command.includes('gate.sh'));
+  assert.equal(gates.length, 8);
+  for (const h of gates) {
+    assert.ok(h.command.startsWith(`sh "${path.join(state, 'runtime', 'hooks', 'co-driver', 'gate.sh')}" "`) && h.command.includes(` "${path.join(state, 'co-driver')}" `), h.command);
+    const idle = spawnSync('/bin/sh', ['-c', h.command], { input: JSON.stringify({ session_id: 'idle-1', cwd: home, prompt: '看下明天的会', tool_name: 'Write', tool_input: { file_path: path.join(home, 'x.html') } }), encoding: 'utf8' });
+    assert.deepEqual([idle.status, idle.stdout, idle.stderr], [0, '', ''], h.command);
+  }
+  assert.ok(!fs.existsSync(path.join(state, 'co-driver')));
   // 首轮整理照设置里的命令原样跑：新会话先登记，首条消息再注入整理规则
   const desktop = { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CODE_HOST_SESSION_ID: 'local_test-1', CLAUDE_CODE_SESSION_ATTENDED: '1' };
   const runOrganize = event => spawnSync('/bin/sh', ['-c', promptOrganize.command], { input: JSON.stringify(event), encoding: 'utf8', env: desktop });
@@ -144,7 +153,7 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.equal(quiet(() => main(args(['--apply']), home, env)), 0, '带着旧版挂载重装');
   const upgraded = JSON.parse(fs.readFileSync(settings, 'utf8'));
   const theirs = { matcher: 'Edit', hooks: [...lookalikes, hook('my-own.sh')] };
-  assert.deepEqual(upgraded.hooks, { ...Object.fromEntries(Object.entries(after.hooks).map(([event, groups]) => [event, event === 'SessionStart' ? groups : [theirs, ...groups]])), MessageDisplay: [theirs] });
+  assert.deepEqual(upgraded.hooks, { ...Object.fromEntries(Object.entries(after.hooks).map(([event, groups]) => [event, ['SessionStart', 'UserPromptExpansion'].includes(event) ? groups : [theirs, ...groups]])), MessageDisplay: [theirs] });
   fs.writeFileSync(settings, JSON.stringify(after));
 
   assert.equal(quiet(() => main(args(['--apply']), home, env)), 0, '重复安装');
