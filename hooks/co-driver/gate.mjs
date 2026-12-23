@@ -18,18 +18,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { isEntry, parseJson, readStdin } from '../lib/common.mjs';
 import {
-  append, askAgain, asksConfirm, asksMore, asksNod, asksOwner, checkStep, claimsConfirm, clock, closing, commandIn, coverage, drift, earlyFiles, filesOf, finalProblems, findSkill, fold, hasReceipt, HERE, isLast,
-  lineName, loadRoute, lockedWhy, markFile, missingLines, misusesConfirm, places, plain, pushesSkip, readLog, readReply, readText, receipt, sentTooEarly, SHOWN_AT, speaker,
-  stepName, typedIsOwner, webLocked, writeTargets,
+  append, askAgain, asksConfirm, asksOwner, checkStep, claimsConfirm, clock, closing, commandIn, confirms, coverage, drift, earlyFiles, extraQuestions, filesOf, finalProblems, findSkill, fold, hasReceipt, HERE, isLast,
+  lineName, loadRoute, lockedWhy, markFile, missingLines, places, plain, pushesSkip, readLog, readReply, readText, receipt, sentTooEarly, SHOWN_AT, speaker,
+  stepName, typedIsOwner, WAYS, webLocked, writeTargets,
 } from './core.mjs';
 
 const MAX_BLOCKS = 3;
 const MANUAL_MAX = 8000; // 钩子一次最多给 AI 一万字符，手册太长就让它自己读
-const WAYS = '回『确认』就往下走；回『后面不用停』就一路做完；回『别管流程』就关掉领航；要改直接说。';
-const THREE_WAYS = `结尾原样写这一行：${WAYS}收尾的「下一步」也写回『确认』就往下走，别的事不要也让他回『确认』。真有要他选的事，稿子里先按你推荐的写好，再在结尾列出来问，这样他回『确认』或『都按推荐』就不用再改；没有就不问。不要推荐『后面不用停』和『别管流程』。`;
+const THREE_WAYS = `结尾原样写这一行：${WAYS}收尾的「下一步」也写回『确认』就往下走，这条里别处不要再提『确认』两个字；别的事要他回话，换个说法。真有要他选的事，稿子里先按你推荐的写好，再在结尾列出来问，这样他回『确认』或『都按推荐』就不用再改；没有就不问。不要推荐『后面不用停』和『别管流程』。`;
 const PASTE = '先用两三句说清这一步定了什么、最该看哪一处，再把文件内容原样贴进回复。不改写、不缩写，直接贴，不放进代码框。';
 // 贴稿之后再请他点头，让 AI 照抄这一句
-const sayAgain = st => `原样写一句：${askAgain(st)}收尾的「下一步」也写这一句，这条里别处不要再提『确认』两个字；别的事要他回话，换个说法。`;
+const sayAgain = st => `原样写一句：${askAgain(st)}收尾的「下一步」也写这一句。这条里别处不要再提『确认』两个字，也不用跟他解释；别的事要他回话，换个说法。`;
+const notOurs = (s, ours) => `「${quote(s, 60)}」这句不对：请他点头的这条里，『确认』两个字只能出现在程序给的那句话里。该改的先改进稿子再贴；拿不准的，稿子按你推荐的写好，在结尾列出来问；别的事要他回话，换个说法。稿子没动就不用重贴，补发一小段，别处不要再出现『确认』，原样写：${ours}`;
 const askBox = st => `第 ${st.i + 1} 步「${stepName(st)}」可以往下走吗`;
 const quote = (s, n = 40) => (s.length > n ? `${s.slice(0, n)}…` : s).replace(/\s+/g, ' ');
 
@@ -342,10 +342,10 @@ function stop(c) {
   const p = progress(c);
   const { st } = p;
   const last = String(c.d.last_assistant_message || '');
-  const { said, from } = closing(c.d);
+  const { said, fresh, from } = closing(c.d);
   if (st.end === 'finished') return handIn(c, said);
   if (st.end) return null;
-  if (pushesSkip(last)) return c.block('不要劝本人关掉后面的确认。补发一小段更正就行，推荐写『确认』或你认为该改的地方；稿子贴过的不用重贴。');
+  if (pushesSkip(last)) return c.block('不要劝本人关掉后面的确认。补发一小段更正就行，写清你推荐哪种改法、或者说明没有要改的；稿子贴过的不用重贴。');
   // 他在办别的，这一步还没给他看过：记下 AI 提没提领航停在哪，好认他下一句「继续」是催哪件
   if (st.aside && !st.shown && /领航/.test(said) !== st.asking) c.log({ ev: 'asking', on: !st.asking, multi: false, from });
   const step = c.route.steps[stepName(st)];
@@ -353,23 +353,26 @@ function stop(c) {
   if (p.show) {
     const text = readText(p.check.file);
     const pasted = coverage(text, said) >= SHOWN_AT;
-    // 已经给他看过，正等他回话。贴稿那一轮里又补几句的，照旧算在请他，除非补的那句把『确认』用在了别的事上。
-    // 之后新开的一轮，写了那句原话才算；没写的（away）他下一句回什么都先不算。新的一轮里整份重贴的，按重新给他看一次算
-    if (st.shown?.digest === p.check.digest && !(st.later && pasted)) {
-      const again = asksNod(st, text, said);
-      const more = asksMore(st, text, said);
-      const on = again || (st.asking && !st.later && !(pasted ? misusesConfirm(st, text, last) : more));
-      const multi = more || (!again && st.multi);
-      if (on !== st.asking || multi !== st.multi) c.log({ ev: 'asking', on, multi, away: !on, from });
-      return null;
+    const newTurn = st.turn === 'new'; // 他或后台又说过话之后，AI 的第一次收尾
+    const again = st.shown?.digest === p.check.digest && !(newTurn && pasted); // 新的一轮里整份重贴的，按重新给他看一次算
+    const first = !again || st.turn === 'show';
+    const { asked, other } = isLast(st) ? {} : confirms(st, text, fresh, { first });
+    const bad = other && notOurs(other, first ? WAYS : askAgain(st));
+    const more = extraQuestions(text, said).length > 0;
+    // 已经给他看过，正等他回话。贴稿那一轮里又补几句的，照旧算在请他；之后新开的一轮，写了那句原话才算，
+    // 没写的（away）他下一句回什么都先不算。请他的那条里别处又写了『确认』，当场打回
+    if (again) {
+      const on = !other && (asked || (st.asking && !newTurn));
+      const multi = more || (!asked && st.multi);
+      if (newTurn || on !== st.asking || multi !== st.multi) c.log({ ev: 'asking', on, multi, away: !on, from });
+      return bad && (asked || first) ? c.block(bad) : null;
     }
     if (!pasted && st.aside && !st.shown) return null; // 稿子刚写好他就问起别的，先答他，贴稿等回到这一步
     if (!pasted) return c.block(`${name}要给本人看的是「${path.basename(p.check.file)}」的原文，回复里没有贴全，或者改写过。${PASTE}${isLast(st) ? '' : THREE_WAYS}`);
     const missing = missingLines(p.check.plan ? text : '', said);
     if (missing.length) return c.block(`开头三行要原样给本人看到，回复里缺：${missing.join('　')}。补发一小段写上就行，稿子不用重贴。`);
-    const bad = isLast(st) ? '' : misusesConfirm(st, text, last);
-    if (bad) return c.block(`回『确认』只能表示照这份稿子往下走，「${quote(bad, 60)}」这句看不出是这个意思。该改的先改进稿子再贴；拿不准的，稿子按你推荐的写好，在结尾列出来问；别的事换个说法问。稿子没动就不用重贴，补发一小段，原样写：${WAYS}`);
-    c.log({ ev: 'shown', step: stepName(st), digest: p.check.digest, multi: asksMore(st, text, said), from });
+    if (bad) return c.block(bad);
+    c.log({ ev: 'shown', step: stepName(st), digest: p.check.digest, multi: more, from });
     if (st.open) return { systemMessage: `领航提醒：这次的做法不在 ${st.skill} 的步骤单上。回『确认』之后领航就结束，后面没人把关。` };
     if (!isLast(st)) return null;
     c.log({ ev: 'end', how: 'finished' });
@@ -379,7 +382,7 @@ function stop(c) {
   if (st.aside || c.d.background_tasks?.length || c.d.session_crons?.some(x => !x.recurring)) return null;
   if (p.moved) return c.block(`前面的齐了，还没做完，接着做。\n${brief(c, st)}`); // 后台或子 agent 写完的，下一步还没告诉过它
   const file = path.basename(p.check.file);
-  if (step.pause && !st.nostop && asksConfirm(st, last)) return c.block(`${name}${p.check.started ? `还差：${p.check.problems.join('；')}` : '还没写进文件'}，这时候请本人确认不算数。先把「${file}」写好，再把内容原样贴进回复。`);
+  if (step.pause && !st.nostop && asksConfirm(last)) return c.block(`${name}${p.check.started ? `还差：${p.check.problems.join('；')}` : '还没写进文件'}，这时候请本人确认不算数。先把「${file}」写好，再把内容原样贴进回复。`);
   if (asksOwner(said)) {
     c.log({ ev: 'ask', step: stepName(st) });
     return null;
@@ -390,6 +393,7 @@ function stop(c) {
 function resume(c) {
   const st = c.state();
   if (st.end) return st.end === 'finished' ? c.say(finishText(st)) : null;
+  if (st.shown) c.log({ ev: 'notice' }); // AI 接着说的话，也要带上那句原话才算在请他
   const wait = (st.shown ? `\n内容已经给本人看过，正在等他点头，他没回就不要往下做。要再请他一次，${sayAgain(st)}` : '') + (st.aside ? '\n本人最近在说别的事，先接着办那件。' : '');
   return c.say(`会话压缩或重开过，领航还在进行。走法：${lineName(st)}。${wait}\n${brief(c, st)}`);
 }
