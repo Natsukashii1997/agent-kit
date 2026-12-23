@@ -48,6 +48,13 @@ test('授权边界、先问清单和锁定保护的原句都在各自那一节',
   for (const [tool, title, text] of MUST) assert.ok(section(RULES[tool], title).includes(text), `${tool}「${title}」缺：${text}`);
 });
 
+test('预览页直接发的例外，《授权分级》里收紧它的几条都在（agent-kit#321）', () => {
+  const rule = section(fs.readFileSync(path.join(KIT, 'docs/授权分级.md'), 'utf8'), '3. ');
+  for (const text of ['发成只有他能打开的链接，直接发，不用先问', '正式的报告和看板、要交给别人的页面不算', '聊天和咨询记录这类', '拿原数据逐条搜不到，才发', '别人也能看、或者查不到的，重发会改到别人看到的内容，先问', '账号和凭据，照旧不进外部服务', '只管 Claude']) {
+    assert.ok(rule.includes(text), `《授权分级》第 3 节缺：${text}`);
+  }
+});
+
 test('「结论要有根据」的要点两份都在（agent-kit#246）', () => {
   // 只查条文没被改没；AI 是否照做机器判不了，靠审查和复盘
   const line = RULES.codex.split('\n').find(l => l.includes('**结论要有根据**'));
