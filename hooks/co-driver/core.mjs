@@ -176,7 +176,7 @@ const NO = words('不同意 不行 不对 不可以 不好 不是 先别 等等 
 const POLITE = words('谢谢 谢了 辛苦 辛苦了 嗯 嗯嗯'); // 客气话，单独说不算点头
 const KNOWN = new Map([...SURE.map(w => [w, 'sure']), ...ORIGINAL.map(w => [w, 'original']), ...ALL.map(w => [w, 'all']), ...GO.map(w => [w, 'go']), ...PLAIN.map(w => [w, 'plain']), ...NOSTOP.map(w => [w, 'nostop']), ...OFF.map(w => [w, 'off']), ...ENOUGH.map(w => [w, 'enough']), ...NO.map(w => [w, 'no']), ...POLITE.map(w => [w, 'polite'])]);
 
-// 返回 { kind: 'off' | 'enough' | 'nostop' | 'ok' | 'no' | 'other', original, sure, clear, words }。
+// 返回 { kind: 'off' | 'enough' | 'nostop' | 'ok' | 'no' | 'other', original, sure, clear, go, words }。
 // original：说了「按你原来的来」，指的就是这份稿子；sure：再加上「确认」；clear：再加上「按推荐」和开工令，
 // 稿子本来就按推荐写的，所以顺带问了别的也不会认错。「是」「好」「可以」三样都不是
 export function readReply(text) {
@@ -187,15 +187,18 @@ export function readReply(text) {
   if (!kinds.length || has('unknown') || kinds.every(k => k === 'polite')) return { kind: 'other' };
   const original = has('original');
   const sure = original || has('sure');
-  return { kind: ['no', 'off', 'enough', 'nostop'].find(has) || 'ok', original, sure, clear: sure || has('all') || has('go'), words };
+  return { kind: ['no', 'off', 'enough', 'nostop'].find(has) || 'ok', original, sure, clear: sure || has('all') || has('go'), go: !sure && !has('all') && has('go'), words };
 }
 
-// 他回的「开始」「按推荐」是不是正好也在答那件事：「要不要现在开始群发」「回『按推荐』我就群发」。
-// 「稿子已按推荐写好」「报告还没开始写」「等你点头后开始正式计算」只是提到，不算；「都按推荐」把这一步也包进去了，不怕
-export const alsoAnswers = (reply, asks, st) => reply.words.some(w => {
+// 他回的「开始」「按推荐」是不是正好也在答那件事：「要不要现在开始群发」「回『继续』我就发」「等你点头后开始群发」。
+// 「看完再继续」「报告还没开始写」只是说到，不算；「都按推荐」把这一步也包进去了，不怕
+const ACTS = '(?:(?<![转开启触自])发(?![现生展票言起掘])|删|清(?![单楚晰洗点])|推送|上传|合并|上线|迁移|归档)'; // 动手做的是别的事
+const OUR_GO = /[没未]开始|(?:开始|继续|接着|往下)(?=正式|计算|算|走|往下|第[\d一二三四五六七八九十]+步|下一步)/g; // 往下做这一步
+export const alsoAnswers = (reply, asks) => reply.words.some(w => {
   const go = w.match(/^(?:开始|开工|继续|接着|往下|下一步|go|按[计方][划案])/)?.[0];
   const all = w.match(/^[按照]推荐/)?.[0];
-  return (go && asks.split('\n').some(l => l.replace(/[没未]开始/g, '').includes(go) && (isQuestion(l) || PROPOSE.test(l) || !hereOf(st).test(plain(l)))))
+  const waits = go && new RegExp(`[『「“"'*\`]${go}|${go}[^，,。]{0,4}${ACTS}`);
+  return (go && asks.split('\n').map(l => l.replace(OUR_GO, '')).some(l => waits.test(l) || (isQuestion(l) && l.includes(go))))
     || (all && new RegExp(`(?:[『「“"'*\`]|回复?\\s*)${all}|[按照]推荐[^\n]*[？?吗]\\s*(?:\n|$)`).test(asks));
 });
 
@@ -320,10 +323,10 @@ const CHOICE = /(?:[请要等由得]|需要|麻烦)(?:你|本人)[来先再]?(?:
 const NO_CHOICE = /(?:没有?|不用|不需要|无需|不必)[^，,]{0,8}(?:定|选|拍板|决定)|(?:不用|不需要|无需|不必)(?:你|本人)/g; // 「这一步没有另外要你选的事」
 const chooses = s => CHOICE.test(s.replace(NO_CHOICE, ''));
 // AI 不一定打问号：「要不要先发周报：推荐先发」「旧稿删不删」；「行不行」「可以吧」「你定」放在句尾。「改不改都不影响」不是
-const isQuestion = s => /要不要|该不该|([修合开关装改做删发换放上接批留清停推撤加])不\1(?![^，,]{0,8}[都也])|(?:[？?]|吗|([行好对成])不\2呢?|可不可以|(?:可以|行|好|对|没问题|没意见)吧|你(?:看|觉得|说)呢|怎么样|你来?(?:定|决定|拍板))$/.test(s.trim()) || chooses(s);
+const isQuestion = s => /要不要|该不该|([修合开关装改做删发换放上接批留清停推撤加])不\1(?![^，,]{0,8}[都也])|(?:[？?]|吗|([行好对成])不\2呢?|可不可以|(?:可以|行|好|对|没问题|没意见)吧|怎么样|你来?(?:定|决定|拍板))$/.test(s.trim()) || chooses(s);
 // 自己接着想，不是在问他：「盲区要不要单列，我下一轮再想」
 const LATER = /我[^，,。]{0,8}(?:再想|再看看?|再说|先记着?|自己定)$/;
-// 稿子外面，冲着他说的（带「你」「请」「的话」），或者提到同意、没意见这类词，就当在等他回话。
+// 稿子外面，冲着他说的（带「你」「请」「的话」）、提到同意没意见的、要动手做别的事的（发、删、清），都当在等他回话。
 // 不去认「同意就发」有几种写法：写法列不全，第 8 到第 10 轮独立复查每轮都找得出漏的。
 // 认多了，他只回「可以」「好」时多问一次；他平时说的「按推荐开工」「继续」「确认」不受影响
 const AWAITS = new RegExp([
@@ -332,7 +335,7 @@ const AWAITS = new RegExp([
   '没(?:有|什么|啥|别的|其他|其它|大)*(?:问题|意见|异议|毛病)|有(?:异议|意见|问题)|没(?:什么)?关系[，,\\s]*我?就',
   '[说回嗯应吱]个?一?声|[说回]复?\\s*(?:[按照]推荐|开始|继续|开工)|[等听给回]个?一?[句话信]|等着|提前[说讲]|(?:如何|怎样)$',
   '(?:可以|行|好|ok|(?<![主重必])要)[『』「」“”"\'`*\\s]*(?:了|之?后)?[，,\\s]*(?:(?:我|今[晚天]|明[早天]|马上)[^，,。]{0,4}?[就再发]|[就再])',
-  '我(?:想|建议|打算|准备)|(?:就|建议|推荐)[^，,。]{0,8}(?:群?发|删|清掉|清理|推送|上传|合并|上线|动手|照办)', // 眼前有一处还没定的改动，或者就等着动手
+  `我(?:想|建议|打算|准备)|(?<!没有?|不)${ACTS}|照办|[可妥]否|行不$|吧$`, // 眼前有一处还没定的改动，或者要动手做别的事
 ].join('|'), 'i');
 // 说以前的事：「按你说的改了」「你上次定的分母」。「你同意的话」不是
 const PAST = /(?<![等要待差听看由得])[你您](?:们|本人)?(?:上次|上一?轮|之前|刚才|最初|先前|已经)?[^，,。；;：:]{0,6}?的(?!话)|[按照]你(?:说|定|给|要)|需要你看的/g;
@@ -349,28 +352,24 @@ const awaits = s => offersNod(s) || AWAITS.test(s.replace(/[『「“"][^』」�
 const TAIL = /^[\s*>#-]*(?:当前状态|下一步|本次完成|主线|问你的依据)/;
 // 是不是稿子里的话：整句要像，最后半句也要像，免得前面抄一大段稿子、末尾接着问别的
 const fromDraft = (s, fileText) => [s, s.split(/[，,：:]/).at(-1)].every(x => overlap(x, fileText, 4) >= 0.6);
-// 点了这一步的名
-const hereOf = st => new RegExp(`${[stepName(st), path.basename(st.product || '')].map(plain).filter(Boolean).join('|')}|第[\\d一二三四五六七八九十]+步|稿|口径|正式计算`);
-const PROPOSE = /我(?:想|建议|打算|准备)/; // 他眼前有一处还没定的改动
 // 稿子之外还另外要他回什么：问了问题，或者在等他一句同意。他只回「好」就分不清在答哪件。
-// 只有一种不算：那一句说的全是这一步，而且稿子外没说别的，或者点了这一步的名、又没提要改什么（「第 2 步写好了，等你点头」）。
+// 只有一种不算：那一句说的全是这一步，而且稿子外没说别的，或者点了这一步的名、又不带条件（「第 2 步写好了，等你点头」）。
 // 光看那一句不行：「旧稿要删。没问题我就开始」「分母我想换掉，同意我就往下算」。带「确认」的归 confirms 查
 export function extraQuestions(st, fileText, reply) {
   const known = knows(st);
   const names = [[path.basename(st.product || ''), '成品'], [st.skill, '领航']].filter(([n]) => n);
   const tidy = s => names.reduce((x, [n, to]) => x.replaceAll(n, to), s).normalize('NFKC');
   const ours = s => clauses(stepNo(tidy(s))).every(c => known(c.replace(/^[请你先再]*看[过完了]?/, '').replace(/如果|只要|要是|需要|这一步|后面/g, '')));
-  const here = hereOf(st);
-  const all = String(reply || '').split('\n')
+  const here = new RegExp(`${[stepName(st), path.basename(st.product || '')].map(plain).filter(Boolean).join('|')}|第[\\d一二三四五六七八九十]+步|稿|口径|正式计算`); // 点了这一步的名
+  const all = String(reply || '').replace(TAKEN, '').split('\n')
     .filter(l => !/^[\s*>#-]*问你的依据/.test(l)) // 固定格式，说的是为什么要问
     .flatMap(l => sentences(l.replace(TAIL, '').replace(/〔[^〕]*〕/g, ''))); // 「〔等你决定〕」是固定标签
   const outside = s => !fromDraft(s, fileText);
   // 先挑出像在等他的，有才去细查：每句都拿去和稿子比，长稿会拖到超时
   const asks = all.filter(s => !s.includes('确认') && (isQuestion(s) || awaits(bare(s)))).filter(outside);
   if (!asks.length) return [];
-  const others = all.filter(s => !ours(bare(s))).filter(outside);
-  const proposed = others.some(s => PROPOSE.test(s));
-  return asks.filter(s => !ours(bare(s)) || (others.length && (proposed || !here.test(plain(s)) || /就|的话|如果|只要|要是|[？?吗]/.test(s))));
+  const others = all.some(s => !ours(bare(s)) && outside(s));
+  return asks.filter(s => !ours(bare(s)) || (others && (!here.test(plain(s)) || /就|的话|如果|只要|要是|[？?吗]/.test(s))));
 }
 
 // 请他点头只有两种说法，都由程序给，AI 照抄：贴稿那条写 WAYS，之后再请他写 askAgain。那一条里「确认」两个字不许出现在别处。
@@ -378,6 +377,9 @@ export function extraQuestions(st, fileText, reply) {
 // 打回过的，前面再加 ONLY：写歪的那条他也看得到，光补一句回法，他眼前还是两件事
 export const WAYS = '回『确认』就往下走；回『后面不用停』就一路做完；回『别管流程』就关掉领航；要改直接说。';
 export const ONLY = '『确认』只管这一步：';
+// 没写明答的是哪件、又算成了点头的，先念给他听，认错了他当场看得见。这是程序给的话，不算 AI 另外问了事
+export const takenAs = (st, said, nostop) => `你回的「${said}」，我当成对第 ${st.i + 1} 步「${stepName(st)}」点头${nostop ? '、后面也不用停' : ''}，接着往下做了。你说的是别的事，就告诉我。`;
+const TAKEN = /你回的「[^\n]{1,50}?」，我当成对第 \d+ 步「[^\n」]+」点头(?:、后面也不用停)?，接着往下做了。你说的是别的事，就告诉我。?/g;
 export const askAgain = st => `领航停在第 ${st.i + 1} 步「${stepName(st)}」，稿子没改，往下走就回『确认』。`;
 
 // 「确认」写成繁体、中间夹了加粗或看不见的字符，也认；「准确认出」「明确认定」不是
@@ -392,11 +394,11 @@ const LOOK = /^(?:[请你先再]|重点|主要|最该)*看/; // 「看上面的�
 // 只说这一步用得到的词。整句每个字都在里面才算在说这一步，剩下一个不认识的，就当是在说别的事
 const namesOf = st => st.steps.flatMap(n => [n, ...n.split(/[与和]/)]).map(plain).filter(Boolean).sort((a, b) => b.length - a.length);
 function wordsOf(st) {
-  return new RegExp(`(?:${namesOf(st).join('|')}|稿子?|口径|定义|简报|推荐|成品)(?:md|html)?|第[\\d一二三四五六七八九十]+步|领航|停在|没改|往下[走做算]|下一步|开始|继续|接着|进入|计算|分析|报告|(?:三种)?回法|全文|如下|稍后|到时|去哪|做什么|${HERE_IN}|没有?问题|没意见|同意|点头|认可|正式|确认|可以|ok|的话|上面|下面是|改后|已?贴[过出稿]|[这那][份套个版些步]|建议|直接|没有|本人|[请你我它看再也就的按照等要会来才能不没还仍在之以前后写做算好完了行吗]`, 'g');
+  return new RegExp(`(?:${namesOf(st).join('|')}|稿子?|口径|定义|简报|推荐|成品)(?:md|html)?|第[\\d一二三四五六七八九十]+步|领航|停在|没改|往下[走做算]|下一步|开始|继续|接着|进入|计算|分析|报告|(?:三种)?回法|回复|全文|如下|稍后|到时|去哪|做什么|${HERE_IN}|没有?问题|没意见|同意|点头|认可|正式|确认|可以|ok|的话|上面|下面是|改后|已?贴[过出稿]|[这那][份套个版些步]|建议|直接|没有|本人|[请你我它看再也就的按照等要会来才能不没还仍在之以前后写做算好完了行吗]`, 'g');
 }
 
 // 虚词和说进度的词。里面没有「发、删、改、清、群」这类动手的词，混进来也说不成别的事。「还是」是在让他选，不算
-const PROGRESS = /已经?|现在?|目前?|还没?|本?轮|数据|数字|范围(?:定好)?|固定步骤|自带|流程|只定怎么|skill|[吧是有里处各都和与到把去过跑动共审先只才成所以然需步遍\d一二两三四五几]/g;
+const PROGRESS = /已经?|现在?|目前?|还没?|本?轮|数据|数字|范围(?:定好)?|固定步骤|自带|只定怎么|skill|[吧是有里处各都和与到把去过跑动共先只才成所以然需步遍\d一二两三四五几]/g;
 const knows = st => {
   const words = wordsOf(st);
   return c => !c.includes('还是') && !c.replace(words, '').replace(PROGRESS, '');

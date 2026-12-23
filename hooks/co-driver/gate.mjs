@@ -20,7 +20,7 @@ import { isEntry, parseJson, readStdin } from '../lib/common.mjs';
 import {
   alsoAnswers, append, askAgain, asksConfirm, asksOwner, checkStep, claimsConfirm, clock, closing, commandIn, confirms, coverage, drift, earlyFiles, extraQuestions, filesOf, finalProblems, findSkill, fold, hasReceipt, HERE, isLast,
   lineName, loadRoute, lockedWhy, markFile, missingLines, ONLY, places, plain, pushesSkip, readLog, readReply, readText, receipt, sentTooEarly, SHOWN_AT, speaker,
-  stepName, typedIsOwner, WAYS, webLocked, writeTargets,
+  stepName, takenAs, typedIsOwner, WAYS, webLocked, writeTargets,
 } from './core.mjs';
 
 const MAX_BLOCKS = 3;
@@ -30,9 +30,9 @@ const PASTE = '先用两三句说清这一步定了什么、最该看哪一处�
 const nodLine = (st, first) => `${st.blocks ? ONLY : ''}${first ? WAYS : askAgain(st)}`;
 const OWN_WORD = '这条里别处不要再提『确认』两个字；别的事要他回话，让他回那件事自己的词，比如『发周报』。';
 // 收尾规矩里有「下一步」这一行的，写在那里就够了；结尾再单写一遍，他要把同一句看两次
-const onlyOnce = line => `把这句原样写进收尾的「下一步」，整条回复里只写这一遍，同一行还有别的事就写在它前面：${line}没有「下一步」这一行的，单独写在结尾。`;
-const threeWays = st => `${onlyOnce(nodLine(st, true))}${OWN_WORD}真有要他选的事，稿子里先按你推荐的写好，再在结尾列出来问，这样他回『确认』或『都按推荐』就不用再改；没有就不问。请他点头只写这一行，别自己再加『没问题就往下走』这类话；跟这一步无关的事，这条先不提，等他点头以后再说。不要推荐『后面不用停』和『别管流程』。`;
-const sayAgain = st => `${onlyOnce(nodLine(st))}${OWN_WORD}也不用跟他解释。`;
+const onlyOnce = (line, others) => `把这句原样写进收尾的「下一步」，整条回复里只写这一遍，${others}：${line}没有「下一步」这一行的，单独写在结尾。`;
+const threeWays = st => `${onlyOnce(nodLine(st, true), '这一行不写别的事')}${OWN_WORD}真有要他选的事，稿子里先按你推荐的写好，再在结尾列出来问，这样他回『确认』或『都按推荐』就不用再改；没有就不问。请他点头只写这一行，别自己再加『没问题就往下走』这类话；跟这一步无关的事，这条先不提，等他点头以后再说。不要推荐『后面不用停』和『别管流程』。`;
+const sayAgain = st => `${onlyOnce(nodLine(st), '同一行还有别的事就写在它前面')}${OWN_WORD}也不用跟他解释。`;
 const notOurs = (s, st, first) => `「${quote(s, 60)}」这句不对：请他点头的这条里，『确认』两个字只能出现在程序给的那句话里。该改的先改进稿子，再整份重贴；拿不准的，稿子按你推荐的写好，在结尾列出来问；稿子没动就补发一小段，不用重贴。${OWN_WORD}结尾原样写：${nodLine(st, first)}`;
 const askBox = st => `第 ${st.i + 1} 步「${stepName(st)}」可以往下走吗`;
 const quote = (s, n = 40) => (s.length > n ? `${s.slice(0, n)}…` : s).replace(/\s+/g, ' ');
@@ -168,19 +168,23 @@ function start(c) {
 
 function confirm(c, text, reply) {
   const st = c.state();
-  c.log({ ev: 'yes', step: stepName(st), quote: quote(text), nostop: reply.kind === 'nostop' });
+  const nostop = reply.kind === 'nostop';
+  c.log({ ev: 'yes', step: stepName(st), quote: quote(text), nostop });
+  // 「可以」「直接做完」没写明答的是哪件；「继续」「开始」本来说得清，那条里还说了别的事就难讲
+  const unsure = nostop ? !/后面/.test(text) : !reply.clear || (reply.go && st.multi);
+  const first = out => {
+    if (!unsure) return out;
+    const note = takenAs(st, quote(text), nostop);
+    out.hookSpecificOutput.additionalContext = `${relay(note)}先说这句，再动手。\n${out.hookSpecificOutput.additionalContext}`;
+    return { ...out, systemMessage: [note, out.systemMessage].filter(Boolean).join('\n') };
+  };
   if (st.open) {
     c.log({ ev: 'end', how: 'unguarded' });
     c.unmark();
-    return { ...c.say('本人已点头。这种做法不在步骤单上，后面照 skill 原文做，领航到此为止。'), systemMessage: `领航提醒：这次的做法不在 ${st.skill} 的步骤单上，后面没人把关。` };
+    return first({ ...c.say('本人已点头。这种做法不在步骤单上，后面照 skill 原文做，领航到此为止。'), systemMessage: `领航提醒：这次的做法不在 ${st.skill} 的步骤单上，后面没人把关。` });
   }
   const p = progress(c);
-  const out = c.say(`本人已点头${reply.kind === 'nostop' ? '，后面不用停，一路做完，中间稿一份不能少' : ''}。\n${p.st.end ? finishText(p.st) : brief(c, p.st)}`);
-  if (reply.kind !== 'ok' || reply.clear) return out;
-  // 「可以」「好」没写明答的是哪件，稿子外又难免还说了别的：认错了要让他当场看见，不能闷头往下做
-  const note = `你回的「${quote(text)}」，我当成对第 ${st.i + 1} 步「${stepName(st)}」点头，接着往下做了。你说的是别的事，就告诉我。`;
-  out.hookSpecificOutput.additionalContext = `${relay(note)}先说这句，再动手。\n${out.hookSpecificOutput.additionalContext}`;
-  return { ...out, systemMessage: note };
+  return first(c.say(`本人已点头${nostop ? '，后面不用停，一路做完，中间稿一份不能少' : ''}。\n${p.st.end ? finishText(p.st) : brief(c, p.st)}`));
 }
 
 function turnOff(c, text) {
@@ -196,7 +200,7 @@ function notNod(st, reply, text) {
   if (!st.asking) return reply.original && !st.aside ? '' : '你上一条没有请他对这一步点头，或者别的事也让他回『确认』，分不清他在答哪件';
   if (reply.sure || (reply.kind === 'nostop' && /后面/.test(text))) return '';
   if (st.later && !st.refused) return '刚才还聊过别的，分不清他在答哪件';
-  return st.multi && (st.later || !reply.clear || alsoAnswers(reply, st.multi, st)) ? '上一条里除了请他点头，还另外问了别的，分不清他在答哪件' : '';
+  return st.multi && (st.later || !reply.clear || alsoAnswers(reply, st.multi)) ? '上一条里除了请他点头，还另外问了别的，分不清他在答哪件' : '';
 }
 
 function prompt(c) {
