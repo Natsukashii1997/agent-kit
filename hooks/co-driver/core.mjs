@@ -191,11 +191,12 @@ export function readReply(text) {
 }
 
 // 他回的「开始」「按推荐」是不是正好也在答那件事：「要不要现在开始群发」「回『按推荐』我就群发」。
-// 「稿子已按推荐写好」只是提到，不算；「都按推荐」把这一步也包进去了，不怕
-export const alsoAnswers = (reply, asks) => reply.words.some(w => {
+// 「稿子已按推荐写好」「报告还没开始写」「等你点头后开始正式计算」只是提到，不算；「都按推荐」把这一步也包进去了，不怕
+export const alsoAnswers = (reply, asks, st) => reply.words.some(w => {
   const go = w.match(/^(?:开始|开工|继续|接着|往下|下一步|go|按[计方][划案])/)?.[0];
   const all = w.match(/^[按照]推荐/)?.[0];
-  return (go && asks.includes(go)) || (all && new RegExp(`(?:[『「“"'*\`]|回复?\\s*)${all}|[按照]推荐[^\n]*[？?吗]\\s*(?:\n|$)`).test(asks));
+  return (go && asks.split('\n').some(l => l.replace(/[没未]开始/g, '').includes(go) && (isQuestion(l) || PROPOSE.test(l) || !hereOf(st).test(plain(l)))))
+    || (all && new RegExp(`(?:[『「“"'*\`]|回复?\\s*)${all}|[按照]推荐[^\n]*[？?吗]\\s*(?:\n|$)`).test(asks));
 });
 
 // 他插进来办别的事时常说「我确认后再发」「改完向我确认」：下一句「确认」是给那件事的。
@@ -316,50 +317,60 @@ export const coverage = (fileText, reply) => overlap(fileText, reply, 5);
 
 const sentences = s => String(s || '').match(/[^。！!？?；;\n]+[？?]?/g) || [];
 const CHOICE = /(?:[请要等由得]|需要|麻烦)(?:你|本人)[来先再]?(?:定|选|拍板|决定)|你(?:来)?(?:定|选)一/;
-const NO_CHOICE = /(?:没有?|不用|不需要|无需)[^，,]{0,8}(?:定|选|拍板|决定)/; // 「这一步没有另外要你选的事」
-// AI 不一定打问号：「要不要先发周报：推荐先发」「旧稿删不删」；「行不行」「可以吧」「你定」放在句尾
-const isQuestion = s => /要不要|该不该|([修合开关装改做删发换放上接批留清停推撤加])不\1|(?:[？?]|吗|([行好对])不\2|可不可以|(?:可以|行|好|对|没问题|没意见)吧|你(?:看|觉得)呢|怎么样|你来?(?:定|决定|拍板))$/.test(s.trim()) || (CHOICE.test(s) && !NO_CHOICE.test(s));
-// 等他一句同意就去办别的：「同意的话我就群发」「你同意后周报就发」「你觉得好就发」「回『可以』我就发」。
-// 「主要就改了分母」「台账来自银行，我只读」「数据没问题，就是少两列」「上次你没意见，这次就沿用」不是
-const NOD = '(?:同意|批准|批一下|放行|点个?头|认可|过目|不反对|没(?:什么)?(?:问题|意见|异议|关系))(?!的(?!话))';
-const CONSENT = new RegExp([
-  `${NOD}了?Q*(?:的话|[，,\\s]*我?就(?!是))`,
-  `(?<!(?:上次|之前|已经|刚才)[^。]{0,8})(?:(?:你|本人)[^，,。]{0,4}(?:${NOD}|看[过完])|${NOD}(?:了|之?后))[^。]{0,8}?就`,
-  '(?:同意|批准|批一下|放行|点个?头|过目)(?:了|之?后)?Q*[，,\\s]*我',
-  `(?:如果|要是|若|只要)(?:你|本人)?${NOD}`,
-  '(?:你(?:觉得|看着?)|[说回给])[一声个句]*\\s*Q*(?:可以|行|好|ok|[按照]推荐|开始|继续|开工)Q*(?:的话|[^。]{0,8}?就|[，,\\s]*我)',
-  '(?:可以|行|ok|(?<![主重必])要)Q*(?:的话|[，,\\s]*我就)',
-  '(?<!(?:不对|要改|想改|问题|意见|不合适)[^。]{0,6})(?:[说回嗯]一?声|[等听]你一句话?)[^。]{0,8}?(?:我|就)', // 「哪里不对说一声」不是
-].join('|').replaceAll('Q', '[『』「」“”"\'`*]'), 'i');
-// 「第 2 步写好了，等你点头」多半说的就是这一步，另外看
-const WAITS = new RegExp(`(?:[等要该得请由]|需要?)(?:你|本人)[来先再]?(?:${NOD}|授权|拍板|表态|开口|发话|验收|看过|看完|合并|[回说答批选挑试]|一句)`);
+const NO_CHOICE = /(?:没有?|不用|不需要|无需|不必)[^，,]{0,8}(?:定|选|拍板|决定)|(?:不用|不需要|无需|不必)(?:你|本人)/g; // 「这一步没有另外要你选的事」
+const chooses = s => CHOICE.test(s.replace(NO_CHOICE, ''));
+// AI 不一定打问号：「要不要先发周报：推荐先发」「旧稿删不删」；「行不行」「可以吧」「你定」放在句尾。「改不改都不影响」不是
+const isQuestion = s => /要不要|该不该|([修合开关装改做删发换放上接批留清停推撤加])不\1(?![^，,]{0,8}[都也])|(?:[？?]|吗|([行好对成])不\2呢?|可不可以|(?:可以|行|好|对|没问题|没意见)吧|你(?:看|觉得|说)呢|怎么样|你来?(?:定|决定|拍板))$/.test(s.trim()) || chooses(s);
+// 自己接着想，不是在问他：「盲区要不要单列，我下一轮再想」
+const LATER = /我[^，,。]{0,8}(?:再想|再看看?|再说|先记着?|自己定)$/;
+// 稿子外面，冲着他说的（带「你」「请」「的话」），或者提到同意、没意见这类词，就当在等他回话。
+// 不去认「同意就发」有几种写法：写法列不全，第 8 到第 10 轮独立复查每轮都找得出漏的。
+// 认多了，他只回「可以」「好」时多问一次；他平时说的「按推荐开工」「继续」「确认」不受影响
+const AWAITS = new RegExp([
+  '[你您]|本人|(?<![申邀])请(?![假客])|麻烦|劳驾|的话|除非',
+  '同意|批准|批一下|批复|待批|审批|放行|点个?头|认可|过目|赞成|认同|不反对|合适|满意|授权|拍板|表态|发话|指示|告诉我|是否',
+  '没(?:有|什么|啥|别的|其他|其它|大)*(?:问题|意见|异议|毛病)|有(?:异议|意见|问题)|没(?:什么)?关系[，,\\s]*我?就',
+  '[说回嗯应吱]个?一?声|[说回]复?\\s*(?:[按照]推荐|开始|继续|开工)|[等听给回]个?一?[句话信]|等着|提前[说讲]|(?:如何|怎样)$',
+  '(?:可以|行|好|ok|(?<![主重必])要)[『』「」“”"\'`*\\s]*(?:了|之?后)?[，,\\s]*(?:(?:我|今[晚天]|明[早天]|马上)[^，,。]{0,4}?[就再发]|[就再])',
+  '我(?:想|建议|打算|准备)|(?:就|建议|推荐)[^，,。]{0,8}(?:群?发|删|清掉|清理|推送|上传|合并|上线|动手|照办)', // 眼前有一处还没定的改动，或者就等着动手
+].join('|'), 'i');
+// 说以前的事：「按你说的改了」「你上次定的分母」。「你同意的话」不是
+const PAST = /(?<![等要待差听看由得])[你您](?:们|本人)?(?:上次|上一?轮|之前|刚才|最初|先前|已经)?[^，,。；;：:]{0,6}?的(?!话)|[按照]你(?:说|定|给|要)|需要你看的/g;
 // 「好，我先看材料」是应一声，「你说的『可以』」是转述，都不是在等他回话
-const bare = s => s.replace(/^[\s>*#-]*(?:好|行|可以|没问题|ok)[，,]/i, '').replace(/(?:你[^，,『「“"]{0,6}的|[这那][句次个]的?)\s*[『「“"][^』」”"]*[』」”"]/g, '');
-const offersNod = s => [...s.matchAll(/[『「“"]([^』」”"\n]{1,8})[』」”"]/g)].some(([, w]) => readReply(w).kind === 'ok' && !/^[都全]/.test(w)); // 『都按推荐』把这一步也包进去了
+const bare = s => s.replace(/^[\s>*#-]*(?:好|行|可以|没问题|ok)[，,](?![^，,。]{0,6}[就再](?!先))/i, '').replace(/(?:你[^，,『「“"]{0,6}的|[这那][句次个]的?)\s*[『「“"][^』」”"]*[』」”"]/g, '').replace(NO_CHOICE, '');
+// 给了他一句回法：「回『可以』我就发」「要群发就回『群发』」。领航自己的几种不算，『都按推荐』把这一步也包进去了
+const offersNod = s => [...s.matchAll(/((?:回复?|就说)\s*)?[『「“"]([^』」”"\n]{1,8})[』」”"]/g)].some(([, lead, w]) => {
+  const { kind } = readReply(w);
+  return kind === 'ok' ? !/^[都全]/.test(w) : Boolean(lead) && kind === 'other';
+});
+const awaits = s => offersNod(s) || AWAITS.test(s.replace(/[『「“"][^』」”"]*[』」”"]/g, '『』').replace(PAST, '')); // 引号里的是字段名、客户原话
 
 // 收尾固定的几行
 const TAIL = /^[\s*>#-]*(?:当前状态|下一步|本次完成|主线|问你的依据)/;
 // 是不是稿子里的话：整句要像，最后半句也要像，免得前面抄一大段稿子、末尾接着问别的
 const fromDraft = (s, fileText) => [s, s.split(/[，,：:]/).at(-1)].every(x => overlap(x, fileText, 4) >= 0.6);
-// 稿子之外还另外要他回什么：问了问题，或者等他一句同意就去办别的。他只回「好」就分不清在答哪件。
-// 那一句和前面刚说的几句全在说这一步，才不算。只看那一句不行：「旧稿要删。没问题我就开始」「分母我想换掉，同意我就往下算」。
-// 带「确认」的归 confirms 查。先挑出像在等他的，再去和稿子比：每句都比，长稿会拖到超时
+// 点了这一步的名
+const hereOf = st => new RegExp(`${[stepName(st), path.basename(st.product || '')].map(plain).filter(Boolean).join('|')}|第[\\d一二三四五六七八九十]+步|稿|口径|正式计算`);
+const PROPOSE = /我(?:想|建议|打算|准备)/; // 他眼前有一处还没定的改动
+// 稿子之外还另外要他回什么：问了问题，或者在等他一句同意。他只回「好」就分不清在答哪件。
+// 只有一种不算：那一句说的全是这一步，而且稿子外没说别的，或者点了这一步的名、又没提要改什么（「第 2 步写好了，等你点头」）。
+// 光看那一句不行：「旧稿要删。没问题我就开始」「分母我想换掉，同意我就往下算」。带「确认」的归 confirms 查
 export function extraQuestions(st, fileText, reply) {
-  const known = knows(st, /[吧是有里处各都和与到把去\d一二两三四五几]/g); // 比 confirms 多认几个虚词：没有实词，说不成别的事
-  const ours = s => clauses(s.normalize('NFKC')).every(c => known(c.replace(/^[请你先再]*看[过完了]?/, '').replace(/如果|只要|要是|需要|这一步|后面/g, '')));
-  const here = new RegExp(`${[stepName(st), path.basename(st.product || '')].map(plain).filter(Boolean).join('|')}|第[\\d一二三四五六七八九十]+步|[这本]一?步|领航|往下[走做算]|下一步|正式计算`);
-  const before = [];
-  return String(reply || '').split('\n').flatMap(l => {
-    if (/^[\s*>#-]*问你的依据/.test(l)) return []; // 固定格式，说的是为什么要问
-    let line = '';
-    return sentences(l.replace(TAIL, '').replace(/〔[^〕]*〕/g, '')).filter(s => { // 「〔等你决定〕」是固定标签
-      const said = bare(s);
-      before.push(said);
-      line += said;
-      const asks = isQuestion(s) || CONSENT.test(said) || offersNod(said) || (WAITS.test(said) && !here.test(plain(line)) && !ours(line));
-      return asks && !s.includes('确认') && !fromDraft(s, fileText) && !ours(before.slice(-8).filter(x => !fromDraft(x, fileText)).join('。'));
-    });
-  });
+  const known = knows(st);
+  const names = [[path.basename(st.product || ''), '成品'], [st.skill, '领航']].filter(([n]) => n);
+  const tidy = s => names.reduce((x, [n, to]) => x.replaceAll(n, to), s).normalize('NFKC');
+  const ours = s => clauses(stepNo(tidy(s))).every(c => known(c.replace(/^[请你先再]*看[过完了]?/, '').replace(/如果|只要|要是|需要|这一步|后面/g, '')));
+  const here = hereOf(st);
+  const all = String(reply || '').split('\n')
+    .filter(l => !/^[\s*>#-]*问你的依据/.test(l)) // 固定格式，说的是为什么要问
+    .flatMap(l => sentences(l.replace(TAIL, '').replace(/〔[^〕]*〕/g, ''))); // 「〔等你决定〕」是固定标签
+  const outside = s => !fromDraft(s, fileText);
+  // 先挑出像在等他的，有才去细查：每句都拿去和稿子比，长稿会拖到超时
+  const asks = all.filter(s => !s.includes('确认') && (isQuestion(s) || awaits(bare(s)))).filter(outside);
+  if (!asks.length) return [];
+  const others = all.filter(s => !ours(bare(s))).filter(outside);
+  const proposed = others.some(s => PROPOSE.test(s));
+  return asks.filter(s => !ours(bare(s)) || (others.length && (proposed || !here.test(plain(s)) || /就|的话|如果|只要|要是|[？?吗]/.test(s))));
 }
 
 // 请他点头只有两种说法，都由程序给，AI 照抄：贴稿那条写 WAYS，之后再请他写 askAgain。那一条里「确认」两个字不许出现在别处。
@@ -384,10 +395,13 @@ function wordsOf(st) {
   return new RegExp(`(?:${namesOf(st).join('|')}|稿子?|口径|定义|简报|推荐|成品)(?:md|html)?|第[\\d一二三四五六七八九十]+步|领航|停在|没改|往下[走做算]|下一步|开始|继续|接着|进入|计算|分析|报告|(?:三种)?回法|全文|如下|稍后|到时|去哪|做什么|${HERE_IN}|没有?问题|没意见|同意|点头|认可|正式|确认|可以|ok|的话|上面|下面是|改后|已?贴[过出稿]|[这那][份套个版些步]|建议|直接|没有|本人|[请你我它看再也就的按照等要会来才能不没还仍在之以前后写做算好完了行吗]`, 'g');
 }
 
-const knows = (st, more = '') => {
+// 虚词和说进度的词。里面没有「发、删、改、清、群」这类动手的词，混进来也说不成别的事。「还是」是在让他选，不算
+const PROGRESS = /已经?|现在?|目前?|还没?|本?轮|数据|数字|范围(?:定好)?|固定步骤|自带|流程|只定怎么|skill|[吧是有里处各都和与到把去过跑动共审先只才成所以然需步遍\d一二两三四五几]/g;
+const knows = st => {
   const words = wordsOf(st);
-  return c => !c.replace(words, '').replace(more, '');
+  return c => !c.includes('还是') && !c.replace(words, '').replace(PROGRESS, '');
 };
+const stepNo = s => s.replace(/(第\s*\d+)\s*\/\s*\d+/g, '$1'); // 「第 2／5 步」
 
 // 这一轮里的「确认」：asked 有没有程序给的话；other 第一句不该有的，没有就是空串。打回之后照着补了那句，前面写歪的就不算了。
 // 收尾那几行（当前状态、下一步）可以把请他点头这件事再说一遍，但只能用认得的词。
@@ -398,7 +412,7 @@ export function confirms(st, fileText, said, { first = false, early = '' } = {})
   // 成品名是他随便起的，先换成统一叫法再认；和原话里的词撞上的不换
   const { base = '', name = '' } = st.product ? path.parse(st.product) : {};
   const names = [base, name].map(n => n.normalize('NFKC')).filter(n => !plain(WAYS + askAgain(st)).includes(plain(n)));
-  const tidy = s => names.reduce((x, n) => x.replaceAll(n, '成品'), oneQuote(s)).replace(/『确认』只管这一步:/g, '').replace(/已经?确认(?!的话|[后就再才])/g, '');
+  const tidy = s => names.reduce((x, n) => x.replaceAll(n, '成品'), stepNo(oneQuote(s))).replace(/『确认』只管这一步:/g, '').replace(/已经?确认(?!的话|[后就再才])/g, '');
   const draft = plain(tidy(String(fileText || '')));
   const ours = [WAYS, askAgain(st)].map(plain);
   const old = String(early).split('\n').filter(asksConfirm);
@@ -408,7 +422,7 @@ export function confirms(st, fileText, said, { first = false, early = '' } = {})
   for (const [n, raw] of lines.entries()) {
     if (other) {
       since = (since + oneQuote(raw).replace(/[\s*_`>#-]/g, '')).slice(-600);
-      const fixed = since.split(oneQuote(ONLY)).slice(1).map(plain);
+      const fixed = since.includes('往下走') ? since.split(oneQuote(ONLY)).slice(1).map(plain) : [];
       if (fixed.some(x => [plain(askAgain(st)), '回确认就往下走'].some(y => x.includes(y) && x.indexOf(y) <= 12))) other = '';
     }
     const line = tidy(raw).replace(/^[\s>*#-]*\d+[.、)]\s*/, '');
@@ -446,7 +460,7 @@ export const asksConfirm = reply => /(?<!不用|不必|别)回复?(?:一?[句次
 // AI 停下来是不是在问本人。「要不要继续」不算：该做的接着做
 const LAZY = /(?:要不要|需要我|是否|要我)[^？?。\n]{0,8}(?:继续|接着|往下)/;
 const NEED = /请(?:你|本人)?(?:提供|补|发|给|上传|确认)|(?:缺|没有找到|没找到|打不开|读不了)/;
-export const asksOwner = reply => sentences(reply).some(s => (isQuestion(s) && !LAZY.test(s)) || NEED.test(s));
+export const asksOwner = reply => sentences(reply).some(s => ((isQuestion(s) || /呢$/.test(s.trim())) && !LAZY.test(s) && !LATER.test(s.trim())) || NEED.test(s));
 
 // AI 有没有劝本人关掉后面的确认。按小句看：同一小句里既推荐又提「不用停」「别管流程」；
 // 或者整句末尾标了（推荐）。「推荐『确认』；回『后面不用停』就一路做完」是正常列回法
