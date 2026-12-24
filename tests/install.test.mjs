@@ -40,7 +40,7 @@ test('合并 hook：保留别人的 hook，重复安装不会叠加', () => {
   assert.equal(once.model, 'x');
   assert.deepEqual(once.hooks.Stop, start.hooks.Stop);
   assert.deepEqual(once.hooks.PreToolUse.slice(0, 2), [theirs, empty], '别人空着的组也不动');
-  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(h => isOurHook(h))).length, 3, 'guard-git、lessons-remind、bash-precheck');
+  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(h => isOurHook(h))).length, 5, 'guard-git、lessons-remind、bash-precheck、review-gate、pr-gate');
   assert.equal(mergeHooks(start, ourHookGroups('codex', '/n')).hooks.PreToolUse.filter(g => g.hooks.some(h => isOurHook(h))).length, 2, 'Codex 没有 bash-precheck');
   const removed = mergeHooks(once, [], { remove: true });
   assert.deepEqual(removed, start);
@@ -93,7 +93,7 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.deepEqual(after.permissions.ask, ['Bash(git reset --hard *)'], '#27 起不加先问规则，原有的不动');
   assert.ok(after.permissions.deny.includes('Bash(git push --force * main)'));
   const counts = Object.fromEntries(Object.entries(after.hooks).map(([event, groups]) => [event, groups.length]));
-  assert.deepEqual(counts, { PreToolUse: 5, PostToolUse: 3, SessionStart: 2, UserPromptSubmit: 2, UserPromptExpansion: 1, Stop: 2 }, '只挂这几处（#314），领航员占 8 处（#315）');
+  assert.deepEqual(counts, { PreToolUse: 7, PostToolUse: 4, SessionStart: 2, UserPromptSubmit: 2, UserPromptExpansion: 1, SubagentStop: 1, Stop: 2 }, '只挂这几处（#314），领航员占 8 处（#315），审查闸和 PR 正文检查占 4 处（#326）');
   for (const f of RETIRED_HOOKS) assert.ok(!JSON.stringify(after.hooks).includes(path.basename(f)), `${f} 不再挂`);
   assert.equal(after.hooks.PreToolUse[2].matcher, 'Bash');
   assert.ok(after.hooks.PreToolUse[2].hooks[0].command.endsWith('bash-precheck.mjs"'));
@@ -153,7 +153,7 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.equal(quiet(() => main(args(['--apply']), home, env)), 0, '带着旧版挂载重装');
   const upgraded = JSON.parse(fs.readFileSync(settings, 'utf8'));
   const theirs = { matcher: 'Edit', hooks: [...lookalikes, hook('my-own.sh')] };
-  assert.deepEqual(upgraded.hooks, { ...Object.fromEntries(Object.entries(after.hooks).map(([event, groups]) => [event, ['SessionStart', 'UserPromptExpansion'].includes(event) ? groups : [theirs, ...groups]])), MessageDisplay: [theirs] });
+  assert.deepEqual(upgraded.hooks, { ...Object.fromEntries(Object.entries(after.hooks).map(([event, groups]) => [event, ['SessionStart', 'UserPromptExpansion', 'SubagentStop'].includes(event) ? groups : [theirs, ...groups]])), MessageDisplay: [theirs] });
   fs.writeFileSync(settings, JSON.stringify(after));
 
   assert.equal(quiet(() => main(args(['--apply']), home, env)), 0, '重复安装');
