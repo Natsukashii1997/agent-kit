@@ -30,9 +30,21 @@
 2. ✅ 程序、`report-page` 的步骤单和测试写完，每一轮独立复查的问题都已修，复查和真机试跑的结果在 #315 的 PR 里。
 3. ✅ 接进装机和体检，已合并、装机（#322；#325 补测试和说明，程序行为没变）。步骤单没点头前，装上不起作用。
 4. ❓ 步骤单和试跑结果 12-23 已给常浩看，等他点头才启用。登记用 `node tools/co-driver.mjs approve report-page --quote "原话"`，另开一张从 #315 拆出的 issue 走小 PR。
-5. ⏳ 启用后真跑 5 遍，每处都停。
+5. ▶ 装好的真钩子、真全局规则下已跑 6 遍（12-24，只对试跑进程开开关）：16 处全停，没有抢跑和误拦；1 遍写完报告后撞上额度上限没贴回执，已补跑。点头启用后，再验开关真的打开，以及连拦三次后的提醒在桌面应用里显不显示。
 6. ⏳ my-skills 里做一个薄的 `co-driver` skill：看进度、给别的 skill 加步骤单、查为什么拦、怎么关。
 - 📌 以后新做的 skill 要不要也接步骤单，做到时逐个定。
+- 范围：只管单个 skill 内部的停点。业务链上一环有没有定案由牛马之家判断（常浩 2026-12-23 定，见 niuma-home `docs/DECIDED.md`）。
+
+### 主线：Skill 最终清单｜完成 0/9（2026-12-24）
+
+来由：常浩 2026-12-23 回「确认，检查也加」，清单定下 17 个开发项。同日他在牛马之家总控会话定「十项业务 Skill 并行开工」，其中 6 个和清单重合，归那边做，这里不重复做。剩 11 个：9 个在下面，`ui-styles`、`three-versions` 由本人优化。
+
+1. ▶ `co-driver`，见上一条主线。
+2. ▶ `true-need`、`cross-border`、`t-thinking`：正在收集真实任务，先手工走两遍再立项（my-skills 闸 1）。
+3. ⏳ `business-notice`：增加「发给谁」。
+4. ⏳ `trainee-coach`、`thinking-review`、`skill-evolution`、`session-retro`。
+- 归牛马之家总控：`voice-insight`、`monthly-user-strategy`、`campaign-plan`、`design-brief`、`business-project-router`、`project-portfolio`（并进 `project-ops` 的汇报模式）。
+- `session-retro`、`thinking-review` 12-23 之后被 my-skills#251、my-skills#263 改过，动手前先对一遍还剩什么没做。
 
 ### 主线：Claude 交付范围与收尾判断｜完成 4/4（2026-12-16）
 
