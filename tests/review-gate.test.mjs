@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { isFollowUp, isReviewDispatch, parseVerdict, scopeText, verdictProblems } from '../hooks/review-gate.mjs';
+import { chainKeys, isReviewDispatch, parseVerdict, scopeText, verdictProblems } from '../hooks/review-gate.mjs';
 
 const HOOK = fileURLToPath(new URL('../hooks/review-gate.mjs', import.meta.url));
 const SHA = 'c08aa05d1847388acd55b64fb0242924520d9fd8';
@@ -25,7 +25,7 @@ function setup(t) {
     assert.equal(r.status, 0, r.stderr);
     return r.stdout ? JSON.parse(r.stdout) : null;
   };
-  const agent = (prompt, extra = {}) => run({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { description: '独立代码审查', prompt, subagent_type: 'general-purpose', ...extra } });
+  const agent = (prompt, extra = {}, cwd = repo) => run({ cwd, hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { description: '独立代码审查', prompt, subagent_type: 'general-purpose', ...extra } });
   const send = (to, message) => run({ hook_event_name: 'PreToolUse', tool_name: 'SendMessage', tool_input: { to, summary: '复审', message } });
   // 审查方收工：transcript 里带着它收到的简报
   const stop = (id, briefs, last, active = false) => {
@@ -33,8 +33,16 @@ function setup(t) {
     fs.writeFileSync(file, [].concat(briefs).map(b => JSON.stringify({ type: 'user', message: { role: 'user', content: b } })).join('\n'));
     return run({ hook_event_name: 'SubagentStop', agent_id: id, agent_transcript_path: file, last_assistant_message: last, stop_hook_active: active });
   };
-  const rows = () => fs.readFileSync(path.join(state, 'review-gate', 'log.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-  return { tmp, repo, state, run, agent, send, stop, rows };
+  const log = path.join(state, 'review-gate', 'log.jsonl');
+  const rows = () => fs.readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  // 把已有记录往前挪：模拟过了一会儿
+  const later = minutes => fs.writeFileSync(log, rows().map(r => `${JSON.stringify({ ...r, t: new Date(Date.parse(r.t) - minutes * 6e4).toISOString() })}\n`).join(''));
+  // 同一个仓库另开一个工作树、另一条分支
+  const worktree = (name, branch) => {
+    git('worktree', 'add', '-q', '-b', branch, path.join(tmp, name));
+    return path.join(tmp, name);
+  };
+  return { tmp, repo, state, run, agent, send, stop, rows, later, worktree, git };
 }
 
 const brief = '请审查 PR #12 的改动，只读，不改文件。受审提交 c08aa05，看 git diff main...HEAD。再独立找找新问题。';
@@ -43,6 +51,7 @@ const PASS = tail(0, 0, '通过', '不再送审；P2/P3 写进 PR 遗留栏');
 const BACK = tail(0, 2, '返修', '只修 P1-01、P1-02；P2/P3 写进 PR 遗留栏，不改代码');
 const prompt = out => out.hookSpecificOutput.updatedInput.prompt;
 const denied = out => (out?.hookSpecificOutput?.permissionDecision === 'deny' ? out.hookSpecificOutput.permissionDecisionReason : null);
+const message = out => out.hookSpecificOutput.updatedInput.message;
 
 test('第 1 轮：简报原文保留，后面写进基线范围和收尾格式；不替用户放行权限', t => {
   const { agent, rows } = setup(t);
@@ -187,10 +196,122 @@ test('认审查和读结论的几处边界', () => {
   assert.ok(isReviewDispatch({ title: 'Review PR', body: 'Review the change. Read-only: do not edit files. git diff main...HEAD' }));
   assert.ok(isReviewDispatch({ title: '独立复查插件改动', body: '请对一处改动做一次只读的代码审查，看 git diff' }));
   assert.ok(!isReviewDispatch({ title: '独立代码审查', body: '审查代码，只读，不改文件' }), '没有版本可对');
-  assert.ok(isFollowUp('第 3 轮复审：只看差异'));
-  assert.ok(!isFollowUp('把 P2-03 的复现脚本发我'));
   const v = parseVerdict(`**受审版本**：\`${SHA}\`\n**未决**：P0 0 条，P1 1 条\n**审查出口**：返修\n**作者下一步**：只修 P1-04`);
   assert.deepEqual([v.sha, v.p0, v.p1, v.exit, v.open], [SHA, 0, 1, '返修', ['P1-04']]);
   assert.deepEqual(verdictProblems(v), []);
   assert.match(scopeText({ chain: 'rg-00000000', n: 2, mode: '复核', open: ['P1-04'], from: SHA, head: SHA }), /git diff c08aa05d1847 c08aa05d1847/);
+});
+
+// ———— 第 1 轮独立审查提出的 P1（#326），一条一个 ————
+
+test('并行两位，一位通过、另一位没交结论就断了：不算收口，补派放行、仍是这一轮；补派的也通过才收口', t => {
+  const { agent, stop, later } = setup(t);
+  const [a] = [prompt(agent(brief)), prompt(agent(brief))];
+  stop('a1', a, PASS);
+  later(10);
+  const again = agent(brief);
+  assert.equal(denied(again), null, '另一位的结论还没回来，不能当成已经收口');
+  assert.match(prompt(again), /第 1 轮 #[0-9a-f]{4}〕基线/);
+  stop('a3', prompt(again), PASS);
+  assert.match(denied(agent(brief)), /已经收口/, '补派的顶替断掉的那位，不再等它');
+});
+
+test('上一轮的审查方晚到的结论不丢：它报的 P1 并进下一轮要核的清单，在那之前不算收口', t => {
+  const { agent, send, stop } = setup(t);
+  const [a, b] = [prompt(agent(brief)), prompt(agent(brief))];
+  stop('a1', a, BACK);
+  const second = message(send('a1', '第 2 轮复审，受审提交 1234abc'));
+  stop('b1', b, tail(0, 1, '返修', '只修 P1-07'));
+  stop('a1', [a, second], PASS);
+  const next = prompt(agent('请复审 PR #12 的返修，只读。受审提交 5678def'));
+  assert.match(next, /第 3 轮 #[0-9a-f]{4}〕复核/);
+  assert.match(next, /上一轮未决的 P1-07 /);
+});
+
+test('决策升级、证据不足暂停，未决写 0 也不算收口：下一轮按复核走，写明核什么', t => {
+  for (const [exit, next] of [['决策升级', '交常浩定要不要保留旧接口'], ['证据不足暂停', '只补并发写的复现记录']]) {
+    const { agent, stop } = setup(t);
+    stop('a1', prompt(agent(brief)), tail(0, 0, exit, next));
+    const out = agent('请复审 PR #12，只读，受审提交 1234abc');
+    assert.equal(denied(out), null, exit);
+    assert.match(prompt(out), /第 2 轮 #[0-9a-f]{4}〕复核/);
+    assert.match(prompt(out), /上一轮要求补的证据、要定的事/);
+  }
+});
+
+test('这一轮的审查方断了重派，要核的未决编号照样带上', t => {
+  const { agent, send, stop } = setup(t);
+  const a = prompt(agent(brief));
+  stop('a1', a, BACK);
+  send('a1', '第 2 轮复审，受审提交 1234abc');
+  assert.match(prompt(agent('请复审 PR #12，只读，受审提交 1234abc')), /第 2 轮 #[0-9a-f]{4}〕复核[\s\S]*上一轮未决的 P1-01、P1-02 /);
+});
+
+test('简报顺带提到别的 PR，不会并到那个 PR 的审查链上；分支认得出时以分支为准', t => {
+  const { agent, stop, rows, worktree } = setup(t);
+  stop('a1', prompt(agent('请审查 PR #325 的改动，只读，看 git diff main...HEAD')), PASS);
+  const other = worktree('w2', 'claude/2-next');
+  const out = agent(`请审查 ${other} 的代码改动，只读。上一个 PR #325 不在这次范围内。受审提交 1234abc`);
+  assert.equal(denied(out), null);
+  assert.match(prompt(out), /第 1 轮 #[0-9a-f]{4}〕基线/);
+  assert.ok(!rows().at(-1).keys.some(k => k.includes('325')), '不在范围内的 PR 不能记成这条链的编号');
+});
+
+test('在同一个目录里轮流审几个 PR：各是各的链，一个收口不挡另一个', t => {
+  const { agent, stop } = setup(t);
+  stop('a1', prompt(agent('请审查 PR #12 的改动，只读，受审提交 1234abc')), PASS);
+  assert.match(prompt(agent('请审查 PR #13 的改动，只读，受审提交 5678def')), /第 1 轮 #[0-9a-f]{4}〕基线/);
+  assert.ok(denied(agent('请复审 PR #12 的改动，只读，受审提交 9abcde1')));
+});
+
+test('PR 编号怎么认：标题里的优先；「PR 3 个提交」不是编号；几个不同的编号又没有标题，就不猜', t => {
+  const { repo } = setup(t);
+  const pr = (body, title = '') => chainKeys({ title, body, cwd: repo }).keys.filter(k => k.startsWith('pr:'));
+  assert.deepEqual(pr('这个 PR 3 个提交，只读'), []);
+  assert.deepEqual(pr('PR #12，只读'), ['pr:demo#12']);
+  assert.deepEqual(pr('改动来自 PR #12，和 PR #9 有重叠'), []);
+  assert.deepEqual(pr('改动来自 PR #12，和 PR #9 有重叠', '独立审查 PR 12'), ['pr:demo#12']);
+  assert.deepEqual(pr('PR：https://github.com/me/other/pull/7 ，不碰 PR 200'), ['pr:other#7']);
+  assert.deepEqual(pr('下层 PR #210 的不审'), []);
+});
+
+test('追问已经交了结论的审查方：不改写、不拦、不催格式；它重发完整结尾，按新的算', t => {
+  const { agent, send, stop, rows } = setup(t);
+  const a = prompt(agent(brief));
+  stop('a1', a, BACK);
+  const ask = `第 1 轮审查里 P1-02 的失败路径，我在 ${SHA} 上复现不出来，给出命令和输出`;
+  assert.equal(send('a1', ask), null);
+  assert.equal(stop('a1', [a, ask], '命令是 node repro.mjs，输出如下。'), null, '答追问不用再写结尾四行');
+  assert.equal(rows().filter(r => r.ev === 'format').length, 0);
+  stop('a1', [a, ask], tail(0, 0, '通过', '不再送审；P2/P3 写进 PR 遗留栏'));
+  assert.match(denied(agent('请复审 PR #12，只读，受审提交 1234abc')), /已经收口/, '复现不出来、改判成通过的，按改判算');
+  assert.equal(send('a1', '审查意见里 P2-03 说的是哪个文件？'), null, '收口之后也能追问');
+});
+
+test('给审查方的消息，真的是又一轮的都认得出：点了新提交号、写了下一轮、请它再审', t => {
+  const real = [
+    '第 2 轮：分支已变基到最新 main，请核对新 HEAD 7e90c6a，只看增量',
+    '你提的 P1-01、P1-02 都改了，新受审版本是 376d9a5ef496d11308c3d128f01ad260b02f4f14。请只审增量：git diff 4dd7063 376d9a5',
+    'PR #12 已按你上一轮的意见返修，新 HEAD af9a20398964ff89a7a21a28587c3a7566e45ed3',
+    '第二轮，风险级 L1，受审版本取当前 git rev-parse HEAD，仍然只读',
+    '请复核一处小改动：处理你上一轮提的 P1。改动尚未提交，用 git diff 查看',
+    '请只复审最后一段：git diff b5a7e8f..62b0ef4',
+    'Please re-review PR #12 (read-only). Only the last commit changed.',
+  ];
+  for (const m of real) {
+    const { agent, send, stop } = setup(t);
+    stop('a1', prompt(agent(brief)), BACK);
+    assert.match(message(send('a1', m)), /第 2 轮 #[0-9a-f]{4}〕复核/, m);
+  }
+});
+
+test('「复核」「复查」用在核对数字、线上状态上的不归这里管；审返修、审改动的照管', () => {
+  const body = '你是独立的核对员。只读，不改文件。看 PR #12 的提交 c08aa05。';
+  for (const title of ['复核测试结果', '复查线上版本', '复核 PR 正文数字', '独立复核数据口径', '复核截图和文案']) {
+    assert.ok(!isReviewDispatch({ title, body }), title);
+    assert.ok(!isReviewDispatch({ title, body: `你是独立审查员。${body}` }), `${title}（写了审查员也一样）`);
+  }
+  const role = '你是只读代码审查员。不改任何文件，不 commit。受审提交 c08aa05，看 git diff main...HEAD。';
+  for (const title of ['第八轮只读复核 P1 修复', '第四轮只读复核派单逻辑', '复核 #782 最后一处返修', '独立复核 L3 返修', '补审派单技能后两次提交', '独立复查插件改动', '第十轮独立复查领航员', '第二轮只读复核 #110 1b']) assert.ok(isReviewDispatch({ title, body: role }), title);
+  assert.ok(isReviewDispatch({ title: '独立复核 L3 返修', body: '只读，不改任何文件。git diff main...HEAD' }), '没写角色，标题说的是代码改动');
 });

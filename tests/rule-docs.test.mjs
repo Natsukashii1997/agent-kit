@@ -40,3 +40,12 @@ test('审查闸写进简报的话和《审查契约》说的是同一套：出�
   for (const text of [contract, next]) assert.match(text, /不重新全面扫描/);
   for (const text of [contract, first]) assert.match(text, /失败路径[^。]*违反的约束/);
 });
+
+test('精简时丢过的几条授权和内容边界：推 main 要本轮获准，回「合并」也不能绕过 CI，内部内容不进公开仓库', () => {
+  for (const [file, want] of [
+    ['工程流程.md', /推本地 main[^\n]*本轮获准[^\n]*检查通过/],
+    ['工程流程.md', /CI 全部通过[^\n]*不加 `--admin`/],
+    ['工程流程.md', /公开仓库只写普通内容[^\n]*内部内容只进私有仓库/],
+    ['AGENTS.md', /登记、提交、推送都受本轮范围约束/],
+  ]) assert.match(fs.readFileSync(path.join(KIT, file), 'utf8'), want, file);
+});

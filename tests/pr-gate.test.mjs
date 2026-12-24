@@ -101,3 +101,10 @@ test('命令拆解：带空格的标题、短参数、等号写法不会把别�
   assert.equal(prCommand('GH_TOKEN=x gh pr create --title=a --body=b', '/').body, 'b');
   assert.equal(prCommand('git log | grep "gh pr create"', '/'), null);
 });
+
+test('下一步只给主会话：子 agent 开的 PR 不说话；只获准开 PR 的写明到此为止', t => {
+  const { run } = setup(t);
+  const made = { hook_event_name: 'PostToolUse', tool_response: { stdout: 'https://github.com/me/demo/pull/7', stderr: '' } };
+  assert.equal(run('gh pr create -t x -F b.md', { ...made, agent_id: 'a1', agent_type: 'general-purpose' }), null);
+  assert.match(run('gh pr create -t x -F b.md', made).additionalContext, /只让开 PR、不让合并或装机的，到这里为止/);
+});
