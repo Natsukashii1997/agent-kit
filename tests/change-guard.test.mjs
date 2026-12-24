@@ -362,12 +362,16 @@ test('篇幅上限按合并默认值之后的生效值逐个文件比：调高�
     ['删掉自己写的更低的上限，退回默认值', { budgets: { 'AGENTS.md': 5000 } }, {}, ['调高了：AGENTS.md 5000 → 20000']],
     ['去掉原来有的上限', { budgets: { 'LESSONS.md': 126_000 } }, { budgets: {} }, ['去掉了：LESSONS.md 126000 → 没有上限']],
     ['有升有降有去掉，只报放松的', { budgets: { 'AGENTS.md': 5000, 'LESSONS.md': 126_000 } }, { budgets: { 'AGENTS.md': 6000, 'CLAUDE.md': 4000 } }, ['调高了：AGENTS.md 5000 → 6000', '去掉了：LESSONS.md 126000 → 没有上限']],
-    // 写坏的比不出高低，照旧报，不能当成调低放过去
-    ['写成 0', { budgets: { 'AGENTS.md': 5000 } }, { budgets: { 'AGENTS.md': 0 } }, ['不是正整数：AGENTS.md 5000 → 0']],
-    ['写成 null', { budgets: { 'AGENTS.md': 5000 } }, { budgets: { 'AGENTS.md': null } }, ['不是正整数：AGENTS.md 5000 → null']],
-    ['写成字符串', { budgets: { 'AGENTS.md': 5000 } }, { budgets: { 'AGENTS.md': '4000' } }, ['不是正整数：AGENTS.md 5000 → "4000"']],
-    ['新加的写坏了', {}, { budgets: { 'LESSONS.md': -1 } }, ['不是正整数：LESSONS.md 没有上限 → -1']],
-    ['原来写坏的改对', { budgets: { 'AGENTS.md': '9000' } }, { budgets: { 'AGENTS.md': 5000 } }, ['不是正整数：AGENTS.md "9000" → 5000']],
+    // 写坏的（config.mjs 不认的）比不出高低，照旧报，不能当成调低或新加放过去
+    ['写成 0', { budgets: { 'AGENTS.md': 5000 } }, { budgets: { 'AGENTS.md': 0 } }, ['写法不对：AGENTS.md 5000 → 0']],
+    ['写成 null', { budgets: { 'AGENTS.md': 5000 } }, { budgets: { 'AGENTS.md': null } }, ['写法不对：AGENTS.md 5000 → null']],
+    ['写成字符串', { budgets: { 'AGENTS.md': 5000 } }, { budgets: { 'AGENTS.md': '4000' } }, ['写法不对：AGENTS.md 5000 → "4000"']],
+    ['写成小数', { budgets: { 'AGENTS.md': 5000 } }, { budgets: { 'AGENTS.md': 4999.5 } }, ['写法不对：AGENTS.md 5000 → 4999.5']],
+    ['新加的写坏了', {}, { budgets: { 'LESSONS.md': -1 } }, ['写法不对：LESSONS.md 没有上限 → -1']],
+    ['原来写坏的改对', { budgets: { 'AGENTS.md': '9000' } }, { budgets: { 'AGENTS.md': 5000 } }, ['写法不对：AGENTS.md "9000" → 5000']],
+    ['文件名用了通配', {}, { budgets: { 'docs/*.md': 5000 } }, ['写法不对：docs/*.md 没有上限 → 5000']],
+    ['文件名不在仓库里，数字调低', { budgets: { '../AGENTS.md': 5000 } }, { budgets: { '../AGENTS.md': 4000 } }, ['写法不对：../AGENTS.md 5000 → 4000']],
+    ['整个写成数组', { budgets: { 'AGENTS.md': 5000 } }, { budgets: [] }, ['从 {"AGENTS.md":5000,"CLAUDE.md":20000} 改成 []']],
     ['整个写成 null', { budgets: { 'AGENTS.md': 5000 } }, { budgets: null }, ['从 {"AGENTS.md":5000,"CLAUDE.md":20000} 改成 null']],
   ];
   for (const [name, before, after, want] of cases) {

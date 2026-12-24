@@ -19,7 +19,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isEntry, readPause, stateDir } from '../hooks/lib/common.mjs';
-import { DEFAULTS } from './config.mjs';
+import { DEFAULTS, isBudget } from './config.mjs';
 
 export const UNTESTED_MIN = 20;
 // 认得的代码文件（不止 JS：各仓库技术栈不同，Python、Go、Swift、shell 都有）
@@ -245,17 +245,16 @@ function hooksConfig(git, rev) {
 }
 const WEAKEN = { off: 'add', skipDirs: 'add', allowedDeps: 'add', mobileOk: 'add', scan: 'remove', scanSh: 'remove', exts: 'remove' };
 // 篇幅上限放松的地方（#330）：调高，或去掉一个原来有的上限。调低、给原来没有上限的文件新加是收紧，不算。
-// 不是正整数的比不出高低（config.mjs 读到会报错），改了就算
+// 写法不对的（config.mjs 读到会报错）比不出高低，改了就算
 const isObject = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 function budgetChanges(before, after) {
   const [b, a] = [new Map(Object.entries(before)), new Map(Object.entries(after))];
-  const valid = n => Number.isInteger(n) && n > 0;
   const show = n => (n === undefined ? '没有上限' : JSON.stringify(n));
   return [...new Set([...b.keys(), ...a.keys()])].flatMap(file => {
     const [from, to] = [b.get(file), a.get(file)];
-    const tighter = valid(to) && (from === undefined || (valid(from) && to < from));
+    const tighter = isBudget(file, to) && (from === undefined || (isBudget(file, from) && to < from));
     if (tighter || show(from) === show(to)) return [];
-    const what = to === undefined ? '去掉了' : valid(from) && valid(to) ? '调高了' : '不是正整数';
+    const what = to === undefined ? '去掉了' : isBudget(file, from) && isBudget(file, to) ? '调高了' : '写法不对';
     return [`规则检查的 budgets ${what}：${file} ${show(from)} → ${show(to)}`];
   });
 }
