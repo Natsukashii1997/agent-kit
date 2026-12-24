@@ -18,7 +18,7 @@ import { isEntry, readPause, stateDir } from '../hooks/lib/common.mjs';
 import { inspect } from './global-instructions.mjs';
 import { drift, findSkill, loadRoute } from '../hooks/co-driver/core.mjs';
 import { MOUNTS, probe } from './co-driver.mjs';
-import { isOurHook, RETIRED_HOOKS } from './install.mjs';
+import { gatesProbe, isOurHook, ourClaudeEvents, RETIRED_HOOKS } from './install.mjs';
 import { HOOK_NAMES } from '../git-hooks/config.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -223,6 +223,19 @@ function checkHooks({ home, run, env, dir }) {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }
+  // 审查闸和 PR 正文检查（#326）：挂的事件、匹配范围和条件要和安装器写的一致，再按设置里的命令实跑
+  const wanted = Object.entries(ourClaudeEvents(process.execPath, path.join(dir, 'runtime'), 'python3')).flatMap(([event, gs]) => gs.map(g => ({ event, matcher: g.matcher || '', cond: g.hooks[0].if || '', file: /hooks\/((?:review|pr)-gate\.mjs)"$/.exec(g.hooks[0].command)?.[1] })).filter(g => g.file));
+  const mounted = wanted.map(w => (settings.hooks?.[w.event] || []).flatMap(g => ((g.matcher || '') === w.matcher ? g.hooks || [] : [])).find(h => (h.if || '') === w.cond && /^"[^"]+" "([^"]+)"$/.exec(h.command || '')?.[1] === path.join(runtimeHooks, w.file))?.command);
+  const unmounted = wanted.filter((_, i) => !mounted[i]);
+  const gateProblems = unmounted.length ? [] : gatesProbe(file => mounted[wanted.findIndex(w => w.file === file)]);
+  const gateOff = fs.existsSync(path.join(dir, 'review-gate.off'));
+  results.push(
+    unmounted.length
+      ? { name: '审查闸和 PR 正文检查', status: 'warn', detail: [`缺 ${unmounted.length} 处：${unmounted.map(w => `${w.event} ${w.file}`).join('、')}`, '装法：node tools/install.mjs --apply'] }
+      : gateProblems.length
+        ? { name: '审查闸和 PR 正文检查', status: 'fail', detail: gateProblems }
+        : { name: '审查闸和 PR 正文检查', status: gateOff ? 'warn' : 'ok', detail: [gateOff ? '实跑正常，但状态目录里有 review-gate.off，审查闸实际已关闭；要打开就删掉这个文件' : '按设置里的命令实跑：审查范围写进简报，缺结论的打回，清零后的复审和没写全的 PR 正文被拦下'] },
+  );
   // 领航员（#315）：照设置里的命令走两步，进度换到临时目录；顺带看步骤单本人点过头没有、原 skill 后来改过没有
   if (!noGate.length) {
     const cmdAt = at => gates.get(MOUNTS.find(m => m[2] === at && m[0] !== 'UserPromptExpansion').join(' '));

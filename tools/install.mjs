@@ -28,6 +28,8 @@ const TIMEOUT_SEC = 10;
 // guard-git 合并前要读 PR、在本地重算改动（agent-kit#210），给足时间：超时等于放行
 const GUARD_TIMEOUT_SEC = 30;
 const ORGANIZE_TIMEOUT_SEC = 5;
+const REVIEW_TOOLS = 'Agent|Task|SendMessage';
+const GH_PR = 'Bash(gh pr *)';
 const CO_DRIVER_TIMEOUT_SEC = 20; // 领航要读会话记录和中间稿；超时等于放行
 export const ORGANIZE_LEGACY_DIR = home => path.join(home, '.claude', 'hooks', 'session-organize-once');
 // 已经拆掉的 hook（#314，2026-12-23）。设置改了，开着的会话会自己重读；还没读到的那一小段时间里仍按旧命令跑，
@@ -132,6 +134,11 @@ export function ourHookGroups(tool, node = stableNode(), base = KIT) {
     { matcher: remindMatcher, hooks: [{ type: 'command', command: cmd('lessons-remind.mjs'), timeout: TIMEOUT_SEC }] },
     // Bash 预检（#49）：提前拦下会触发 Claude Code 内置危险 rm 检查的写法。Codex 没有这个检查
     ...(tool === 'claude' ? [{ matcher: 'Bash', hooks: [{ type: 'command', command: cmd('bash-precheck.mjs'), timeout: TIMEOUT_SEC }] }] : []),
+    // 审查闸和 PR 正文检查（#326）。Codex 没有派子 agent 的工具事件；PR 正文检查靠 if 条件，只在真跑 gh pr 时启动
+    ...(tool === 'claude' ? [
+      { matcher: REVIEW_TOOLS, hooks: [{ type: 'command', command: cmd('review-gate.mjs'), timeout: TIMEOUT_SEC }] },
+      { matcher: 'Bash', hooks: [{ type: 'command', command: cmd('pr-gate.mjs'), if: GH_PR, timeout: TIMEOUT_SEC }] },
+    ] : []),
   ];
 }
 
@@ -141,7 +148,10 @@ export function ourClaudeEvents(node = stableNode(), base = KIT, python = stable
   const events = {
     PreToolUse: ourHookGroups('claude', node, base),
     // skill 调用日志（Codex 没有 Skill 工具，由 my-skills 月度体检读会话记录补）
-    PostToolUse: [{ matcher: 'Skill', hooks: [cmd('skill-usage.mjs')] }],
+    // PR 开成之后给出下一步（#326）
+    PostToolUse: [{ matcher: 'Skill', hooks: [cmd('skill-usage.mjs')] }, { matcher: 'Bash', hooks: [{ ...cmd('pr-gate.mjs'), if: GH_PR }] }],
+    // 审查方收工时核对结论写全没有，并记账（#326）
+    SubagentStop: [{ hooks: [cmd('review-gate.mjs')] }],
     // 桌面应用的首轮整理（#65）：启动时登记，第一条消息注入整理规则
     SessionStart: [{ matcher: 'startup|fork', hooks: [organizeHook(python, base)] }],
     UserPromptSubmit: [{ hooks: [organizeHook(python, base)] }],
@@ -242,7 +252,39 @@ export function selfTest(base = KIT, node = process.execPath, python = stablePyt
   if (o.status !== 0 || String(o.stdout).trim() !== '{}') problems.push(`首轮整理钩子跑不起来（${python}，退出码 ${o.status}，${o.stderr || o.stdout}）`);
   const c = probe((at, state) => gateCommand(node, base, at, state));
   if (c) problems.push(`领航员：${c}`);
+  problems.push(...gatesProbe(file => `"${node}" "${path.join(base, 'hooks', file)}"`));
   problems.push(...gitHooksSelfTest(base, node));
+  return problems;
+}
+
+// 审查闸和 PR 正文检查真走一遍（#326），装机自检和体检共用：派审查要写进范围，结论没写全要打回，清零后再送要拦，PR 正文缺栏要拦。
+// 记录落在临时目录。没问题返回空数组
+export function gatesProbe(commandOf) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-gates-'));
+  const env = { ...process.env, AGENT_KIT_STATE_DIR: path.join(tmp, 'state'), AGENT_KIT_NO_LOG: '' };
+  const run = (file, input) => {
+    const r = spawnSync('/bin/sh', ['-c', commandOf(file)], { input: JSON.stringify({ session_id: 'selftest', cwd: tmp, ...input }), encoding: 'utf8', env, timeout: 10000 });
+    return `${r.stdout || ''}${r.status === 0 ? '' : `退出码 ${r.status} ${r.stderr || r.error?.message || ''}`}`;
+  };
+  const problems = [];
+  const expect = (said, want, what) => { if (!want.test(said)) problems.push(`${what}（${said.slice(0, 200) || '没有输出'}）`); };
+  try {
+    spawnSync('git', ['-C', tmp, 'init', '-q', '-b', 'claude/selftest']);
+    fs.mkdirSync(path.join(tmp, '.github'));
+    fs.writeFileSync(path.join(tmp, '.github', 'pull_request_template.md'), 'Closes #\n\n## 测试\n');
+    const send = { hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { description: '独立代码审查', prompt: '审查 PR #1 的代码改动，只读' } };
+    const brief = run('review-gate.mjs', send);
+    expect(brief, /审查闸 rg-[0-9a-f]{8} 第 1 轮/, 'review-gate 没把审查范围写进简报');
+    const file = path.join(tmp, 'agent.jsonl');
+    fs.writeFileSync(file, JSON.stringify({ type: 'user', message: { content: brief } }));
+    const stop = text => run('review-gate.mjs', { hook_event_name: 'SubagentStop', agent_id: 'a1', agent_transcript_path: file, last_assistant_message: text });
+    expect(stop('看完了'), /"block"/, 'review-gate 没打回缺结论的审查');
+    stop(`受审版本：${'a1'.repeat(20)}\n未决：P0 0，P1 0\n审查出口：通过\n作者下一步：不再送审`);
+    expect(run('review-gate.mjs', send), /"deny"/, 'review-gate 没拦下清零之后的复审');
+    expect(run('pr-gate.mjs', { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'gh pr create -t x --body x' } }), /"deny"/, 'pr-gate 没拦下没写全的 PR 正文');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
   return problems;
 }
 
