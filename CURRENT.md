@@ -49,18 +49,19 @@
 - 📌 以后新做的 skill 要不要也接步骤单，做到时逐个定。
 - 范围：只管单个 skill 内部的停点。业务链上一环有没有定案由牛马之家判断（常浩 2026-12-23 定，见 niuma-home `docs/DECIDED.md`）。
 
-### 主线：Skill 最终清单｜完成 2/9（2026-12-24）
+### 主线：Skill 最终清单｜完成 6/9（2026-12-24）
 
 来由：常浩 2026-12-23 回「确认，检查也加」，清单定下 17 个开发项。同日他在牛马之家总控会话定「十项业务 Skill 并行开工」，其中 6 个和清单重合，归那边做，这里不重复做。剩 11 个：9 个在下面，`ui-styles`、`three-versions` 由本人优化。
 
-1. ▶ `co-driver`，见上一条主线。
-2. 第二批三个：
-   - ✅ `t-thinking` 1.0.0、`cross-border` 1.0.0：my-skills#269 合并（`111f3c4`），两轮独立审查通过，已装上；新会话自动触发 8 句全对，主干检查通过。本人真用后的验收还没做：`cross-border` 要在续费四个方案里采用一个。留到下一版的两处写法见 my-skills#270。
-   - ▶ `true-need`：拆到 my-skills#267。写方法的三版都没赢过不装的，改成「先查本人以前类似的事最后怎么定」，小试过线，等全新题终考；过线条件考前写死，不过就建议不做。
-3. ▶ `business-notice`：增加「发给谁」，正在从真实通知里理人员职能和发送对象，理完给本人核。名单只留本机。
-4. ⏳ `trainee-coach`、`thinking-review`、`skill-evolution`、`session-retro`。
+1. ⏸ `co-driver`，见上一条主线（常浩 2026-12-24 说「先不启用」）。
+2. ✅ `t-thinking` 1.0.0、`cross-border` 1.0.0（my-skills#269）。`cross-border` 的本人验收还没做：要在续费四个方案里采用一个。留到下一版的两处写法见 my-skills#270。
+3. ✅ `business-notice` 1.2.0：动笔前先定发给谁（my-skills#274）。人员职能表只留本机，等本人核。
+4. ✅ `thinking-review` 2.0.0：点名才用，默认由没参与的 Claude 审一轮，记录和台账只留本机（my-skills#279；本仓库 #329 同步了两份规则）。
+5. ✅ `skill-evolution` 3.2.0：每条要定的提案附能直接回的话（my-skills#281）。等下次周复盘真跑时验收。
+6. ✅ `session-retro` 1.1.2：小尾巴修完（my-skills#275）。清单验收要连续两次真复盘格式齐全，还没跑。
+7. ❓ `true-need`：换 16 条新题重考，没到事先定的线（合计 62 比 57.5，线是多 6；更有用 28 比 18，线是 30），没有装，等常浩定上不上。正文和记录在 my-skills#273，草稿，先别合。
+8. ❓ `trainee-coach` 1.0.0：30 道真题考过，五条线都到（113 比 76.5），已合并入库（my-skills#282，`619baf5`）。没有挂到带教机器人上，等常浩定，在 my-skills#283。只挂技能对文档评论不起作用：Hermes 的评论通道不加载人设，也不加载技能，要另写小插件，离线试过可行。
 - 归牛马之家总控：`voice-insight`、`monthly-user-strategy`、`campaign-plan`、`design-brief`、`business-project-router`、`project-portfolio`（并进 `project-ops` 的汇报模式）。
-- 12-24 对过：`session-retro` 答应的「提案格式改由程序检查」已由 my-skills#251 做完，只剩连续两次复盘的验收；`thinking-review` 还差 Claude 内审；`skill-evolution` 还差「每条提案附一句能直接回的话」和 my-skills#169 的三处说明。
 
 ### 主线：Claude 交付范围与收尾判断｜完成 4/4（2026-12-16）
 
