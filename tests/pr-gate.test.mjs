@@ -14,7 +14,8 @@ const GOOD = 'Closes #12\n\n## 做了什么\n修好。\n\n## 测试\nnode --test
 function setup(t, template = TEMPLATE) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ak-pr-gate-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  execFileSync('git', ['-C', dir, 'init', '-q']);
+  execFileSync('git', ['-C', dir, 'init', '-q', '-b', 'claude/12-demo']);
+  execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'x']);
   if (template) {
     fs.mkdirSync(path.join(dir, '.github'));
     fs.writeFileSync(path.join(dir, '.github', 'pull_request_template.md'), template);
@@ -73,6 +74,18 @@ test('PR 开成之后给出下一步：审查、改动清单、交合并的命�
   for (const x of ['change-review.mjs pr', '未决 P0/P1 清零就停', 'git pull --ff-only', '删数据', '改权限', '写真实业务数据']) assert.ok(text.includes(x), x);
   assert.equal(after('error: no commits'), null);
   assert.equal(run('gh pr edit 7 --body-file b.md', { hook_event_name: 'PostToolUse', tool_response: { stdout: 'https://github.com/me/demo/pull/7' } }), null);
+});
+
+test('开 PR 时查分支名：不合命名的给出改名办法；写了 --head 的看它；改正文时不查', t => {
+  const { dir, run } = setup(t);
+  fs.writeFileSync(path.join(dir, 'ok.md'), GOOD);
+  assert.equal(run('gh pr create -t x -F ok.md'), null);
+  assert.match(run('gh pr create -t x -F ok.md --head feat/12-x').permissionDecisionReason, /feat\/12-x 要改成 claude\/<issue号>-<短名>.*git branch -m/);
+  assert.equal(run('gh pr create -t x -F ok.md -H me:codex/12-x'), null);
+  execFileSync('git', ['-C', dir, 'checkout', '-q', '-b', 'fix-something']);
+  assert.match(run('gh pr create -t x -F ok.md').permissionDecisionReason, /fix-something/);
+  assert.match(run('gh pr create -t x -b 短').permissionDecisionReason, /没写全.*另外，分支名/s);
+  assert.equal(run('gh pr edit 3 -F ok.md'), null);
 });
 
 test('命令拆解：带空格的标题、短参数、等号写法不会把别的参数当正文', () => {
