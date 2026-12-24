@@ -68,6 +68,13 @@ test('反引号路径只查入口文档和它直接链接到的：别的文档�
   }), ['CONTRIBUTING.md:1 `docs/没有二.md`', 'README.md:1 `docs/没有一.md`', 'docs/直接.md:1 `docs/没有三.md`']);
 });
 
+test('反引号要成对认：前一段代码里有空格时，紧挨着的后一段路径也认得出（#333 审查 P1-01）', t => {
+  assert.deepEqual(refs(t, {
+    'AGENTS.md': '改完跑 `npm test`、`docs/没有一.md`\n改完跑 `npm test`（`docs/没有二.md`）\n先 `npm run build`，再看`docs/没有三.md`\n照 agent-kit `node tools/x.mjs --a`、`docs/别处.md` 做\n写成 `` `docs/没有四.md` `` 的\n',
+    'docs/a.md': '# a\n', 'tools/b.mjs': '\n',
+  }), ['AGENTS.md:1 `docs/没有一.md`', 'AGENTS.md:2 `docs/没有二.md`', 'AGENTS.md:3 `docs/没有三.md`', 'AGENTS.md:5 `docs/没有四.md`']);
+});
+
 test('说的是别的仓库、别的目录：写着仓库名的，和它并列的下一个也算；「某目录下的」相对那个目录', t => {
   assert.deepEqual(refs(t, {
     'AGENTS.md': [

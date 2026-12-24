@@ -191,11 +191,12 @@ export function danglingRefs(git, rev = 'HEAD', { alsoKnown = [], everything = f
 
   const ticks = (file, line, text) => {
     let foreignEnd = -1;
-    for (const m of text.matchAll(/`([^`\s]+)`/g)) {
+    // 反引号成对认，不然「`npm test`、`docs/x.md`」会拿前一段的收尾配后一段的开头。带空格的是命令，不是路径
+    for (const m of text.matchAll(/(?<!`)`([^`]+)`(?!`)/g)) {
       const p = bare(m[1]), hash = hashOf(m[1]), [before, after] = around(text, m);
       if (elsewhere(before) || (foreignEnd >= 0 && LISTED.test(text.slice(foreignEnd, m.index)))) { foreignEnd = m.index + m[0].length; continue; }
       const target = P.normalize(p).replace(/\/$/, '');
-      if (!p.includes('/') || !top.has(p.split('/')[0]) || PLACEHOLDER.test(m[1]) || moot(before, after)) continue;
+      if (/\s/.test(p) || !p.includes('/') || !top.has(p.split('/')[0]) || PLACEHOLDER.test(m[1]) || moot(before, after)) continue;
       const hit = { file, line, ref: m[0] };
       const [there] = upward(file, p, '.', t => exists(at, t));
       if (there) checkHash(hit, there, hash);
