@@ -16,7 +16,7 @@
 6. ⏳ 2027-01-05 随 `claude-correction-recheck-0105` 一起复量：审查闸拦了几次、写「新范围」放行几次、有没有人关掉它。
 7. ⏸ 用领航员管 `report-page` 照步骤做：常浩 2026-12-24 说「先不启用」（见「领航员」主线第 4 项）。
 8. ▶ 驿窗把审查意见转回来时，提示写的是「逐条写处理」，等于让作者把小意见也改掉。常浩 2026-12-24 点开任务卡，单独的会话在改：postpane#789 审查通过，等检查跑完再合并、装机。
-9. ▶ little-steps、niuma-home、agent-autoloop 的 `AGENTS.md` 瘦身，各 17–25 KB，每个会话都整份进上下文。常浩 2026-12-24 点开任务卡，单独的会话在做：niuma-home 已合并（niuma-home#135，17,662 → 7,073 字节）；agent-autoloop#31 等独立审查；little-steps#17 审查通过，等他回「合并」。
+9. ▶ little-steps、niuma-home、agent-autoloop 的 `AGENTS.md` 瘦身，各 17–25 KB，每个会话都整份进上下文。常浩 2026-12-24 点开任务卡，单独的会话在做：niuma-home 已合并（niuma-home#135，17,662 → 7,073 字节）；agent-autoloop 已合并（agent-autoloop#31，16,903 → 7,921 字节）；little-steps#17 审查通过，等他回「合并」。
 
 ### 主线：规则、钩子和定时任务全面瘦身｜完成 7/8（2026-12-23）
 
