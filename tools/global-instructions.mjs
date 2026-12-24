@@ -32,7 +32,7 @@ export const GLOBAL_RULES_LIMIT = { claude: range(4_900), codex: range(13_600) }
 // 装机预览里篇幅那一行：没超目标不打；超目标没超上沿打 ℹ（不用处理）；超上沿打 ⚠（照常可装）
 export function sizeNote(tool, size, limit = GLOBAL_RULES_LIMIT[tool]) {
   const n = x => x.toLocaleString('en-US');
-  if (size > limit.bytes) return `⚠ ${tool}：装上后 ${n(size)} 字节，超过篇幅上限 ${n(limit.bytes)}（目标 ${n(limit.target)}，容许到 ${n(limit.bytes)}；照常可装，要减回范围内，见 docs/机器执行层.md「全局规则篇幅上限」）`;
+  if (size > limit.bytes) return `⚠ ${tool}：装上后 ${n(size)} 字节，超过篇幅上限 ${n(limit.bytes)}（目标 ${n(limit.target)}，容许到 ${n(limit.bytes)}；照常可装，要减回范围内，上限写在 tools/global-instructions.mjs 的 GLOBAL_RULES_LIMIT）`;
   if (size > limit.target) return `ℹ ${tool}：装上后 ${n(size)} 字节，比目标 ${n(limit.target)} 多 ${n(size - limit.target)}，在容许范围（到 ${n(limit.bytes)}）内，不用处理`;
   return '';
 }

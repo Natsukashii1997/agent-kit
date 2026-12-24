@@ -86,6 +86,10 @@ test('开 PR 时查分支名：不合命名的给出改名办法；写了 --head
   assert.match(run('gh pr create -t x -F ok.md').permissionDecisionReason, /fix-something/);
   assert.match(run('gh pr create -t x -b 短').permissionDecisionReason, /没写全.*另外，分支名/s);
   assert.equal(run('gh pr edit 3 -F ok.md'), null);
+  execFileSync('git', ['-C', dir, 'checkout', '-q', '-b', 'main']);
+  const onMain = run('gh pr create -t x -F ok.md').permissionDecisionReason;
+  assert.match(onMain, /现在在 main 上.*git switch -c claude\/<issue号>-<短名>/);
+  assert.doesNotMatch(onMain, /branch -m/, '不能让人把 main 改名');
 });
 
 test('别人的仓库（模板不要求 Closes）：不管分支名，不给下一步，模板要求的标题照查', t => {

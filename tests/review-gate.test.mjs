@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { chainKeys, isReviewDispatch, parseVerdict, scopeText, verdictProblems } from '../hooks/review-gate.mjs';
+import { chainKeys, isReviewDispatch, limitOf, parseVerdict, scopeText, verdictProblems } from '../hooks/review-gate.mjs';
 
 const HOOK = fileURLToPath(new URL('../hooks/review-gate.mjs', import.meta.url));
 const SHA = 'c08aa05d1847388acd55b64fb0242924520d9fd8';
@@ -130,6 +130,10 @@ test('到轮数上限还有未决：不放行，交常浩定；上限读驿窗�
   }
   stop('a1', b, BACK);
   assert.match(denied(send('a1', '第 4 轮复审，受审提交 1234abc')), /3 轮上限，还有未决的 P1-01、P1-02。停下来交常浩定/);
+  assert.equal(limitOf(tmp), 3);
+  fs.writeFileSync(path.join(cfg, 'config.json'), '{"reviewLimit":null}');
+  assert.equal(limitOf(tmp), Infinity, '驿窗里选「不限」存的是 null');
+  assert.equal(limitOf(path.join(tmp, '没有')), 10);
 });
 
 test('不是派代码审查的一概不碰', t => {
@@ -162,6 +166,7 @@ test('重发时不叠加程序加的那一段；简报自己引用了记号，�
   const once = prompt(agent(brief));
   const twice = prompt(agent(once));
   assert.equal(twice.match(/这一段由程序加上/g).length, 1);
+  assert.match(prompt(agent(`${once}\n补充：并发写那段重点看。`)), /补充：并发写那段重点看。[\s\S]*这一段由程序加上/, '写在那一段后面的话不能丢');
   const quoted = '上一轮是〔审查闸 rg-0123abcd 第 1 轮 #0a1b〕，结论附后。\n请审查 PR #12 的代码，只读。受审提交 c08aa05。\n重点看：并发写。';
   assert.ok(prompt(agent(quoted)).startsWith(quoted));
 });
@@ -260,6 +265,13 @@ test('简报顺带提到别的 PR，不会并到那个 PR 的审查链上；分�
   git('checkout', '-q', 'main');
   agent(`主目录 ${repo} 别碰。请审查 ${other} 的代码改动，只读，受审提交 1234abc`);
   assert.deepEqual(rows().at(-1).keys, ['branch:demo:claude/2-next'], '先写到的主目录在 main 上，要认后面那个工作分支');
+});
+
+test('分支和 PR 说法不一致时以分支为准：两条分支都提到同一个 PR，不并成一条链', t => {
+  const { repo, agent, stop, worktree } = setup(t);
+  stop('a1', prompt(agent(`请审查 ${repo} 的代码改动，PR #12，只读，受审提交 1234abc`)), PASS);
+  assert.match(prompt(agent(`请审查 ${worktree('w2', 'claude/2-next')} 的代码改动，和 PR #12 合起来看，只读，受审提交 5678def`)), /第 1 轮 #[0-9a-f]{4}〕基线/);
+  assert.ok(denied(agent(`请复审 ${repo} 的返修，PR #13，只读，受审提交 9abcde1`)), '分支没变，换了 PR 号还是同一件事');
 });
 
 test('在同一个目录里轮流审几个 PR：各是各的链，一个收口不挡另一个', t => {

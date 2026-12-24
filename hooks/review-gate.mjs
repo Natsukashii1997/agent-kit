@@ -197,6 +197,7 @@ export function findChain(events, { mark, to, keys }) {
 
 export function limitOf(home = os.homedir()) {
   const cfg = parseJson(quiet(() => fs.readFileSync(path.join(home, 'Library/Application Support/app.postpane.mac/chatgpt/config.json'), 'utf8')));
+  if (cfg?.reviewLimit === null) return Infinity; // 驿窗里选了「不限」
   const n = Number(cfg?.reviewLimit);
   return Number.isInteger(n) && n > 0 ? n : DEFAULT_LIMIT;
 }
@@ -226,8 +227,8 @@ export function scopeText({ chain, n, id = '0000', mode, open = [], from = '', h
 
 // 哪一家在审。一家审过、清零了，换另一家再审是流程要求的，不算重复送审
 export const familyOf = input => (/^codex\b/i.test(input.subagent_type || '') || /\b(?:codex|chatgpt|gpt|gemini)\b/i.test(`${input.description || ''}\n${String(input.prompt || '').slice(0, 200)}`) ? 'other' : 'claude');
-// 重发时去掉上次由程序加的那一段。只认完整的开头：简报里引用一下记号的，后面的正文不能跟着丢
-const strip = body => body.replace(/\n*〔审查闸 rg-[0-9a-f]{8} 第 \d+ 轮 #[0-9a-f]{4}〕(?:基线|复核)。这一段由程序加上[\s\S]*$/, '');
+// 重发时去掉上次由程序加的那一段。只认完整的开头，到固定的最后一句为止：引用一下记号的、写在那一段后面的话，都不能丢
+const strip = body => body.replace(/\n*〔审查闸 rg-[0-9a-f]{8} 第 \d+ 轮 #[0-9a-f]{4}〕(?:基线|复核)。这一段由程序加上[\s\S]*?(?:还有未决 P0\/P1 时，出口不能是通过。|$)/, '');
 
 // 派审查之前。返回钩子输出；不归这里管的返回 null
 export function dispatch(d, { dir, home, now = Date.now() } = {}) {

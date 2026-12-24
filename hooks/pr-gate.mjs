@@ -108,6 +108,7 @@ export function branchProblem(cmd, template) {
   if (cmd.action !== 'create' || !ours(template)) return null;
   const name = cmd.head?.replace(/^[^:]*:/, '') || quiet(() => execFileSync('git', ['-C', cmd.dir, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim());
   if (!name || name === 'HEAD' || /\$/.test(name) || BRANCH.test(name)) return null;
+  if (/^(?:main|master)$/.test(name)) return `现在在 ${name} 上，不能从它开 PR：先 git switch -c claude/<issue号>-<短名>（Codex 用 codex/，Hermes 用 hermes/），提交后 git push -u origin <新名>`;
   return `分支名 ${name} 要改成 claude/<issue号>-<短名>（Codex 用 codex/，Hermes 用 hermes/）：git branch -m <新名>，git push -u origin <新名>`;
 }
 
