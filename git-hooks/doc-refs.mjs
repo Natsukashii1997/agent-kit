@@ -20,9 +20,9 @@ const DATED = /^\s*\|\s*20\d{2}-\d{2}-\d{2}\s*\|/; // 表格第一格是日期�
 const LATER = /^docs\/(?:adr|history)$/;
 const PLACEHOLDER = /[*<>{}$…|≤≥]|\.\.\.|YYYY|NNNN|\bN\b|xx|某|^(?:[A-Za-z]|url|URL|链接)$/;
 // 紧挨在前面的词说明是别处的：带连字符的仓库名（agent-kit、digital-twin），或下面这些词
-const OTHER = /(?:\w-[\w-]*\w|\b(?:postpane|digiworld|hermes|vault)|数字分身|驿窗|牛马之家|数码世界|(?<!本)(?:仓库|项目)|骨架|引擎|上游|产出|产物|生成)\s*(?:的\s*)?[（(]?\s*$/i;
+const OTHER = /(?:(?<![\w-])[a-z]\w*-[\w-]*\w|\b(?:[Pp]ost[Pp]ane|[Dd]igi[Ww]orld|[Hh]ermes|[Vv]ault)|数字分身|驿窗|牛马之家|数码世界|(?<!(?:本|同一|当前|这)[一-龥]{0,3})(?:仓库|项目)|骨架|引擎|上游|产出|产物|生成)\s*(?:的\s*)?[（(]?\s*$/;
 // 同一句前面说了在仓库外的哪个目录下：「在 `~/x/` 下，……（`a/b.json`）」「数据目录下的 `a/b/`」
-const UNDER = /`[~/][^`]*`\s*(?:下|里)|(?:数据|状态)目录/;
+const UNDER = /(?:`[~/][^`]*`|(?:数据|状态)目录)\s*(?:下|里)/;
 // 「都在 `~/x/`，……：」后面紧跟的表格、列表，说的也是那个目录里的
 const LISTS_DIR = /`[~/][^`]*\/`[^。]*[：:]\s*$/, ROW = /^\s*(?:$|\||[-*+]\s|\d+[.)、]\s)/;
 // 两处路径之间只有这些，算并列：前一处是别的仓库的，后一处也是
@@ -30,7 +30,7 @@ const LISTED = /^(?:（[^（）]*）|[\s、和与及或/])*$/;
 
 // 名字从一串字的开头认起（前面的 (?<!…)），不然碰到很长的一行要逐字重试，会卡死
 const SECTION = /(?:\]\((?<link>[^)\s#]+\.md)(?:#[^)\s]*)?\)|(?<name>(?<![\w./~\p{Script=Han}·-])[\w./~\p{Script=Han}·-]*[\w\p{Script=Han}·-]\.md|(?<![\w./-])[A-Z][A-Z-]{2,}))`?\s?(?:的\s?)?(?<list>(?:[、和]?「[^「」\n]+」)+)/gu;
-const LINK = /\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)/g;
+const LINK = /\]\((?:<([^>\n]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"]*")?\)/g;
 const COMMENT = /^\s*(?:\/\/|\/?\*|#|--|<!--)/;
 
 const decode = to => { try { return decodeURIComponent(to); } catch { return to; } };
@@ -106,7 +106,7 @@ export function outline(lines) {
   return { rows, names, anchors };
 }
 // 名字要占满标题里的一段：「配置」算「五、配置」，「报告」不算「报告与验收」；一段的开头四个字以上对得上也算（「已定内容」对「已定内容要改，…」）。
-// 列表项只认开头，而且要占满一段。十个字以上的当照抄原文，正文里有这句就找得到
+// 列表项只认开头，而且要占满一段。十个字以上的当照抄原文，正文里有这句（不是又一处引用）就找得到
 const EDGE = /[\s、，,：:；;。（）()·/|—–]/;
 const inTitle = ({ text, start }, name) => {
   for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
@@ -116,7 +116,7 @@ const inTitle = ({ text, start }, name) => {
   }
   return false;
 };
-const hasSection = ({ names, rows }, name) => names.some(n => inTitle(n, name)) || (name.length >= 10 && rows.some(r => plain(r.text).includes(name)));
+const hasSection = ({ names, rows }, name) => names.some(n => inTitle(n, name)) || (name.length >= 10 && rows.some(r => plain(r.text.replace(/「[^」]*」/g, '')).includes(name)));
 
 const sentence = before => before.slice(Math.max(before.lastIndexOf('。'), before.lastIndexOf('；')) + 1);
 const elsewhere = before => OTHER.test(before) || UNDER.test(sentence(before));
@@ -125,7 +125,7 @@ const elsewhere = before => OTHER.test(before) || UNDER.test(sentence(before));
 const moot = (before, after) => /(?:(?<![还复])原|没有|(?<!正)如|(?:删掉|删除|移除|去掉)了)\s*$/.test(before)
   || /^\s*(?:(?:一并|已经?|也|都)(?:删|移除|去掉)|(?:删掉|删除|移除|去掉)了)/.test(after)
   || /^[^。；]{0,15}(?:有的话|没有(?:就|则|的话))/.test(after)
-  || /^(?:(?!\.\s)[^。])*\bgit (?:history|历史)/i.test(after)
+  || /^(?:(?!\.\s)[^。])*(?:\b(?:in|from) git history|(?:在|见|查)\s*git 历史)/i.test(after)
   || (/从\s*$/.test(before) && /^[^。；]*(?:搬|挪|移|拆|迁)/.test(after));
 
 // .gitignore 忽略的本机文件，库里看不到。目录要带斜杠再问一遍，本机还没有这个目录时 git 才认得；
@@ -150,8 +150,8 @@ export function danglingRefs(git, rev = 'HEAD', { alsoKnown = [], everything = f
   const known = new Set([...at.files, ...alsoKnown]);
   const top = new Set([...known].filter(f => f.includes('/')).map(f => f.split('/')[0]));
   const byName = Map.groupBy([...known].filter(f => f.endsWith('.md')), f => P.basename(f));
+  // 软链接（CLAUDE.md 指向 AGENTS.md 的）和软链接目录里的读不到内容，不在 docs 里，小节就不核对
   const docs = new Map([...grep(git, rev, ['-e', ''], ['*.md'])].map(([file, lines]) => [file, outline(lines)]));
-  const outlineOf = file => docs.get(file) ?? { rows: [], names: [], anchors: new Set() };
   const code = grep(git, rev, ['-e', '「', '--and', '(', '-e', '\\.md', '-e', '[A-Z][A-Z][A-Z]', ')'], ['.', ':!*.md', ':!*.html']);
 
   const nav = new Set(ENTRY);
@@ -165,7 +165,7 @@ export function danglingRefs(git, rev = 'HEAD', { alsoKnown = [], everything = f
   const found = [];
   const missing = (hit, target) => { if (!LATER.test(target)) found.push({ ...hit, target, why: `没有 ${target}` }); };
   const noSection = (hit, target) => found.push({ ...hit, why: `${target} 里没有这一节` });
-  const checkHash = (hit, target, hash) => { if (hash && !/^L\d+(?:-L?\d+)?$/.test(hash) && target.endsWith('.md') && !outlineOf(target).anchors.has(slug(hash))) noSection(hit, target); };
+  const checkHash = (hit, target, hash) => { if (hash && !/^L\d+(?:-L?\d+)?$/.test(hash) && docs.has(target) && !docs.get(target).anchors.has(slug(hash))) noSection(hit, target); };
 
   const links = (file, line, text) => {
     for (const [, a, b] of text.replace(/`[^`]*`/g, '').matchAll(LINK)) {
@@ -208,15 +208,17 @@ export function danglingRefs(git, rev = 'HEAD', { alsoKnown = [], everything = f
     const root = skillRoot(file);
     const inRoot = f => root === '.' || f.startsWith(`${root}/`);
     // 说的是哪份文档：按路径往上找；没写目录的，再按文件名在全仓库找。
-    // 技能文档只在自己目录里找，而且 AGENTS.md、README.md 这类不按文件名找：说的是用户项目的，目录里就算带着一份骨架也不是它
+    // 技能文档先在自己目录里找，而且 AGENTS.md、README.md 这类不按文件名找：说的是用户项目的，目录里就算带着一份骨架也不是它。
+    // 自己目录里没有、写了目录、仓库里正好有这份的，说的是本仓库的；记录类除外，用户项目多半也有一份
     const resolve = to => {
       const near = upward(file, to, root, t => known.has(t) && inRoot(t));
-      if (near.length || to.includes('/') || (root !== '.' && ENTRY.includes(to))) return near;
+      if (near.length || (root !== '.' && ENTRY.includes(to))) return near;
+      if (to.includes('/')) return [P.normalize(to)].filter(t => known.has(t) && !RECORD.test(t));
       return (byName.get(to) ?? []).filter(f => inRoot(f) && !RECORD.test(f));
     };
     for (const m of text.matchAll(SECTION)) {
       const { link, name, list } = m.groups;
-      const [lead, after] = around(text, m), before = lead.replace(/[`[]+$/, '');
+      const [lead, after] = around(text, m), before = lead.replace(link ? /\[[^[\]]*$/ : /[`[]+$/, ''); // 链接自己的文字不算「前面的词」
       const written = link ?? name, names = [...list.matchAll(/「([^」]+)」/g)].map(x => x[1]);
       const said = section => `${file}\0${written}\0${section}`;
       if (elsewhere(before)) for (const section of names) saidElsewhere.add(said(section));
@@ -236,7 +238,7 @@ export function danglingRefs(git, rev = 'HEAD', { alsoKnown = [], everything = f
         if (!plain(section) || PLACEHOLDER.test(section) || saidElsewhere.has(said(section))) continue;
         const hit = { file, line, ref: `${written}「${section}」` };
         if (!there.length) { if (!link) missing(hit, targets[0]); } // 链接本身断了的，上面 links 已经报过
-        else if (!there.some(t => hasSection(outlineOf(t), plain(section)))) noSection(hit, there[0]);
+        else if (!there.some(t => !docs.has(t) || hasSection(docs.get(t), plain(section)))) noSection(hit, there[0]);
       }
     }
   };

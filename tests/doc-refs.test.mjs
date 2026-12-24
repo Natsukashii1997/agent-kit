@@ -38,12 +38,12 @@ test('链接和反引号路径：指不到文件、指不到 #小节 的报；�
 });
 
 test('按标题引用的小节：标题没了就报，只写半个词也算没写对；前面写着别的仓库、别处路径的不报（agent-autoloop 的样本）', t => {
-  const named = 'AGENTS.md「怎么改」「旧一」、AGENTS「旧二」、[AGENTS.md](../AGENTS.md)「旧三」、see AGENTS.md「旧四」、AGENTS.md 的「旧五」、docs/OPERATIONS.md「检查范围」「报告与验收」「报告」、[OPERATIONS](OPERATIONS.md)「旧六」；agent-kit AGENTS.md「别家」、agent-kit `AGENTS.md`「别家」、~/x/AGENTS.md「别处」\n';
+  const named = 'AGENTS.md「怎么改」「旧一」、AGENTS「旧二」、[AGENTS.md](../AGENTS.md)「旧三」、see AGENTS.md「旧四」、AGENTS.md 的「旧五」、docs/OPERATIONS.md「检查范围」「报告与验收」「报告」、[OPERATIONS](OPERATIONS.md)「旧六」、[ops-doc](OPERATIONS.md)「旧七」；agent-kit AGENTS.md「别家」、agent-kit [流程](../AGENTS.md)「别家」、agent-kit `AGENTS.md`「别家」、~/x/AGENTS.md「别处」\n';
   assert.deepEqual(refs(t, {
     'AGENTS.md': '# 标题\n\n## 怎么改\n',
     'docs/OPERATIONS.md': '## 检查范围\n\n## 报告与验收（都照做）\n',
     'docs/a.md': named,
-  }), ['../AGENTS.md「旧三」', 'AGENTS.md「旧一」', 'AGENTS.md「旧五」', 'AGENTS.md「旧四」', 'AGENTS「旧二」', 'OPERATIONS.md「旧六」', 'docs/OPERATIONS.md「报告」'].map(r => `docs/a.md:1 ${r}`));
+  }), ['../AGENTS.md「旧三」', 'AGENTS.md「旧一」', 'AGENTS.md「旧五」', 'AGENTS.md「旧四」', 'AGENTS「旧二」', 'OPERATIONS.md「旧七」', 'OPERATIONS.md「旧六」', 'docs/OPERATIONS.md「报告」'].map(r => `docs/a.md:1 ${r}`));
 });
 
 test('niuma-home、little-steps 的样本：docs/adr/ 用到时再建；反引号括着的文件名照认', t => {
@@ -88,25 +88,28 @@ test('说的是别的仓库、别的目录：写着仓库名的，和它并列�
       '',
       '实现在 `src/没有四.mjs`',
       '',
+      '- 2026-12-24 `docs/没有五.md`；ADR-016 `docs/没有六.md`；同一仓库的 `docs/没有七.md`；本引擎仓库 `docs/没有八.md`',
+      '- 必须指定数据目录，适用于 `src/没有九.mjs`',
+      '',
     ].join('\n'),
     'docs/a.md': '\n', 'src/a.mjs': '\n', 'docs/手册/a.md': '\n',
-  }), ['AGENTS.md:1 `docs/没有一.md`', 'AGENTS.md:2 `docs/没有二.md`', 'AGENTS.md:4 `src/没有.mjs`', 'AGENTS.md:6 AGENTS.md「旧节」', 'AGENTS.md:7 AGENTS.md「没说过」', 'AGENTS.md:8 `docs/没有三.md`', 'AGENTS.md:16 `src/没有四.mjs`'].sort());
+  }), ['AGENTS.md:1 `docs/没有一.md`', 'AGENTS.md:2 `docs/没有二.md`', 'AGENTS.md:4 `src/没有.mjs`', 'AGENTS.md:6 AGENTS.md「旧节」', 'AGENTS.md:7 AGENTS.md「没说过」', 'AGENTS.md:8 `docs/没有三.md`', 'AGENTS.md:16 `src/没有四.mjs`', 'AGENTS.md:18 `docs/没有五.md`', 'AGENTS.md:18 `docs/没有六.md`', 'AGENTS.md:18 `docs/没有七.md`', 'AGENTS.md:18 `docs/没有八.md`', 'AGENTS.md:19 `src/没有九.mjs`'].sort());
 });
 
 test('写明没有的、不一定有的、举例的不是指路：「原」「没有」「删掉了」「从哪一节搬来」「有的话」「如」，不报', t => {
   assert.deepEqual(refs(t, {
-    'AGENTS.md': '## 分工\n\n- 对照台账原 `docs/parity/`，已删\n- 两份都是 2026-12-06 从 AGENTS.md「结构」一节逐行搬来的\n- 原 AGENTS.md「规则」挪走了\n- 从 AGENTS.md「运行」里找命令\n- `docs/needs.md` 一并删除；`docs/b.md` 已删；#389 删掉了 `docs/c.md`；要删先看 `docs/删除.md`，不要删除 `docs/别删.md`\n- the ledger was in `docs/ledger/`; it is removed (#389, stays in git history). See `docs/none.md`. Others stay in git history\n- 旧题 `docs/旧题.md` 在 git 历史里。新题见 `docs/新题.md`。别的在 git 历史里\n- `docs/d.md` 删掉了；还原 `docs/还原.md`\n- 有的仓库没有 `docs/坑.md`；登记表（`docs/登记.md`，有的话先查它）；挪到子目录（如 `docs/例.md`）；正如 `docs/没有例.md` 所说\n',
+    'AGENTS.md': '## 分工\n\n- 对照台账原 `docs/parity/`，已删\n- 两份都是 2026-12-06 从 AGENTS.md「结构」一节逐行搬来的\n- 原 AGENTS.md「规则」挪走了\n- 从 AGENTS.md「运行」里找命令\n- `docs/needs.md` 一并删除；`docs/b.md` 已删；#389 删掉了 `docs/c.md`；要删先看 `docs/删除.md`，不要删除 `docs/别删.md`\n- the ledger was in `docs/ledger/`; it is removed (#389, stays in git history). See `docs/none.md`. Others stay in git history\n- 旧题 `docs/旧题.md` 在 git 历史里。新题见 `docs/新题.md`。别的在 git 历史里\n- 收回 `docs/收回.md` 再提交，git 历史就是记录\n- `docs/d.md` 删掉了；还原 `docs/还原.md`\n- 有的仓库没有 `docs/坑.md`；登记表（`docs/登记.md`，有的话先查它）；挪到子目录（如 `docs/例.md`）；正如 `docs/没有例.md` 所说\n',
     'docs/a.md': '\n',
-  }), ['AGENTS.md:6 AGENTS.md「运行」', 'AGENTS.md:7 `docs/删除.md`', 'AGENTS.md:7 `docs/别删.md`', 'AGENTS.md:8 `docs/none.md`', 'AGENTS.md:9 `docs/新题.md`', 'AGENTS.md:10 `docs/还原.md`', 'AGENTS.md:11 `docs/没有例.md`'].sort());
+  }), ['AGENTS.md:6 AGENTS.md「运行」', 'AGENTS.md:7 `docs/删除.md`', 'AGENTS.md:7 `docs/别删.md`', 'AGENTS.md:8 `docs/none.md`', 'AGENTS.md:9 `docs/新题.md`', 'AGENTS.md:10 `docs/收回.md`', 'AGENTS.md:11 `docs/还原.md`', 'AGENTS.md:12 `docs/没有例.md`'].sort());
 });
 
 test('小节不只是标题：标题里的一段、加粗开头、列表项的开头词、模板代码块里的标题都算，照抄正文整句的也找得到；半个词不算', t => {
-  const spec = ['# 视觉规范 v2.5：位图风（Bitmap UI）', '## 3. 本地工作流（图片）', '## 五、配置', '## 「下一步呢」', '## 首页 · 日报周报 · 日历', '- **带教 · 培养路径（2026-10-26）**：略', '- 审核门（#347）：审几轮', '**合格询盘**：', '1. 只出提案、常浩批准才写。', '- 触发：略', '## 已定内容要改，先单独确认', '- 结果不明时自动重提', '2. **空位**（G7）：空槽的高度跟随内容，不跟随满载时的高度；同一组只写一次', '```md', '### 候选卡核对表', '```', ''].join('\n');
+  const spec = ['# 视觉规范 v2.5：位图风（Bitmap UI）', '## 3. 本地工作流（图片）', '## 五、配置', '## 「下一步呢」', '## 首页 · 日报周报 · 日历', '- **带教 · 培养路径（2026-10-26）**：略', '- 审核门（#347）：审几轮', '**合格询盘**：', '1. 只出提案、常浩批准才写。', '- 触发：略', '## 已定内容要改，先单独确认', '- 结果不明时自动重提', '2. **空位**（G7）：空槽的高度跟随内容，不跟随满载时的高度；同一组只写一次', '```md', '### 候选卡核对表', '```', '照「早就搬走了的那一整个小节」办', ''].join('\n');
   const good = ['位图风', '本地工作流', '3. 本地工作流', '配置', '下一步呢', '日报周报', '培养路径', '审核门', '合格询盘', '只出提案', '触发', '已定内容', '空位', '空槽的高度跟随内容，不跟随满载时的高度', '候选卡核对表'];
   assert.deepEqual(refs(t, {
     'docs/规范.md': spec,
-    'docs/a.md': `规范.md${good.map(n => `「${n}」`).join('')}\n规范.md「审核」「提案」「工作流」「询盘」「常浩批准才写」「已定」「空槽的高度」「结果不明」\n`,
-  }), ['「审核」', '「工作流」', '「常浩批准才写」', '「提案」', '「询盘」', '「已定」', '「空槽的高度」', '「结果不明」'].map(n => `docs/a.md:2 规范.md${n}`).sort());
+    'docs/a.md': `规范.md${good.map(n => `「${n}」`).join('')}\n规范.md「审核」「提案」「工作流」「询盘」「常浩批准才写」「已定」「空槽的高度」「结果不明」「早就搬走了的那一整个小节」\n`,
+  }), ['「审核」', '「工作流」', '「常浩批准才写」', '「提案」', '「询盘」', '「已定」', '「空槽的高度」', '「结果不明」', '「早就搬走了的那一整个小节」'].map(n => `docs/a.md:2 规范.md${n}`).sort());
 });
 
 test('锚点照 GitHub 的算法：重复标题带序号、百分号编码、写在 HTML 里的 id；代码块和行内代码里的是示例', t => {
@@ -120,9 +123,9 @@ test('锚点照 GitHub 的算法：重复标题带序号、百分号编码、写
 
 test('链接的写法：尖括号、标题、图片、目录、上级目录照认；占位、仓库外、图片编号不报', t => {
   assert.deepEqual(refs(t, {
-    'LICENSE': 'x\n', 'README.md': '[1](LICENSE) [2](NOTICE) [3](docs/没有.md)「一节」\n', 'docs/有 空格.md': '\n', 'docs/图/a.png': 'x', 'docs/旧/x.md': '\n',
-    'docs/a.md': '[1](<有 空格.md>) [2](a.md "标题") ![3](图/a.png) [4](图/) [5](../LICENSE) [6](../../别处/a.md) [7](/abs/a.md) [8](mailto:a@b.c)\n[1](<没有 空格.md>) [2](没有.md "标题") ![3](图/没有.png) [4](没有/) [5](../NOTICE)\n[1](链接) [2](…) [3](url) [4](#…) [5](YYYY-MM-DD.md) ![6](img_v3_02ab)\n',
-  }), ['README.md:1 ](NOTICE)', 'README.md:1 ](docs/没有.md)', 'docs/a.md:2 ](../NOTICE)', 'docs/a.md:2 ](图/没有.png)', 'docs/a.md:2 ](没有 空格.md)', 'docs/a.md:2 ](没有.md)', 'docs/a.md:2 ](没有/)']);
+    'LICENSE': 'x\n', 'README.md': '[1](LICENSE) [2](NOTICE) [3](docs/没有.md)「一节」\n', 'docs/有 空格.md': '\n', 'docs/图/a.png': 'x', 'docs/图/截图(1).png': 'x', 'docs/旧/x.md': '\n',
+    'docs/a.md': '[1](<有 空格.md>) [2](a.md "标题") ![3](图/a.png) [4](图/) [5](../LICENSE) [6](../../别处/a.md) [7](/abs/a.md) [8](mailto:a@b.c)\n[1](<没有 空格.md>) [2](没有.md "标题") ![3](图/没有.png) [4](没有/) [5](../NOTICE)\n[1](链接) [2](…) [3](url) [4](#…) [5](YYYY-MM-DD.md) ![6](img_v3_02ab)\n![1](图/截图(1).png) ![2](图/截图(2).png)\n',
+  }), ['README.md:1 ](NOTICE)', 'README.md:1 ](docs/没有.md)', 'docs/a.md:2 ](../NOTICE)', 'docs/a.md:2 ](图/没有.png)', 'docs/a.md:2 ](没有 空格.md)', 'docs/a.md:2 ](没有.md)', 'docs/a.md:2 ](没有/)', 'docs/a.md:4 ](图/截图(2).png)']);
 });
 
 test('不进仓库的本机文件（.gitignore 里的）、软链接目录里的文件：库里看不到，不报', t => {
@@ -131,10 +134,13 @@ test('不进仓库的本机文件（.gitignore 里的）、软链接目录里的
     'AGENTS.md': '`src/config.local.js` [e](docs/evidence-1/a.png) `src/没有.js` `docs/link/b.js` [l](docs/link/c.js)\n', 'src/a.js': '\n', 'docs/a.md': '\n',
   });
   fs.symlinkSync('../src', path.join(root, 'docs/link'));
+  fs.symlinkSync('AGENTS.md', path.join(root, 'CLAUDE.md'));
+  fs.writeFileSync(path.join(root, 'docs/a.md'), '照 CLAUDE.md「分工」办，[a](../CLAUDE.md#分工) [b](link/c.md#小节)\n');
   git('add', '-A'); git('commit', '-q', '-m', 'link');
   assert.deepEqual(refsIn(root), ['AGENTS.md:1 `src/没有.js`']);
   fs.rmSync(path.join(root, 'docs/link'));
   assert.deepEqual(refsIn(root), ['AGENTS.md:1 `src/没有.js`'], '软链接看提交里的，工作区里删了也一样');
+  git('checkout', '-q', '--', 'docs/link');
   fs.writeFileSync(path.join(root, 'AGENTS.md'), '`src/dist/` `src/config.local.js` `src/没有.js`\n');
   fs.writeFileSync(path.join(root, '.gitignore'), 'config.local.js\ndist/\nnode_modules\n');
   git('add', '-A'); git('commit', '-q', '-m', 'dist');
@@ -145,16 +151,16 @@ test('不进仓库的本机文件（.gitignore 里的）、软链接目录里的
   assert.deepEqual(refsIn(root), ['AGENTS.md:1 `src/没有.js`'], 'worktree 里 node_modules 常是软链接，一个路径穿过它，别的也要照认');
 });
 
-test('技能文档：讲的是用户项目里的文件，不拿本仓库的去对；自己目录里的照查。.agents 下是给本仓库用的，照普通文档查', t => {
+test('技能文档：讲的是用户项目里的文件，不拿本仓库的去对；自己目录里的照查，带目录写、仓库里有的也查。.agents 下是给本仓库用的，照普通文档查', t => {
   const talk = '项目根目录跑，写进 AGENTS「运行」，坑记 docs/LESSONS.md「怎么写」，README 的「怎么用」\n';
   assert.deepEqual(refs(t, {
-    'AGENTS.md': '## 分工\n\n见 [自己的](.agents/skills/own/SKILL.md)\n', 'README.md': '# x\n', 'docs/LESSONS.md': '# 坑\n',
-    'skills/a/SKILL.md': `${talk}[r](references/r.md) [n](references/没有.md) 写法见 r.md「引用次数」「没有的」\n`,
+    'AGENTS.md': '## 分工\n\n见 [自己的](.agents/skills/own/SKILL.md)\n', 'README.md': '# x\n', 'docs/LESSONS.md': '# 坑\n', 'docs/protocol.md': '## 本人：看全局\n', 'docs/API.md': '# 接口\n',
+    'skills/a/SKILL.md': `${talk}[r](references/r.md) [n](references/没有.md) 写法见 r.md「引用次数」「没有的」\n请求见 \`docs/protocol.md\` 的「本人」「旧节」，用户的 docs/OPERATIONS.md「验收」，先看 API.md「登录」\n`,
     'skills/a/references/r.md': '## 引用次数（怎么数）\n',
     'skills/a/scripts/x.py': '# 见 SKILL.md「第一步」\n# 见 references/r.md「引用次数」\n',
     'skills/a/skeleton/AGENTS.md': '## 交接\n', 'skills/a/skeleton/tests/h.test.mjs': '// AGENTS.md「交接」「分工」\n',
     '.agents/skills/own/SKILL.md': 'AGENTS.md「分工」「旧节」 `docs/没有.md`\n',
-  }), ['.agents/skills/own/SKILL.md:1 AGENTS.md「旧节」', '.agents/skills/own/SKILL.md:1 `docs/没有.md`', 'skills/a/SKILL.md:2 ](references/没有.md)', 'skills/a/SKILL.md:2 r.md「没有的」', 'skills/a/scripts/x.py:1 SKILL.md「第一步」', 'skills/a/skeleton/tests/h.test.mjs:1 AGENTS.md「分工」']);
+  }), ['.agents/skills/own/SKILL.md:1 AGENTS.md「旧节」', '.agents/skills/own/SKILL.md:1 `docs/没有.md`', 'skills/a/SKILL.md:2 ](references/没有.md)', 'skills/a/SKILL.md:2 r.md「没有的」', 'skills/a/SKILL.md:3 docs/protocol.md「旧节」', 'skills/a/scripts/x.py:1 SKILL.md「第一步」', 'skills/a/skeleton/tests/h.test.mjs:1 AGENTS.md「分工」']);
 });
 
 test('代码里也查小节引用：注释、报错文字都算；测试文件只查注释，字符串多半是样本；认不出文档的缩写、占位、CURRENT 不报', t => {
@@ -171,7 +177,8 @@ test('代码里也查小节引用：注释、报错文字都算；测试文件�
 test('引用的文档找谁：先按路径从自己目录往上找，只写文件名的在全仓库找；写了路径却没有这份文档，报', t => {
   assert.deepEqual(refs(t, {
     'AGENTS.md': '## 分工\n', 'web/AGENTS.md': '## 页面\n', 'web/src/a.mjs': '// AGENTS.md「页面」「分工」「没有」\n',
-    'docs/深/API.md': '## 接口\n', 'src/a.mjs': '// API.md「接口」「没有」，docs/旧.md「一节」，外面的.md「一节」，规范见docs/深/API.md「接口」「没有二」\n',
+    'docs/history/PLAN.md': '# 旧方案\n',
+    'docs/深/API.md': '## 接口\n', 'src/a.mjs': '// PLAN.md「第一步」；API.md「接口」「没有」，docs/旧.md「一节」，外面的.md「一节」，规范见docs/深/API.md「接口」「没有二」\n',
   }), ['src/a.mjs:1 API.md「没有」', 'src/a.mjs:1 docs/旧.md「一节」', 'src/a.mjs:1 规范见docs/深/API.md「没有二」', 'web/src/a.mjs:1 AGENTS.md「没有」']);
 });
 
