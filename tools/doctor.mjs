@@ -645,7 +645,7 @@ function checkRepoHooks({ config, env, home, run, dir }) {
   }
   // 共用实现：转发找的就是这几样
   const rt = path.join(dir, 'runtime', 'git-hooks');
-  const missing = ['pre-push', 'commit-msg', 'pre-push.mjs', 'commit-msg.mjs', 'check-rules.mjs', 'config.mjs'].filter(f => !fs.existsSync(path.join(rt, f)));
+  const missing = ['pre-push', 'commit-msg', 'pre-push.mjs', 'commit-msg.mjs', 'check-rules.mjs', 'doc-refs.mjs', 'config.mjs'].filter(f => !fs.existsSync(path.join(rt, f)));
   const rtNotExec = GIT_HOOKS.filter(f => !missing.includes(f) && !(fs.statSync(path.join(rt, f)).mode & 0o111));
   // 有仓库在用转发时才是 ✗（它们的推送、提交真会被拦下）；还没有仓库用转发时只提醒，免得体检一直报 ✗ 被当成噪音（#141 审查）
   if (missing.length || rtNotExec.length)
@@ -677,7 +677,7 @@ function checkCiRefs(repos, run) {
   if (!used.length) return null;
   const name = 'CI 用的共用规则检查版本';
   const noRef = used.filter(u => !u.ref);
-  const files = ['git-hooks/check-rules.mjs', 'git-hooks/config.mjs'];
+  const files = ['git-hooks/check-rules.mjs', 'git-hooks/doc-refs.mjs', 'git-hooks/config.mjs'];
   const stale = [];
   // ref 只认完整提交号（常浩 2026-11-29 定，#141 审查 P2-08）：分支会跟着动；标签名固定，GitHub 上也能被删了重建、指到别的提交，
   // 本机比的那版就不是 CI 跑的那版。提交号不会变，不用联网核对。

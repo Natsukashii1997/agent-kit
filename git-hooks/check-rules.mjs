@@ -1,4 +1,4 @@
-// 通用规则检查（各仓库共用一份）：只查机器能判定的几条（AGENTS.md「规则」；全局坑 G-02、G-07、G-08；LESSONS「升级」行；大改动的改前改后对照；产品界面只做电脑版；规则文件的篇幅预算和新规则准入）。
+// 通用规则检查（各仓库共用一份）：只查机器能判定的几条（AGENTS.md「规则」；全局坑 G-02、G-07、G-08；LESSONS「升级」行；大改动的改前改后对照；产品界面只做电脑版；规则文件的篇幅预算和新规则准入；文档指到的文件和小节要在）。
 // 扫哪些目录、允许哪些依赖、关掉哪几条，写在被检查仓库的 scripts/hooks.json（写法见 config.mjs），不在这里改。
 // 推送前由 pre-push.mjs 调用；CI 上要跑的仓库检出 agent-kit 的固定提交后跑：node <agent-kit>/git-hooks/check-rules.mjs <仓库根目录>
 // 项目长出自己的硬规矩、且能机检的，先问是不是各仓库都适用：适用的照 RULES 的样子往下加，只一个仓库用的写进那个仓库自己的测试。
@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { CONFIG_FILE, isEntry, readConfig } from './config.mjs';
 import { UNTESTED_MIN, branchBase, gitIn, logEvent, parseDiff, untestedChanges } from './change-guard.mjs';
+import { newlyDangling } from './doc-refs.mjs';
 
 export const RULES = {
   listen: '本机服务只监听 127.0.0.1（AGENTS.md 规则）',
@@ -19,7 +20,8 @@ export const RULES = {
   untested: `没有测试保护的代码不许大改结构（改代码的机器兜底，agent-kit#210）：本分支对一个已有代码文件删改了 ${UNTESTED_MIN} 行及以上，而它在本分支第一次被改之前没有任何测试文件提到它。先单独提交一组记录现有行为的测试（测试要在改它之前的提交里），再改结构；确实没法测的（界面、外部系统），只做最小改动，并在提交正文写一行「无法测试：<路径> <原因>」，这一项转成合并前必须送另一家模型审的项`,
   budget: `规则文件有篇幅上限（AGENTS.md、CLAUDE.md 各 20,000 字节，别的文件和别的数字写在 ${CONFIG_FILE} 的 checkRules.budgets）：超了上限的文件不能再比 origin/main 上大，要加先减，把过期、重复、已由机器强制的内容删掉、合并或挪进归档文件（如 docs/history/），腾出地方再加。调高上限要常浩同意，并在 ${CONFIG_FILE} 的「说明」里写哪天同意的`,
   admission: `规则文件（AGENTS.md、CLAUDE.md 和 ${CONFIG_FILE} 的 checkRules.ruleFiles）变大时，本分支每个让它变大的提交都要在提交说明里对应一行，写明新规则靠什么强制执行：「强制：<检查、钩子或测试的名字和位置>」（写漏了，后面补一次提交写上就行）。只能靠 AI 自觉的规则默认不收，确实没法交给机器的写「强制：只靠文字，<为什么机器判不了>，<依据>」，依据是「证据：<实测记录的路径或链接>」或「常浩 YYYY-MM-DD 批」；加的不是规则（事实、导航、说明）写「强制：不适用，<加的是什么>」`,
-  nobase: '找不到本分支的起点：origin/main 存在，但和 HEAD 没有共同提交（常见于浅克隆，或远端历史被改写）。只看本分支改动的几项检查（只做电脑版、改前改后对照、篇幅预算、新规则准入、没测试保护的大改）没法执行，不能当成通过；浅克隆的先 git fetch --unshallow 再重跑',
+  docrefs: '文档指到的文件和小节要在：Markdown 链接、入口文档里反引号写的仓库路径、按标题引用的小节（AGENTS.md「某节」）。删了、搬了、改了名，把指过去的地方一起改；说的不是本仓库里的，前面写清是哪的（agent-kit `docs/x.md`、产出的 `x.md`）；说的是已经没有的，前面写「原」。只拦本分支弄断的和新写就断的，查法和不算断的见 agent-kit git-hooks/doc-refs.mjs 开头，要列全部跑：node <agent-kit>/git-hooks/doc-refs.mjs <仓库>',
+  nobase: '找不到本分支的起点：origin/main 存在，但和 HEAD 没有共同提交（常见于浅克隆，或远端历史被改写）。只看本分支改动的几项检查（只做电脑版、改前改后对照、篇幅预算、新规则准入、文档指路、没测试保护的大改）没法执行，不能当成通过；浅克隆的先 git fetch --unshallow 再重跑',
 };
 // 截取 *At 字段当日期时间显示，或把 ISO 的 T 换成空格：多半把 UTC 当成了北京时间
 const TIME = [/\b\w*(?:At|_at)\.slice\(\s*(?:0\s*,\s*1[06]|5\s*,\s*16|11\s*,\s*16)\s*\)/, /\.replace\(\s*["']T["']\s*,\s*["'] ["']\s*\)/];
@@ -524,7 +526,7 @@ export function checkRules(root, config = readConfig(root, Object.keys(RULES)).c
   }
   if (on('lessons')) checkLessons(root, hit);
   // 只看本分支改动的检查共用一个起点；没有 origin/main 跳过，有 origin/main 却找不到起点要报，不能静默当成通过
-  if (on('bigchange') || on('desktop') || on('untested') || on('budget') || on('admission')) {
+  if (on('bigchange') || on('desktop') || on('untested') || on('budget') || on('admission') || on('docrefs')) {
     const git = gitIn(root);
     const base = branchBase(git);
     if (base === undefined) hit(path.join(root, '.git'), 1, 'nobase', 'git merge-base origin/main HEAD 失败');
@@ -534,6 +536,7 @@ export function checkRules(root, config = readConfig(root, Object.keys(RULES)).c
       if (on('untested')) checkUntested(root, hit, git, base, config);
       if (on('budget')) checkBudget(root, hit, git, base, config);
       if (on('admission')) checkAdmission(root, hit, git, base, config);
+      if (on('docrefs')) checkDocRefs(root, hit, git, base);
     }
   }
   return found;
@@ -748,7 +751,12 @@ function checkAdmission(root, hit, git, base, { ruleFiles }, rev = 'HEAD') {
   hit(path.join(root, bigger[0] ?? 'AGENTS.md'), 1, 'admission', `规则文件（${bigger.join('、')}）比 origin/main 上多了 ${total - totalAt(base)} 字节，${where}，提交说明里写清的「强制：」只有 ${ok} 行${bad ? `（${bad}）` : ''}`);
 }
 
-// 推送的不是当前检出的分支时（git push origin 别的分支、git push --all），推出去的那个提交也要过篇幅预算和新规则准入：
+// 文档指路：什么算指路、怎么算断，见 doc-refs.mjs。也按已提交的那一版判断；原来就断的不拦，不然存量没清完的仓库一次都推不出去
+function checkDocRefs(root, hit, git, base, rev = 'HEAD') {
+  for (const r of newlyDangling(git, base, rev)) hit(path.join(root, r.file), r.line, 'docrefs', `${r.ref}：${r.why}`);
+}
+
+// 推送的不是当前检出的分支时（git push origin 别的分支、git push --all），推出去的那个提交也要过篇幅预算、新规则准入和文档指路：
 // 别的检查看的是工作区，管不到它（#213 审查 AK209-P1-04）。设置用当前这份；没有 origin/main、或那个提交就在 origin/main 上，跳过
 export function checkPushed(root, sha, config = readConfig(root, Object.keys(RULES)).checkRules) {
   if (!config) return [];
@@ -761,6 +769,7 @@ export function checkPushed(root, sha, config = readConfig(root, Object.keys(RUL
   else if (base) {
     if (on('budget')) checkBudget(root, hit, git, base, config, sha);
     if (on('admission')) checkAdmission(root, hit, git, base, config, sha);
+    if (on('docrefs')) checkDocRefs(root, hit, git, base, sha);
   }
   return found;
 }

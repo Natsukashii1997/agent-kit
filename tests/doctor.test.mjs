@@ -400,7 +400,7 @@ test('仓库钩子查真生效（#133）：目录不在、不能执行报 ✗，
   wf(OLD);
   const stale = ciCheck();
   assert.equal(stale.status, 'warn');
-  assert.match(stale.detail[0], /CI仓库（\.github\/workflows\/check\.yml）用 agent-kit [0-9a-f]{40}：git-hooks\/check-rules\.mjs、git-hooks\/config\.mjs 和本仓库当前的不一样.*改成 agent-kit main 当前的完整提交号/);
+  assert.match(stale.detail[0], /CI仓库（\.github\/workflows\/check\.yml）用 agent-kit [0-9a-f]{40}：git-hooks\/check-rules\.mjs、git-hooks\/doc-refs\.mjs、git-hooks\/config\.mjs 和本仓库当前的不一样.*改成 agent-kit main 当前的完整提交号/);
   oldContent = false;
   // 40 位但不是提交：tree 对象号内容比得上也报；本机找不到的报（#141 审查 P2-11）
   wf(TREE);

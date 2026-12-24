@@ -761,7 +761,7 @@ test('找不到本分支起点（origin/main 和 HEAD 不相连）：报 nobase�
   assert.deepEqual(found.map(v => v.kind), ['nobase']);
   assert.match(found[0].rule, /不能当成通过/);
   // 依赖起点的检查都关掉了，就不用找起点；nobase 自己也能关
-  write('scripts/hooks.json', JSON.stringify({ checkRules: { off: ['bigchange', 'desktop', 'untested', 'budget', 'admission'] } }));
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { off: ['bigchange', 'desktop', 'untested', 'budget', 'admission', 'docrefs'] } }));
   assert.deepEqual(only(root, 'nobase'), []);
   write('scripts/hooks.json', JSON.stringify({ checkRules: { off: ['nobase'] } }));
   assert.deepEqual(only(root, 'nobase'), []);
@@ -1180,6 +1180,87 @@ test('推的不是当前检出的分支：那个提交也查预算和准入（#2
   assert.deepEqual(pushedElsewhere(`refs/tags/t ${sha} refs/heads/from-tag ${zero}\n`, head), [sha]);
   assert.deepEqual(pushedElsewhere(`refs/heads/bloat ${sha} refs/tags/t ${zero}\nrefs/tags/t ${sha} refs/tags/t ${zero}\n`, head), []);
   assert.deepEqual(pushedElsewhere('', head), []);
+});
+
+// ---- 文档指路（#332）----  什么算指路、断没断的判定在 tests/doc-refs.test.mjs，这里只管「拦谁」
+test('文档指路：只拦本分支弄断的和新写就断的，原来就断的不拦；删文件、改标题、删整个目录都抓得到', t => {
+  const { root, write, git, commit, rebase } = ruleRepo(t);
+  const docs = () => only(root, 'docrefs');
+  write('AGENTS.md', '## 分工\n\n交接见 [OPERATIONS](docs/OPERATIONS.md)，脚本 `tools/a.mjs`，早就没了的 [旧](docs/早没了.md)\n');
+  write('docs/OPERATIONS.md', '## 交接写法\n\n照 AGENTS.md「分工」\n');
+  write('tools/a.mjs', '// 见 docs/OPERATIONS.md「交接写法」\n');
+  write('src/a.mjs', '// 见 docs/OPERATIONS.md「交接写法」\n');
+  commit('base');
+  assert.deepEqual(docs(), [], '没有 origin/main（新项目）时跳过');
+  rebase();
+  assert.deepEqual(docs(), [], '原来就断的不拦');
+  write('src/b.mjs', 'export const v = 1;\n');
+  commit('不相干的改动');
+  assert.deepEqual(docs(), []);
+  // 改了标题：指过去的两处都报
+  write('docs/OPERATIONS.md', '## 交接怎么写\n\n照 AGENTS.md「分工」\n');
+  commit('改标题');
+  assert.deepEqual(docs(), ['src/a.mjs:1 docs/OPERATIONS.md「交接写法」：docs/OPERATIONS.md 里没有这一节', 'tools/a.mjs:1 docs/OPERATIONS.md「交接写法」：docs/OPERATIONS.md 里没有这一节']);
+  assert.match(checkRules(root).find(v => v.kind === 'docrefs').rule, /一起改.*agent-kit `docs\/x\.md`.*doc-refs\.mjs/s);
+  // 整份删掉：链接断了；指着它的小节引用也要报，不能因为文件没了就认不出来
+  git('rm', '-q', 'docs/OPERATIONS.md');
+  commit('删文档');
+  assert.deepEqual(docs(), ['AGENTS.md:3 ](docs/OPERATIONS.md)：没有 docs/OPERATIONS.md', 'src/a.mjs:1 docs/OPERATIONS.md「交接写法」：没有 docs/OPERATIONS.md', 'tools/a.mjs:1 docs/OPERATIONS.md「交接写法」：没有 docs/OPERATIONS.md']);
+  // 删掉整个顶层目录：反引号路径靠顶层目录名认，目录没了也要认得出
+  write('docs/OPERATIONS.md', '## 交接写法\n\n照 AGENTS.md「分工」\n');
+  git('rm', '-q', '-r', 'tools');
+  commit('恢复文档，删 tools');
+  assert.deepEqual(docs(), ['AGENTS.md:3 `tools/a.mjs`：没有 tools/a.mjs']);
+  // 新写就断的
+  write('tools/a.mjs', 'x\n');
+  write('docs/新.md', '[a](没写对.md)，见 docs/没写对.md「一节」\n');
+  commit('新文档');
+  assert.deepEqual(docs(), ['docs/新.md:1 ](没写对.md)：没有 docs/没写对.md', 'docs/新.md:1 docs/没写对.md「一节」：没有 docs/没写对.md']);
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { off: ['docrefs'] } }));
+  assert.deepEqual(docs(), [], '可以关');
+});
+
+test('文档指路：改名的文档按原来的名字比，原来就断的不算新断；因为搬走才断的照报；新纳入检查范围的旧文档也只算原来就断', t => {
+  const { root, write, git, commit, rebase } = ruleRepo(t);
+  const docs = () => only(root, 'docrefs');
+  const body = '一段够长的正文，让 git 认得出这是改名。\n'.repeat(20);
+  write('AGENTS.md', '## 分工\n');
+  write('docs/a.md', `[邻居](b.md) [早断了](没有.md) \`docs/早没了.md\`\n${body}`);
+  write('docs/b.md', '# b\n');
+  write('docs/tasks/旧任务.md', `[也断了](没有二.md)\n${body}`);
+  commit('base');
+  rebase();
+  write('docs/sub/x.md', '# x\n');
+  git('mv', 'docs/a.md', 'docs/sub/a.md');
+  git('mv', 'docs/tasks/旧任务.md', 'docs/转正.md');
+  write('AGENTS.md', '## 分工\n\n[a](docs/sub/a.md)\n');
+  commit('搬文档，从入口链接过去');
+  git('config', 'diff.renames', 'false');
+  assert.deepEqual(docs(), ['docs/sub/a.md:1 ](b.md)：没有 docs/sub/b.md']);
+  assert.deepEqual(only(path.join(root, 'docs'), 'docrefs'), ['sub/a.md:1 ](b.md)：没有 sub/b.md'], '项目在仓库子目录里，改名照样认得');
+});
+
+test('文档指路：看已提交的，不看工作区；推的不是当前分支也查；项目在仓库子目录里时只看子目录', t => {
+  const { root, write, git, commit, rebase } = ruleRepo(t);
+  const head = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+  write('AGENTS.md', '## 分工\n');
+  write('sub/AGENTS.md', '## 页面\n');
+  commit('base');
+  rebase();
+  write('AGENTS.md', '## 分工\n\n[a](没有.md)\n');
+  assert.deepEqual(only(root, 'docrefs'), [], '没提交的不连累这次推送');
+  git('switch', '-q', '-c', 'broken');
+  write('sub/AGENTS.md', '## 页面\n\n[b](没有.md)\n');
+  commit('写断了');
+  const sha = head();
+  write('AGENTS.md', '## 分工\n');
+  assert.deepEqual(only(root, 'docrefs'), ['AGENTS.md:3 ](没有.md)：没有 没有.md', 'sub/AGENTS.md:3 ](没有.md)：没有 sub/没有.md'], '工作区改好了还没提交，照拦');
+  assert.deepEqual(only(path.join(root, 'sub'), 'docrefs'), ['AGENTS.md:3 ](没有.md)：没有 没有.md']);
+  git('checkout', '-q', '--', '.');
+  git('switch', '-q', 'main');
+  assert.deepEqual(only(root, 'docrefs'), []);
+  assert.deepEqual(checkPushed(root, sha).filter(v => v.kind === 'docrefs').map(v => `${v.file}:${v.line}`), ['AGENTS.md:3', 'sub/AGENTS.md:3']);
+  assert.deepEqual(checkPushed(root, head()), []);
 });
 
 test('设置文件有没提交的改动：直接拦，不按那份设置查（#213 审查 AK209-P1-02）', t => {
