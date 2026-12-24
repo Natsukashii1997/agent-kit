@@ -8,14 +8,14 @@
   "checkRules": {
     "budgets": {
       "LESSONS.md": 80000,
-      "AGENTS.md": 1000,
+      "AGENTS.md": 900,
       "README.md": 1900,
-      "工程流程.md": 8200,
-      "协同/审查契约.md": 4900,
+      "工程流程.md": 7900,
+      "协同/审查契约.md": 4800,
       "协同/routing.md": 1800,
       "协同/agent-profile.md": 2100,
       "协同/runs.md": 5200,
-      "docs/机器执行层.md": 3300,
+      "docs/机器执行层.md": 2700,
       "docs/子agent须知.md": 3600,
       "docs/授权分级.md": 9400,
       "docs/主线清单.md": 2400,
