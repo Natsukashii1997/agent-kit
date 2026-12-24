@@ -5,7 +5,8 @@
 //     模板里每个二级标题都要有、都要有内容。标准只在模板里，这里不另写一份。仓库没有模板的不管；
 //     模板第一行不是 Closes # 的（别人的开源仓库）只查标题，不查分支名，也不给下一步。
 //     开 PR 的分支名也在这时查：建分支时不查，30 天里 1,407 次建分支有 10% 不合命名，多数是验证用的临时分支。
-//   PostToolUse：PR 开成了，把接下来的几步给 AI：审查、改动清单、交合并、装机，和哪些要先问常浩。
+//   PostToolUse：PR 开成了，把接下来的几步给主会话：审查、改动清单、交合并、装机，和哪些要先问常浩。
+//     子 agent 开的 PR 不给：合并和装机由派它的会话决定。
 // 正文写在变量里、别的脚本里，读不到的不拦。出任何错都放行（退出 0），原因写到 stderr。
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -121,7 +122,7 @@ export function check(d) {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `PR 正文没写全：${problems.join('；')}。照 ${template.file} 补齐再开。正文是所有者事后了解这次改动的入口，一分钟能读完，长日志放链接。${branch ? `另外，${branch}` : ''}` } };
 }
 
-export const nextSteps = (repo, pr) => `PR 开好了：${repo}#${pr}。接着往下做，不用再问：
+export const nextSteps = (repo, pr) => `PR 开好了：${repo}#${pr}。这次任务写明只让开 PR、不让合并或装机的，到这里为止。其余的接着往下做，不用再问：
 1. 派没参与写代码的子 agent 审查。看什么、怎么收尾由审查闸写进简报，未决 P0/P1 清零就停。
 2. 有代码或测试改动的，提交推完后跑 node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs pr 写改动清单；等 CI 全过。
 3. 交合并：/usr/bin/python3 ~/.hermes/scripts/merge_act.py auto ${repo}#${pr}@<完整 HEAD>，照它的输出办；说结果不明的不重试，原样告诉常浩。
@@ -129,6 +130,7 @@ export const nextSteps = (repo, pr) => `PR 开好了：${repo}#${pr}。接着往
 先停下请常浩回「合并」的：这个改动、合并或装机之后会自动发生的事里，有删数据、停服、花钱、给别人发消息、新建或轮换密钥、改权限（含转公开）、写真实业务数据；或者还有等他定的事。`;
 
 export function after(d) {
+  if (d.agent_id) return null;
   const cmd = prCommand(d.tool_input?.command || '', d.cwd);
   const said = typeof d.tool_response === 'string' ? d.tool_response : `${d.tool_response?.stdout || ''}\n${d.tool_response?.stderr || ''}`;
   const url = cmd?.action === 'create' && said.match(/github\.com\/[\w.-]+\/([\w.-]+)\/pull\/(\d+)/);

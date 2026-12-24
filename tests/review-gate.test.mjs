@@ -57,7 +57,7 @@ test('第 1 轮：简报原文保留，后面写进基线范围和收尾格式�
   const { agent, rows } = setup(t);
   const out = agent(brief);
   assert.ok(prompt(out).startsWith(brief));
-  assert.match(prompt(out), /〔审查闸 rg-[0-9a-f]{8} 第 1 轮〕基线/);
+  assert.match(prompt(out), /〔审查闸 rg-[0-9a-f]{8} 第 1 轮 #[0-9a-f]{4}〕基线/);
   assert.match(prompt(out), /未决：P0 <条数>，P1 <条数>/);
   assert.equal(out.hookSpecificOutput.permissionDecision, undefined, '改写简报不能顺带跳过权限确认');
   assert.equal(out.hookSpecificOutput.updatedInput.subagent_type, 'general-purpose', '别的参数原样带回');
@@ -70,9 +70,9 @@ test('未决清零：同一个审查方、新派的审查方都不放行；写�
   assert.equal(stop('a1', prompt(agent(brief)), PASS), null);
   assert.match(denied(send('a1', '第 2 轮复审：P2-01、P2-03 都改了，请核对。受审提交 1234abc')), /第 1 轮未决 P0 0、P1 0，已经收口/);
   assert.match(denied(agent('请复审 PR #12 的返修，只读。受审提交 1234abc')), /不再送审/);
-  assert.match(denied(agent('请复审这个分支的返修，只读，看 git diff main...HEAD')), /不再送审/, '不写 PR 号，按分支也认得出');
+  assert.match(denied(agent('请复审这个分支的返修，只读，看 git diff main...HEAD')), /通过之后又改了 P0\/P1 那几处，或者夹进了别的提交的，也这样写/, '不写 PR 号，按分支也认得出；契约第 4 节要重审的给出路');
   const next = agent('新范围：issue #15 加导出\n请审查 PR #12 新增的导出代码，只读。受审提交 1234abc');
-  assert.match(prompt(next), /第 2 轮〕基线/);
+  assert.match(prompt(next), /第 2 轮 #[0-9a-f]{4}〕基线/);
   assert.deepEqual(rows().filter(r => r.ev === 'deny').map(r => r.why), ['cleared', 'cleared', 'cleared']);
 });
 
@@ -80,7 +80,7 @@ test('还有未决 P1：下一轮收窄成复核，点名未决编号，盖过�
   const { agent, send, stop } = setup(t);
   stop('a1', prompt(agent(brief)), BACK);
   const msg = send('a1', '第 2 轮复审，受审提交 1234abc。再独立找新问题，P2 也逐条核对。').hookSpecificOutput.updatedInput.message;
-  assert.match(msg, /第 2 轮〕复核/);
+  assert.match(msg, /第 2 轮 #[0-9a-f]{4}〕复核/);
   assert.match(msg, /上一轮未决的 P1-01、P1-02 修得对不对/);
   assert.match(msg, /不重新全面扫描.*不因为 P2\/P3 要求返修.*按这一条收窄/s);
   assert.match(msg, /冲突时以这一段为准/);
@@ -97,17 +97,17 @@ test('审查方没按格式收尾、或几行自相矛盾：打回一次，要�
   assert.match(stop('a1', b, tail(0, 3, '返修', '只修 P1-01')).reason, /点名了 1 条 P0\/P1，未决写的是 3 条/);
   assert.equal(stop('a1', b, '还是没写', true), null);
   assert.equal(rows().at(-1).ev, 'unread');
-  assert.match(prompt(agent('请复审 PR #12，只读，受审提交 1234abc')), /第 1 轮〕基线/, '没有结论就还算这一轮，不拦');
+  assert.match(prompt(agent('请复审 PR #12，只读，受审提交 1234abc')), /第 1 轮 #[0-9a-f]{4}〕基线/, '没有结论就还算这一轮，不拦');
 });
 
 test('同一轮并行两个审查方：未决取并集，有一家报 P1 就不算清零', t => {
   const { agent, stop } = setup(t);
   const [a, b] = [prompt(agent(brief)), prompt(agent(brief))];
   assert.equal(a.match(/rg-[0-9a-f]{8}/)[0], b.match(/rg-[0-9a-f]{8}/)[0], '落在同一条链上');
-  assert.match(b, /第 1 轮〕基线/);
+  assert.match(b, /第 1 轮 #[0-9a-f]{4}〕基线/);
   stop('a1', a, BACK);
   stop('a2', b, PASS);
-  assert.match(prompt(agent('请复审 PR #12，只读，受审提交 1234abc')), /第 2 轮〕复核/);
+  assert.match(prompt(agent('请复审 PR #12，只读，受审提交 1234abc')), /第 2 轮 #[0-9a-f]{4}〕复核/);
 });
 
 test('一家清零后换另一家模型审同一版，不算重复送审；同一家再审照拦', t => {
@@ -126,7 +126,7 @@ test('到轮数上限还有未决：不放行，交常浩定；上限读驿窗�
   for (let n = 2; n <= 3; n++) {
     stop('a1', b, BACK);
     b = send('a1', `第 ${n} 轮复审，受审提交 1234abc`).hookSpecificOutput.updatedInput.message;
-    assert.match(b, new RegExp(`第 ${n} 轮〕复核`));
+    assert.match(b, new RegExp(`第 ${n} 轮 #[0-9a-f]{4}〕复核`));
   }
   stop('a1', b, BACK);
   assert.match(denied(send('a1', '第 4 轮复审，受审提交 1234abc')), /3 轮上限，还有未决的 P1-01、P1-02。停下来交常浩定/);
@@ -154,7 +154,7 @@ test('简报以「先读 …/子agent须知.md」开头，不会把仓库认成�
   execFileSync('git', ['-C', path.join(tmp, 'kit'), 'init', '-q']);
   fs.writeFileSync(path.join(kit, '子agent须知.md'), 'x');
   agent(`先读 ${kit}/子agent须知.md。\n审查代码改动，只读，不改文件。工作区：${repo}，PR #12，git diff main...HEAD`);
-  assert.deepEqual(rows()[0].keys, ['pr:demo#12', 'branch:demo:claude/1-demo']);
+  assert.deepEqual(rows()[0].keys, ['branch:demo:claude/1-demo', 'pr:demo#12']);
 });
 
 test('重发时不叠加程序加的那一段；简报自己引用了记号，后面的正文一个字不丢', t => {
@@ -162,7 +162,7 @@ test('重发时不叠加程序加的那一段；简报自己引用了记号，�
   const once = prompt(agent(brief));
   const twice = prompt(agent(once));
   assert.equal(twice.match(/这一段由程序加上/g).length, 1);
-  const quoted = '上一轮是〔审查闸 rg-0123abcd 第 1 轮〕，结论附后。\n请审查 PR #12 的代码，只读。受审提交 c08aa05。\n重点看：并发写。';
+  const quoted = '上一轮是〔审查闸 rg-0123abcd 第 1 轮 #0a1b〕，结论附后。\n请审查 PR #12 的代码，只读。受审提交 c08aa05。\n重点看：并发写。';
   assert.ok(prompt(agent(quoted)).startsWith(quoted));
 });
 
@@ -170,7 +170,7 @@ test('账本坏行、读不到审查记录、开了关闭开关，都放行', t 
   const { tmp, state, agent, run } = setup(t);
   fs.mkdirSync(path.join(state, 'review-gate'), { recursive: true });
   fs.writeFileSync(path.join(state, 'review-gate', 'log.jsonl'), '{坏的\n\nnull\n{"ev":"send"}\n');
-  assert.match(prompt(agent(brief)), /第 1 轮〕基线/);
+  assert.match(prompt(agent(brief)), /第 1 轮 #[0-9a-f]{4}〕基线/);
   assert.equal(run({ hook_event_name: 'SubagentStop', agent_id: 'x', agent_transcript_path: path.join(tmp, '没有'), last_assistant_message: '' }), null);
   fs.writeFileSync(path.join(state, 'review-gate.off'), '');
   assert.equal(agent(brief), null);
@@ -205,15 +205,17 @@ test('认审查和读结论的几处边界', () => {
 // ———— 第 1 轮独立审查提出的 P1（#326），一条一个 ————
 
 test('并行两位，一位通过、另一位没交结论就断了：不算收口，补派放行、仍是这一轮；补派的也通过才收口', t => {
-  const { agent, stop, later } = setup(t);
-  const [a] = [prompt(agent(brief)), prompt(agent(brief))];
-  stop('a1', a, PASS);
-  later(10);
-  const again = agent(brief);
-  assert.equal(denied(again), null, '另一位的结论还没回来，不能当成已经收口');
-  assert.match(prompt(again), /第 1 轮 #[0-9a-f]{4}〕基线/);
-  stop('a3', prompt(again), PASS);
-  assert.match(denied(agent(brief)), /已经收口/, '补派的顶替断掉的那位，不再等它');
+  for (const alive of [0, 1]) {
+    const { agent, stop, later } = setup(t);
+    const both = [prompt(agent(brief)), prompt(agent(brief))];
+    stop('a1', both[alive], PASS);
+    later(10);
+    const again = agent(brief);
+    assert.equal(denied(again), null, `第 ${alive ? 1 : 2} 位的结论还没回来，不能当成已经收口`);
+    assert.match(prompt(again), /第 1 轮 #[0-9a-f]{4}〕基线/);
+    stop('a3', prompt(again), PASS);
+    assert.match(denied(agent(brief)), /已经收口/, '补派的顶替断掉的那位，不再等它');
+  }
 });
 
 test('上一轮的审查方晚到的结论不丢：它报的 P1 并进下一轮要核的清单，在那之前不算收口', t => {
@@ -248,13 +250,16 @@ test('这一轮的审查方断了重派，要核的未决编号照样带上', t 
 });
 
 test('简报顺带提到别的 PR，不会并到那个 PR 的审查链上；分支认得出时以分支为准', t => {
-  const { agent, stop, rows, worktree } = setup(t);
+  const { agent, stop, rows, worktree, repo, git } = setup(t);
   stop('a1', prompt(agent('请审查 PR #325 的改动，只读，看 git diff main...HEAD')), PASS);
   const other = worktree('w2', 'claude/2-next');
   const out = agent(`请审查 ${other} 的代码改动，只读。上一个 PR #325 不在这次范围内。受审提交 1234abc`);
   assert.equal(denied(out), null);
   assert.match(prompt(out), /第 1 轮 #[0-9a-f]{4}〕基线/);
   assert.ok(!rows().at(-1).keys.some(k => k.includes('325')), '不在范围内的 PR 不能记成这条链的编号');
+  git('checkout', '-q', 'main');
+  agent(`主目录 ${repo} 别碰。请审查 ${other} 的代码改动，只读，受审提交 1234abc`);
+  assert.deepEqual(rows().at(-1).keys, ['branch:demo:claude/2-next'], '先写到的主目录在 main 上，要认后面那个工作分支');
 });
 
 test('在同一个目录里轮流审几个 PR：各是各的链，一个收口不挡另一个', t => {
@@ -285,7 +290,7 @@ test('追问已经交了结论的审查方：不改写、不拦、不催格式�
   assert.equal(rows().filter(r => r.ev === 'format').length, 0);
   stop('a1', [a, ask], tail(0, 0, '通过', '不再送审；P2/P3 写进 PR 遗留栏'));
   assert.match(denied(agent('请复审 PR #12，只读，受审提交 1234abc')), /已经收口/, '复现不出来、改判成通过的，按改判算');
-  assert.equal(send('a1', '审查意见里 P2-03 说的是哪个文件？'), null, '收口之后也能追问');
+  for (const m of ['审查意见里 P2-03 说的是哪个文件？', 'P2 不用再审，只告诉我 P2-03 是哪个文件', '请重新审视一下 P1-02 的级别，还是 P1 吗']) assert.equal(send('a1', m), null, `收口之后也能追问：${m}`);
 });
 
 test('给审查方的消息，真的是又一轮的都认得出：点了新提交号、写了下一轮、请它再审', t => {
