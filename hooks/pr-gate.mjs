@@ -2,7 +2,8 @@
 // PR 正文检查和开 PR 之后的步骤（agent-kit#326）。只在命令里真有 gh pr 时启动（设置里的 if 条件）。
 // 来由：近 30 天合并的 409 个 PR，73 个正文第一行不是 `Closes #`，75 个没有「测试」一栏；规则写在《工程流程》里，那份文档读完整的会话不到 5%。
 //   PreToolUse：gh pr create、改正文的 gh pr edit，正文按仓库自己的 PR 模板核对：模板第一行是 Closes # 的要写真实的 issue 号，
-//     模板里每个二级标题都要有、都要有内容。标准只在模板里，这里不另写一份。仓库没有模板的不管。
+//     模板里每个二级标题都要有、都要有内容。标准只在模板里，这里不另写一份。仓库没有模板的不管；
+//     模板第一行不是 Closes # 的（别人的开源仓库）只查标题，不查分支名，也不给下一步。
 //     开 PR 的分支名也在这时查：建分支时不查，30 天里 1,407 次建分支有 10% 不合命名，多数是验证用的临时分支。
 //   PostToolUse：PR 开成了，把接下来的几步给 AI：审查、改动清单、交合并、装机，和哪些要先问常浩。
 // 正文写在变量里、别的脚本里，读不到的不拦。出任何错都放行（退出 0），原因写到 stderr。
@@ -63,6 +64,7 @@ export function prCommand(command, cwd = process.cwd()) {
 }
 
 const bare = s => s.replace(/<!--[\s\S]*?-->/g, '').trim();
+const first = s => bare(s).split('\n').find(l => l.trim())?.trim() || '';
 // 二级标题 → 内容（去掉注释）
 function sections(text) {
   const out = new Map();
@@ -79,7 +81,6 @@ const stem = h => h.replace(/[（(].*$/, '').split(/[\/、与和｜|]/)[0].repla
 
 export function bodyProblems(body, template) {
   const out = [];
-  const first = s => bare(s).split('\n').find(l => l.trim())?.trim() || '';
   if (/^Closes #/i.test(first(template)) && !/^Closes\s+(?:[\w.-]+\/[\w.-]+)?#\d+/i.test(first(body))) out.push('第一行要写「Closes #<真实的 issue 号>」（没有 issue 先开一张；一张 issue 分几个 PR 做的，给拆出去的部分各开一张）');
   const have = sections(body);
   for (const h of sections(template).keys()) {
@@ -101,8 +102,9 @@ export function templateOf(dir) {
 }
 
 const BRANCH = /^(?:claude|codex|hermes|agent|paios)\//;
-export function branchProblem(cmd) {
-  if (cmd.action !== 'create') return null;
+const ours = template => /^Closes #/i.test(first(template.text));
+export function branchProblem(cmd, template) {
+  if (cmd.action !== 'create' || !ours(template)) return null;
   const name = cmd.head?.replace(/^[^:]*:/, '') || quiet(() => execFileSync('git', ['-C', cmd.dir, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim());
   if (!name || name === 'HEAD' || /\$/.test(name) || BRANCH.test(name)) return null;
   return `分支名 ${name} 要改成 claude/<issue号>-<短名>（Codex 用 codex/，Hermes 用 hermes/）：git branch -m <新名>，git push -u origin <新名>`;
@@ -113,7 +115,7 @@ export function check(d) {
   if (!cmd || (cmd.action === 'edit' && !cmd.given)) return null;
   const template = templateOf(cmd.dir);
   if (!template) return null;
-  const branch = branchProblem(cmd);
+  const branch = branchProblem(cmd, template);
   const problems = !cmd.given ? ['没给正文'] : cmd.body === null ? [] : bodyProblems(cmd.body, template.text);
   if (!problems.length) return branch ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: branch } } : null;
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `PR 正文没写全：${problems.join('；')}。照 ${template.file} 补齐再开。正文是所有者事后了解这次改动的入口，一分钟能读完，长日志放链接。${branch ? `另外，${branch}` : ''}` } };
@@ -130,7 +132,8 @@ export function after(d) {
   const cmd = prCommand(d.tool_input?.command || '', d.cwd);
   const said = typeof d.tool_response === 'string' ? d.tool_response : `${d.tool_response?.stdout || ''}\n${d.tool_response?.stderr || ''}`;
   const url = cmd?.action === 'create' && said.match(/github\.com\/[\w.-]+\/([\w.-]+)\/pull\/(\d+)/);
-  return url ? { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: nextSteps(url[1], url[2]) } } : null;
+  const template = url && templateOf(cmd.dir);
+  return template && ours(template) ? { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: nextSteps(url[1], url[2]) } } : null;
 }
 
 export const run = d => (d?.tool_name !== 'Bash' ? null : d.hook_event_name === 'PostToolUse' ? after(d) : check(d));

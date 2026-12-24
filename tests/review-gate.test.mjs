@@ -129,6 +129,8 @@ test('不是派代码审查的一概不碰', t => {
     ['查资料', '找出 tools/ 下谁调用了 readLog，只读，看 git log'],
     ['独立评审落地方案', '请独立评审这份方案，只读，不改文件。背景见 PR #12'],
     ['修第 1 轮审查意见', '按审查意见返修 PR #12 的代码，改完提交，受审提交 1234abc'],
+    ['批 1：三项改动', '在仓库里完成已批准的改动，产出一个 PR，审查通过后再合并。只动点名的代码，不改文件名。基线 git diff main...HEAD'],
+    ['任务二证据收集', '为全面审查收集证据，只读，不改文件。看 git log 和 PR #12 的代码'],
     ['核对数据', '复核 /tmp/9915ba14-1b87-476c/a.csv 里 20261222 那天的数，只读不改文件'],
   ]) assert.equal(agent(p, { description }), null, description);
   assert.equal(send('local_abc', '请安排审查 PR #12，受审提交 1234abc'), null, '发给别的会话的消息');
@@ -144,6 +146,15 @@ test('简报以「先读 …/子agent须知.md」开头，不会把仓库认成�
   fs.writeFileSync(path.join(kit, '子agent须知.md'), 'x');
   agent(`先读 ${kit}/子agent须知.md。\n审查代码改动，只读，不改文件。工作区：${repo}，PR #12，git diff main...HEAD`);
   assert.deepEqual(rows()[0].keys, ['pr:demo#12', 'branch:demo:claude/1-demo']);
+});
+
+test('重发时不叠加程序加的那一段；简报自己引用了记号，后面的正文一个字不丢', t => {
+  const { agent } = setup(t);
+  const once = prompt(agent(brief));
+  const twice = prompt(agent(once));
+  assert.equal(twice.match(/这一段由程序加上/g).length, 1);
+  const quoted = '上一轮是〔审查闸 rg-0123abcd 第 1 轮〕，结论附后。\n请审查 PR #12 的代码，只读。受审提交 c08aa05。\n重点看：并发写。';
+  assert.ok(prompt(agent(quoted)).startsWith(quoted));
 });
 
 test('账本坏行、读不到审查记录、开了关闭开关，都放行', t => {
@@ -174,6 +185,7 @@ test('照真实那次的走势重放：清零之后没有新要求的复审都�
 
 test('认审查和读结论的几处边界', () => {
   assert.ok(isReviewDispatch({ title: 'Review PR', body: 'Review the change. Read-only: do not edit files. git diff main...HEAD' }));
+  assert.ok(isReviewDispatch({ title: '独立复查插件改动', body: '请对一处改动做一次只读的代码审查，看 git diff' }));
   assert.ok(!isReviewDispatch({ title: '独立代码审查', body: '审查代码，只读，不改文件' }), '没有版本可对');
   assert.ok(isFollowUp('第 3 轮复审：只看差异'));
   assert.ok(!isFollowUp('把 P2-03 的复现脚本发我'));

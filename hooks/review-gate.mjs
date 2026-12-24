@@ -25,7 +25,9 @@ const EXITS = ['通过', '返修', '证据不足暂停', '决策升级'];
 const MARK = /〔审查闸 (rg-[0-9a-f]{8}) 第 (\d+) 轮〕/g;
 
 // ———— 认审查 ————
-const REVIEW = /审查|复审|复核|评审|终审|\breview(?:er|ing)?\b/i;
+const REVIEW = /审查|复审|复核|复查|评审|终审|\breview(?:er|ing)?\b/i;
+// 标题没写审查时，开头要明说这次就是来审的；只是提到「审查通过之后」「为全面审查收集证据」的不算
+const ROLE = /(?:你是|作为|担任)[^。\n]{0,24}(?:审查|评审|复核|审核)|(?:请|做)[^。\n]{0,40}(?:代码审查|审查|复审|复核|复查|评审)|\breview (?:the|this|a|an)\b/i;
 const CODE = /代码|\bdiff\b|\bPR\b|提交|commit|分支|改动|返修/i;
 // 审的是方案、报告、文案，不是代码：P0/P1 和提交号对它们没有意义
 const DOC = /方案|设计稿|文档|报告|文案|清单|教材|课件|规划|需求|计划/;
@@ -38,7 +40,7 @@ const READONLY = /只读|不(?:要|许|得|能|准)?(?:改|修改|动)(?:任何|
 export function isReviewDispatch({ title = '', body = '' }) {
   const head = `${title}\n${body.slice(0, 300)}`;
   if (DOC.test(title) && !CODE.test(title)) return false;
-  return REVIEW.test(head) && CODE.test(head) && (SHA.test(body) || ANCHOR.test(body)) && READONLY.test(body);
+  return (REVIEW.test(title) || ROLE.test(body.slice(0, 300))) && CODE.test(head) && (SHA.test(body) || ANCHOR.test(body)) && READONLY.test(body);
 }
 // 给已经审过这条链的子 agent 追加的消息：说到审查，并且给了版本或轮次。发给别的会话、别的子 agent 的不看
 export const isFollowUp = body => REVIEW.test(body.slice(0, 300)) && (SHA.test(body) || ANCHOR.test(body) || /第\s*\S{1,3}\s*轮/.test(body));
@@ -154,7 +156,8 @@ export function scopeText({ chain, n, mode, open = [], from = '', head = '' }) {
 const SCOPE = /^[\s>*-]*新范围[：:]\s*(\S.{3,})$/m;
 // 哪一家在审。一家审过、清零了，换另一家再审是流程要求的，不算重复送审
 export const familyOf = input => (/^codex\b/i.test(input.subagent_type || '') || /\b(?:codex|chatgpt|gpt|gemini)\b/i.test(`${input.description || ''}\n${String(input.prompt || '').slice(0, 200)}`) ? 'other' : 'claude');
-const strip = body => body.replace(/\n*〔审查闸 rg-[0-9a-f]{8} 第 \d+ 轮〕[\s\S]*$/, '');
+// 重发时去掉上次由程序加的那一段。只认完整的开头：简报里引用一下记号的，后面的正文不能跟着丢
+const strip = body => body.replace(/\n*〔审查闸 rg-[0-9a-f]{8} 第 \d+ 轮〕(?:基线|复核)。这一段由程序加上[\s\S]*$/, '');
 
 // 派审查之前。返回钩子输出；不归这里管的返回 null
 export function dispatch(d, { dir, home, now = Date.now() } = {}) {

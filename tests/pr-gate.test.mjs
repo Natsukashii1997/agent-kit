@@ -88,6 +88,14 @@ test('开 PR 时查分支名：不合命名的给出改名办法；写了 --head
   assert.equal(run('gh pr edit 3 -F ok.md'), null);
 });
 
+test('别人的仓库（模板不要求 Closes）：不管分支名，不给下一步，模板要求的标题照查', t => {
+  const { dir, run } = setup(t, '## Summary\n\n## Test plan\n');
+  execFileSync('git', ['-C', dir, 'checkout', '-q', '-b', 'fix-typo']);
+  assert.equal(run('gh pr create -t x -b "## Summary\nx\n\n## Test plan\ny"'), null);
+  assert.match(run('gh pr create -t x -b "## Summary\nx"').permissionDecisionReason, /缺「## Test plan」一栏/);
+  assert.equal(run('gh pr create -t x -b y', { hook_event_name: 'PostToolUse', tool_response: { stdout: 'https://github.com/other/lib/pull/7' } }), null);
+});
+
 test('命令拆解：带空格的标题、短参数、等号写法不会把别的参数当正文', () => {
   assert.deepEqual(prCommand('gh pr create -t "加 -b 参数" -H x -b "正文"', '/').body, '正文');
   assert.equal(prCommand('GH_TOKEN=x gh pr create --title=a --body=b', '/').body, 'b');
