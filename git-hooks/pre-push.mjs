@@ -97,7 +97,7 @@ async function main() {
   if (config.checkRules) {
     console.error(`[pre-push] 规则检查：agent-kit git-hooks/check-rules.mjs（本仓库设置见 ${CONFIG_FILE}）`);
     const found = checkRules(root, config.checkRules);
-    // 推的不是当前检出的分支：那个提交另查篇幅预算和新规则准入
+    // 推的不是当前检出的分支：那个提交另查篇幅预算、新规则准入和文档指路
     for (const sha of pushedElsewhere(pushed, git('rev-parse', 'HEAD'))) found.push(...checkPushed(root, sha, config.checkRules).map(v => ({ ...v, text: `（推送的提交 ${sha.slice(0, 7)}）${v.text}` })));
     for (const v of found) console.error(`${v.file}:${v.line}  ${v.text}\n  ↳ ${v.rule}`);
     if (found.length) {

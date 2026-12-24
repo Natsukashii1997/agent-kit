@@ -1237,6 +1237,7 @@ test('文档指路：改名的文档按原来的名字比，原来就断的不�
   commit('搬文档，从入口链接过去');
   git('config', 'diff.renames', 'false');
   assert.deepEqual(docs(), ['docs/sub/a.md:1 ](b.md)：没有 docs/sub/b.md']);
+  assert.deepEqual(only(path.join(root, 'docs'), 'docrefs'), ['sub/a.md:1 ](b.md)：没有 sub/b.md'], '项目在仓库子目录里，改名照样认得');
 });
 
 test('文档指路：看已提交的，不看工作区；推的不是当前分支也查；项目在仓库子目录里时只看子目录', t => {
@@ -1258,7 +1259,7 @@ test('文档指路：看已提交的，不看工作区；推的不是当前分�
   git('checkout', '-q', '--', '.');
   git('switch', '-q', 'main');
   assert.deepEqual(only(root, 'docrefs'), []);
-  assert.deepEqual(checkPushed(root, sha).map(v => `${v.file}:${v.line} ${v.kind}`), ['AGENTS.md:3 docrefs', 'sub/AGENTS.md:3 docrefs']);
+  assert.deepEqual(checkPushed(root, sha).filter(v => v.kind === 'docrefs').map(v => `${v.file}:${v.line}`), ['AGENTS.md:3', 'sub/AGENTS.md:3']);
   assert.deepEqual(checkPushed(root, head()), []);
 });
 

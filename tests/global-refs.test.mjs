@@ -8,11 +8,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { RECORD } from '../git-hooks/doc-refs.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// 历史记录、提案、交接、登记表、来由写的是当时的章节，不查。
-const SKIP = /^(docs\/(history|proposals|research|thinking-review|reviews)\/|CURRENT\.md$|docs\/DECIDED\.md$|global\/来由\.md$|.*CHANGELOG\.md$)/;
+// 历史记录、提案、交接、登记表、来由写的是当时的章节，不查；哪些算记录和各仓库共用的文档指路检查是同一份。根目录 LESSONS.md 是现行的全局经验卡，照查。
+const skip = f => RECORD.test(f) && f !== 'LESSONS.md';
 const REF = /(原)?(?:全局(?:规则|指令)?的?\s*第\s*(\d+)\s*节|全局(?:规则|指令)的?\s*「([^」]{2,30})」|CLAUDE\.md`?\s*第\s*(\d+)\s*节)/g;
 
 function headings(text) {
@@ -61,7 +62,7 @@ test('认得出指向已删章节的三种写法，现有章节和写明「原�
 
 test('本仓库现行文件里引用的全局规则章节都存在', () => {
   const files = execFileSync('git', ['ls-files', '-z'], { cwd: KIT, encoding: 'utf8' })
-    .split('\0').filter(f => /\.(md|mjs|js|py|json|sh)$/.test(f) && !SKIP.test(f) && f !== 'tests/global-refs.test.mjs');
+    .split('\0').filter(f => /\.(md|mjs|js|py|json|sh)$/.test(f) && !skip(f) && f !== 'tests/global-refs.test.mjs');
   const bad = files.flatMap(f => staleRefs(read(f), VALID).map(r => `${f}:${r.line} ${r.ref}`));
   assert.deepEqual(bad, [], '这些地方指向的全局规则章节已经不在了：改成现在的出处，或写成「原全局规则……」的历史说明');
 });
