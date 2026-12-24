@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runDoctor } from '../tools/doctor.mjs';
-import { build, summarizeHits } from '../tools/weekly-review.mjs';
+import { build, summarizeHits, summarizeReviewGate } from '../tools/weekly-review.mjs';
 
 // 整份材料的第 9 节默认读本机会话记录（很大，CI 上也没有）：测试一律指到空目录，要测这一节的自己传 sessionsRoot
 process.env.AGENT_KIT_SESSIONS_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-sessions-'));
@@ -522,4 +522,25 @@ test('改坏率：回滚和「修复改的是别人重写过的旧代码」都�
   const text = summarizeBreakage(work, now, { git: run, dir: state }).join('\n');
   assert.match(text, /1 个仓库的 main：改动了已有代码的提交 5 次；回滚 1 次，事后修复改坏已有功能 1 次，改坏率 40\.0%/);
   assert.match(text, /- shop 修复 `[0-9a-f]{7}`「fix: a 算错了」改的是 `[0-9a-f]{7}`「refactor: 重写 a」重写过的旧代码/);
+});
+
+test('审查闸一节：派了几轮、拦了几次、写「新范围」几次；没有记录照实说，7 天以前的不算', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-weekly-gate-'));
+  const now = Date.parse('2026-12-24T00:00:00Z');
+  try {
+    assert.deepEqual(summarizeReviewGate(dir, now), ['没有记录。']);
+    fs.mkdirSync(path.join(dir, 'review-gate'));
+    const at = days => new Date(now - days * 864e5).toISOString();
+    fs.writeFileSync(path.join(dir, 'review-gate', 'log.jsonl'), [
+      { t: at(9), chain: 'rg-old', ev: 'send', n: 6 },
+      { t: at(2), chain: 'rg-a', ev: 'send', n: 1 }, { t: at(2), chain: 'rg-a', ev: 'send', n: 1 }, { t: at(2), chain: 'rg-a', ev: 'format', n: 1 },
+      { t: at(1), chain: 'rg-a', ev: 'deny', why: 'cleared', n: 1 }, { t: at(1), chain: 'rg-a', ev: 'send', n: 2, scope: true }, { t: at(1), chain: 'rg-b', ev: 'deny', why: 'limit', n: 10 },
+    ].map(e => JSON.stringify(e)).join('\n'));
+    const text = summarizeReviewGate(dir, now).join('\n');
+    assert.match(text, /2 条审查链，派了 2 轮，最长的一条到第 2 轮/);
+    assert.match(text, /拦下 1 次清零之后的复审，1 次到上限；打回 1 次/);
+    assert.match(text, /写「新范围」重新开审 1 次/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

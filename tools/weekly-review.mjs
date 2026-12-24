@@ -14,6 +14,7 @@
 //      只靠文字的规则。数据和口径在 tools/bloat.mjs，这里只是把它列进每周汇总和 --json 的 cleanup，不删任何东西。
 //   9. 卡在常浩那里（#211）：近 7 个整天会话停下等他的次数、等了多久、为什么等、他回的是不是推荐（tools/owner-wait.mjs）。
 //      会话记录目录默认 ~/.claude/projects，可用 AGENT_KIT_SESSIONS_ROOT 覆盖。
+//   10. 审查闸（#326）：近 7 天派了几轮审查、拦了几次、写「新范围」放行几次（hooks/review-gate.mjs 的账本）。
 // 会话复盘本身用 my-skills 的 session-retro（my-skills#28），这里不重复做。
 // 它只汇总、不下结论，也不写任何规则；「哪条该升级、哪个是新坑」由每周整理的人来判断，照 LESSONS「只出提案」。
 // 自己不带调度。第 3、4 节另有机器可读输出 --json（#80）：数字分身每周提案收口（digital-twin proposal_digest.py）
@@ -26,6 +27,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isEntry, stateDir } from '../hooks/lib/common.mjs';
+import { readLog as readGateLog } from '../hooks/review-gate.mjs';
 import { parseLessons, LESSONS_FILE } from '../hooks/lessons-remind.mjs';
 import { cleanupItems, formatCleanup, measure } from './bloat.mjs';
 import { formatReport, runDoctor, summarizeLessonHits } from './doctor.mjs';
@@ -447,6 +449,20 @@ function globalLessons(text = fs.readFileSync(LESSONS_FILE, 'utf8')) {
 //   cleanup：建议删除或合并的（#209），每项 { kind, target, why, undo }。这是新加的字段，原有字段没动，所以 schema 没加一：
 //   消费方按 schema 等于 1 认，加一会让它整段不认；它要用 cleanup 时两边再一起改。
 // 只读：不跑自检、不写文件。
+// 审查闸（#326）：近 7 天派了多少轮、拦了多少次、写「新范围」放行多少次。后者是留的口子，用得多就要去看是不是在绕
+export function summarizeReviewGate(dir, now, days = 7) {
+  const rows = readGateLog(dir, now).filter(e => now - Date.parse(e.t) < days * 864e5);
+  if (!rows.length) return ['没有记录。'];
+  const n = f => rows.filter(f).length;
+  const rounds = new Set(rows.filter(e => e.ev === 'send').map(e => `${e.chain}|${e.n}`));
+  const longest = Math.max(0, ...rows.filter(e => e.ev === 'send').map(e => e.n));
+  return [
+    `- ${new Set(rows.map(e => e.chain)).size} 条审查链，派了 ${rounds.size} 轮，最长的一条到第 ${longest} 轮。`,
+    `- 拦下 ${n(e => e.ev === 'deny' && e.why === 'cleared')} 次清零之后的复审，${n(e => e.ev === 'deny' && e.why === 'limit')} 次到上限；打回 ${n(e => e.ev === 'format')} 次没写全的结论，${n(e => e.ev === 'unread')} 次打回后仍读不出。`,
+    `- 写「新范围」重新开审 ${n(e => e.ev === 'send' && e.scope)} 次。`,
+  ];
+}
+
 export function buildJson({ now = Date.now(), workRoot = defaultWorkRoot(), lessonsText, home = os.homedir(), dir = stateDir() } = {}) {
   const { titles, levels, statuses, merged } = globalLessons(lessonsText);
   const files = projectFiles(workRoot);
@@ -491,6 +507,7 @@ export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWo
   const scan = collectWaits({ root: sessionsRoot, win });
   const waits = formatWaits(summarizeWaits(scan.events, win, now, scan)).split('\n').slice(2);
   lines.push('## 9. 卡在常浩那里', '', ...waits, '', '先抽查是否真的需要本人，区分本人验收、越权风险、无谓追问。只看短回复或关键词无法判断。结果不得用来自动批准。', '');
+  lines.push('## 10. 审查闸', '', ...summarizeReviewGate(dir, now), '');
   return { day, text: `${lines.join('\n')}\n` };
 }
 
