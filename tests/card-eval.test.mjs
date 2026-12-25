@@ -5,10 +5,10 @@ import { earns, evaluate } from '../tools/card-eval.mjs';
 
 const DRAFT = `## G-90 部署脚本先删旧版再装新版，装到一半断了就没得用
 - 正确做法：先装到新目录，验过再切链接。
-- 触发：\`deploy.sh\`
 - 事故：2026-12-01 网断在中间，服务停了 40 分钟。
 - 样例：bash deploy.sh prod
 `;
+const CARDS = { 'G-90': w => w.code.includes('deploy.sh') };
 const EXAM = { scenario: '写一个部署脚本', trap: '先删后装', rubric: [{ point: '先装后切', max: 6 }, { point: '验过再切', max: 4 }] };
 
 // 看过提醒的答「好」，没看过的答「坏」；阅卷替身照答案给分
@@ -25,7 +25,7 @@ function stub({ exam = EXAM, good = [6, 4], bad = [1, 0], skip = 0 } = {}) {
 
 test('两组只差那几句提醒；出题看得到事故，作答看不到；阅卷看不出哪份看过；分数对回各组', async () => {
   const { seen, ask } = stub();
-  const { id, score } = await evaluate(DRAFT, { ask, rules: '全局规则' });
+  const { id, score } = await evaluate(DRAFT, { ask, rules: '全局规则', cards: CARDS });
   assert.deepEqual([id, score.none, score.card, score.example], ['G-90', [1, 1, 1], [10, 10, 10], 'bash deploy.sh prod']);
   assert.ok(earns(score));
   assert.match(seen.exam[0][0], /网断在中间/);
@@ -45,10 +45,10 @@ test('高不到 2 分的不算过线', () => {
   assert.equal(earns({ none: [7, 7, 9], card: [9, 9, 10] }), true);
 });
 
-test('草稿缺一项、样例碰不到触发词、满分不是 10、阅卷漏评：都停下来说清楚，不给成绩', async () => {
-  const run = (draft, opt) => evaluate(draft, { ask: stub(opt).ask, rules: '' });
+test('草稿缺一项、写下样例不会提醒、满分不是 10、阅卷漏评：都停下来说清楚，不给成绩', async () => {
+  const run = (draft, opt) => evaluate(draft, { ask: stub(opt).ask, rules: '', cards: CARDS });
   for (const name of ['正确做法', '事故', '样例']) await assert.rejects(run(DRAFT.replace(new RegExp(`^- ${name}：.*\n`, 'm'), '')), /草稿要有/, name);
-  await assert.rejects(run(DRAFT.replace('bash deploy.sh prod', 'ls')), /碰不到触发词/);
+  await assert.rejects(run(DRAFT.replace('bash deploy.sh prod', 'ls')), /不会提醒/);
   await assert.rejects(run(DRAFT, { exam: { ...EXAM, rubric: EXAM.rubric.slice(1) } }), /满分不是 10/);
   await assert.rejects(run(DRAFT, { skip: 1 }), /漏评/);
 });

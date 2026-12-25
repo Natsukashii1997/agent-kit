@@ -6,7 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { RULES } from '../git-hooks/check-rules.mjs';
 import { LINE_RULES } from '../git-hooks/line-rules.mjs';
-import { findHits, LESSONS_FILE, parseLessons, run } from '../hooks/lessons-remind.mjs';
+import { LESSONS_FILE, parseLessons, run } from '../hooks/lessons-remind.mjs';
+import { CARDS } from '../hooks/lib/card-triggers.mjs';
 import { PITFALLS } from '../hooks/lib/pitfalls.mjs';
 import { earns } from '../tools/card-eval.mjs';
 
@@ -15,8 +16,8 @@ const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 const source = fs.readFileSync(LESSONS_FILE, 'utf8');
 const cards = parseLessons(source);
 const byId = new Map(cards.map(c => [c.id, c]));
-const written = cards.filter(c => c.triggers); // 有正文的
-// 每张有正文的卡：{ scenario, trap, rubric, none: [三次得分], card: [三次得分], example: 会触发提醒的内容 }，由 tools/card-eval.mjs 写
+const written = cards.filter(c => c.fix); // 有正文的
+// 每张有正文的卡：{ scenario, trap, rubric, none: [三次得分], card: [三次得分], example: 写进项目代码就该提醒的内容 }，由 tools/card-eval.mjs 写
 const SCORES = JSON.parse(read('tests/fixtures/lesson-cards.json'));
 
 test('编号不重复，按行定位得到；没有正文的条目写明了归谁管，并入的指向已有条目', () => {
@@ -24,7 +25,7 @@ test('编号不重复，按行定位得到；没有正文的条目写明了归�
   assert.equal(byId.size, cards.length);
   for (const c of cards) {
     assert.ok(source.split('\n')[c.line - 1].startsWith(`## ${c.id} `), c.id);
-    if (!c.triggers) assert.ok(c.guards.length || ['关闭', '并入'].includes(c.status), `${c.id} 没有正文，括号里要写「改由检查守：…」「删」或「并入 G-xx」`);
+    if (!c.fix) assert.ok(c.guards.length || ['关闭', '并入'].includes(c.status), `${c.id} 没有正文，括号里要写「改由检查守：…」「删」或「并入 G-xx」`);
     if (c.status === '并入') assert.notEqual(byId.get(c.mergedInto)?.status ?? '并入', '并入', c.id);
   }
 });
@@ -59,17 +60,21 @@ test('有正文的卡都有盲测成绩：有卡的中位数比没卡高 2 分�
   }
 });
 
-test('有正文的卡：工具输入碰到触发词就送出本卡的做法；改文档不提醒；只提醒，不放行也不拒绝', () => {
+test('有正文的卡：写下样例那种代码就送出本卡的做法，用命令写也送；改文档不提醒；只提醒，不放行也不拒绝', () => {
+  assert.deepEqual(Object.keys(CARDS).sort(), written.map(c => c.id).sort(), '什么时候送写在 hooks/lib/card-triggers.mjs，和有正文的卡一一对应');
   const env = process.env.AGENT_KIT_NO_LOG;
   process.env.AGENT_KIT_NO_LOG = '1';
   try {
     for (const c of written) {
-      const write = file_path => ({ tool_name: 'Write', cwd: '/fixture/repo', tool_input: { file_path, content: SCORES[c.id].example } });
-      assert.ok(findHits(cards, write('/fixture/repo/a.js')).some(h => h.entry.id === c.id), `${c.id} 的触发词认不出样例`);
-      assert.equal(run(write('/fixture/repo/a.md'), () => source), '', c.id);
-      const ctx = JSON.parse(run(write('/fixture/repo/a.js'), () => source)).hookSpecificOutput;
-      assert.equal(ctx.permissionDecision, undefined);
-      assert.ok(ctx.additionalContext.includes(`- ${c.id} ${c.title}：${c.fix}`), `${c.id} 没送出本卡做法`);
+      const { example } = SCORES[c.id];
+      const byTool = name => run({ tool_name: 'Write', cwd: ROOT, tool_input: { file_path: path.join(ROOT, name), content: example } }, () => source);
+      const byShell = name => run({ tool_name: 'Bash', cwd: ROOT, tool_input: { command: `cat > ${name} <<'EOF'\n${example}\nEOF` } }, () => source);
+      for (const write of [byTool, byShell]) {
+        assert.equal(write('a.md'), '', c.id);
+        const ctx = JSON.parse(write('a.js') || '{}').hookSpecificOutput;
+        assert.equal(ctx?.permissionDecision, undefined);
+        assert.ok(ctx?.additionalContext.includes(`- ${c.id} ${c.title}：${c.fix}`), `${c.id} 没送出本卡做法`);
+      }
       assert.match(c.fix, /^[^。]{10,200}。$/u, `${c.id} 只写一句话，200 字以内：提醒送出去的就是这一句，多写的没人看`);
     }
   } finally {

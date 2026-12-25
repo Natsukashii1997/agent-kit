@@ -171,7 +171,7 @@ function checkHooks({ home, run, env, dir }) {
       : { name: 'Codex hook 与执行策略', status: 'ok', detail: ['2 个 hook 的解释器、配置和 agent-kit.rules 已核对。宿主信任与触发须另验'] },
   );
 
-  // 装的是状态目录 runtime/ 里的副本（hook 脚本、LESSONS.md）：仓库里改了 hooks/ 或 LESSONS.md（比如加了新坑的「触发」行），要重装才生效
+  // 装的是状态目录 runtime/ 里的副本（hook 脚本、LESSONS.md）：仓库里改了 hooks/ 或 LESSONS.md（比如加了新坑的检查），要重装才生效
   const runtime = path.join(dir, 'runtime');
   let stale = [];
   const files = ['LESSONS.md', ...['hooks', 'git-hooks'].flatMap(d => fs.readdirSync(path.join(KIT, d), { recursive: true }).filter(f => (/\.(?:mjs|py|sh|json)$/.test(f) || f === 'pre-push' || f === 'commit-msg' || f.endsWith(`${path.sep}pre-push`) || f.endsWith(`${path.sep}commit-msg`)) && !f.includes('__pycache__')).map(f => path.join(d, f)))];

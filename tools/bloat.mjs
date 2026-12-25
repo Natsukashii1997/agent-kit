@@ -133,7 +133,7 @@ function measureProjects(workRoot, git, now) {
   }).filter(p => p.files.length || p.rules.length || p.off.length || p.configChanged.length);
 }
 
-// 全局 LESSONS：每条多大、什么状态；已关闭的可以归档，触发词一个观察期没响过的可能过期
+// 全局 LESSONS：每条多大、什么状态；已关闭的可以归档，一个观察期没提醒过的可能过期
 function measureLessons(kit, dir, now, globalText) {
   const text = readText(path.join(kit, 'LESSONS.md')) || '';
   const entries = parseLessons(text);
@@ -149,8 +149,8 @@ function measureLessons(kit, dir, now, globalText) {
     bytes: Buffer.byteLength(text),
     entries: entries.length,
     coverage,
-    closed: sized.filter(e => e.status === '关闭' && e.triggers).map(brief), // 只剩标题一行的已经收好了
-    silent: coverage >= LESSON_IDLE_DAYS ? live.filter(e => e.triggers?.length && !reminded.has(e.id)).map(brief) : [],
+    closed: sized.filter(e => e.status === '关闭' && e.fix).map(brief), // 只剩标题一行的已经收好了
+    silent: coverage >= LESSON_IDLE_DAYS ? live.filter(e => e.fix && !reminded.has(e.id)).map(brief) : [],
     // 机器已经在强制的坑，全局规则里还提到它的编号：可能已经是一行指针，也可能还整句写着，要人看一眼（#213 审查 AK209-P2-04）
     pointerable: live.filter(e => ['结构', '机检'].includes(e.level) && e.status === '已升级' && globalText.includes(e.id)).map(brief),
   };
@@ -307,7 +307,7 @@ export function cleanupItems(data) {
   }
   for (const e of data.lessons.closed) add('全局坑已关闭', `${e.id} ${e.title}`, `坑已被代码消除，条目还占 ${n(e.bytes)} 字节`, '正文删掉，标题一行留着，括号里写「删」；回滚那次提交就恢复');
   for (const e of data.lessons.pointerable) add('机器已强制的坑全局规则里还提到', `${e.id} ${e.title}`, `〔${e.level}〕已升级，全局规则里出现了它的编号：看一眼是一行指针还是整句`, '还整句写着的缩成一行指针，先给常浩看 diff；已经是指针的不动；回滚那次提交就恢复');
-  for (const e of data.lessons.silent) add('全局坑触发词没响过', `${e.id} ${e.title}`, `近 ${LESSON_IDLE_DAYS} 天一次提醒都没有：可能过期，也可能触发词写得不对`, '先核对触发词；确认过期再归档，办法同「全局坑已关闭」');
+  for (const e of data.lessons.silent) add('全局坑没提醒过', `${e.id} ${e.title}`, `近 ${LESSON_IDLE_DAYS} 天一次提醒都没有：可能过期，也可能 hooks/lib/card-triggers.mjs 里的条件写得不对`, '先核对条件；确认过期再归档，办法同「全局坑已关闭」');
   for (const s of data.skills.idle) add('技能 Claude 没调用过（Codex 用没用不知道）', s.name, `近 ${SKILL_IDLE_DAYS} 天 Claude 没调用过（${s.last ? `上次 ${s.last.slice(0, 10)}` : '有记录以来没用过'}）；Codex 的调用没有记录，先问一句再动`, '从 my-skills 的 links.tsv 去掉链接、目录挪进 my-skills/archive/；挪回来重新链接就恢复');
   for (const m of data.memory.overIndex) add('记忆索引超预算', `${m.project} MEMORY.md`, `${m.lines} 行、${n(m.bytes)} 字节，上限 ${MEMORY_LIMIT.lines} 行、${n(MEMORY_LIMIT.bytes)} 字节`, '合并重复的记忆、删掉过期的；删之前把文件挪进同目录的 _archive/');
   for (const m of data.memory.stale) add('记忆很久没改（待核对）', `${m.project} ${m.file}`, `${m.days} 天没改过；没改不等于没用，只是提醒核对`, '核对还成不成立；不成立的挪进同目录的 _archive/，并从 MEMORY.md 去掉那一行');
@@ -325,7 +325,7 @@ export function formatCleanup(data) {
   const lines = ['只是建议，不自动删；每条都写了怎么撤回。拦新增的归推送前检查（篇幅预算、新规则准入），这里管已经在那儿的。', ''];
   const waiting = [];
   if (data.skills.coverage < SKILL_IDLE_DAYS) waiting.push(`技能调用记录只有 ${data.skills.coverage} 天（或最近 7 天没在记），满 ${SKILL_IDLE_DAYS} 天才列没调用过的技能`);
-  if (data.lessons.coverage < LESSON_IDLE_DAYS) waiting.push(`全局坑提醒记录只有 ${data.lessons.coverage} 天（或最近 7 天没在记），满 ${LESSON_IDLE_DAYS} 天才列「触发词没响过」的坑`);
+  if (data.lessons.coverage < LESSON_IDLE_DAYS) waiting.push(`全局坑提醒记录只有 ${data.lessons.coverage} 天（或最近 7 天没在记），满 ${LESSON_IDLE_DAYS} 天才列没提醒过的坑`);
   if (waiting.length) lines.push(`还不能下结论的：${waiting.join('；')}。`, '');
   if (!items.length) return [...lines, '这一周没有建议删除或合并的。'];
   const kinds = [...new Set(items.map(i => i.kind))];

@@ -1,0 +1,33 @@
+// LESSONS.md 里留着正文的卡，各在什么时候送出去（agent-kit#342）。机器判不了写得对不对，只认得出「正在写这类代码」：命中就送那句话，不拦。
+// 每张卡都要有会碰到的样例和盲测成绩（tests/fixtures/lesson-cards.json），tests/lesson-contract.test.mjs 核对。
+import { contents } from './writing.mjs';
+
+// 读文件出了错又当没事：JS、Python、Swift、Rust。第一组括号是读的那个路径，写在里面时才有
+const JS = String.raw`\}\s*catch\s*(?:\(\w*\))?\s*\{\s*(?:\/\/[^\n]*\s*)*(?:return\b[^\n;]{0,60};?)?\s*(?:\/\/[^\n]*\s*)*\}|\.catch\(\s*\(?\w*\)?\s*=>\s*(?:null|undefined|\[\]|''|\(?\{)`;
+const PY = String.raw`except[^\n]*:\s*(?:return\b[^\n]{0,30}|pass\b|\w+\s*=\s*(?:\{\}|\[\]|None))`;
+const RS = String.raw`[^\n;]{0,120}(?:\.ok\(\)|unwrap_or)`;
+const SWALLOWS = [
+  String.raw`readFile(?:Sync)?\(\s*([\w$.]+(?:\([^()\n]*\))?)?[\s\S]{0,300}?(?:${JS})`,
+  String.raw`(?<![\w.])([\w.]+)\.read_text\([\s\S]{0,300}?${PY}`,
+  String.raw`open\(\s*([\w.]+)?[^\n]*\)[\s\S]{0,300}?${PY}`,
+  String.raw`try\?\s*(?=Data\(contentsOf|JSONDecoder|PropertyListDecoder)(?:[^\n]{0,120}?contentsOf:\s*([\w.]+))?`,
+  String.raw`read_to_string\(&?([\w.]+(?:\(\))?)?${RS}`,
+  String.raw`from_(?:str|slice|reader)\(${RS}`,
+].map(s => new RegExp(s, 'g'));
+const swallows = code => SWALLOWS.some(re => code.search(re) >= 0);
+
+// 又把同一个路径写回去：读失败那一次，用户的数据就被默认值盖掉了
+const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const savesTo = file => {
+  const p = String.raw`(?<![\w$.])${escape(file)}(?![\w$(])`;
+  return new RegExp(String.raw`(?<!\b(?:def|function|func|fn)\s+)\b\w*(?:write|rename|replace|save|dump)\w*\([^;\n]{0,80}${p}|${p}\.write_text\(|open\(\s*${p}\s*,\s*['"]w`, 'i');
+};
+const wipes = code => SWALLOWS.some(re => [...code.matchAll(re)].some(m => m[1] && savesTo(m[1]).test(code)));
+
+// 传进来的是 writing()：code 是这次执行和写下的全部代码，added 是写进项目文件的，files 是要写的项目文件
+export const CARDS = {
+  'G-22': w => /osascript|NSAppleScript|NSWorkspace\.shared\.open|Command::new\("(?:\/usr\/bin\/)?open"\)|openExternal\(/i.test(w.added),
+  'G-24': w => /CliGovernor|governor_evict|claude:\/\/|[\s'"]-p\b[\s\S]{0,200}?--resume\b|--resume\b[\s\S]{0,200}?[\s'"]-p\b/i.test(w.code),
+  // 新写的代码在吞；或者要改的文件本来就在吞、还会写回去：往里加要紧的数据，数据跟着丢
+  'G-39': w => swallows(w.added) || contents(w.files).some(wipes),
+};

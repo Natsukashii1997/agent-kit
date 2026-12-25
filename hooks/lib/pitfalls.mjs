@@ -8,44 +8,12 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { flow, splitHeredocs, stripControl, stripHeredocBodies, stripWrappers, tokenize } from './common.mjs';
 import { checkEnv, checkKill, reasonFor } from '../bash-precheck.mjs';
 import { REASON as CHROME_REASON, checkTool as checkChrome } from './formal-chrome.mjs';
+import { absolute, checkout, inside, isScratch, nearby, sources, writing } from './writing.mjs';
 
 const KIT = path.join(os.homedir(), 'Documents/ChatGPT/个人/work/agent-kit');
 const HOUR = 3600;
-
-const inside = (p, dir) => p === dir || p.startsWith(`${dir}/`);
-// 写成绝对路径；还带着变量、命令替换的，或者不知道在哪个目录的，返回 null
-const absolute = (p, dir) => {
-  if (/[$`]/.test(p)) return null;
-  if (p === '~' || p.startsWith('~/')) return path.join(os.homedir(), p.slice(1));
-  return path.isAbsolute(p) ? path.normalize(p) : dir && path.resolve(dir, p);
-};
-// 用完就扔的地方：系统和会话的临时目录、试验目录（~/Sandbox）
-const isScratch = p => /^\/(?:private\/)?(?:tmp|var\/folders)\//.test(p) || inside(p, path.join(os.homedir(), 'Sandbox'));
-
-// 把命令拆成一段段，跟着 cd 换目录，前面赋过的值代进变量。返回 [{ words, raw, seg, dir }]：
-// words 去掉了开头的赋值和 sudo 之类的包装，raw 没去；dir 推不出来是 null
-export function steps(command, cwd) {
-  const vars = new Map([['HOME', os.homedir()], ['PWD', cwd]]);
-  const fill = w => w.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (all, a, b) => vars.get(a ?? b) ?? all);
-  let dir = cwd ?? null;
-  const out = [];
-  for (const { type, seg } of flow(stripHeredocBodies(command))) {
-    if (type !== 'cmd') continue;
-    const raw = stripControl(tokenize(seg)).map(fill);
-    for (const w of raw[0] === 'export' ? raw.slice(1) : raw) {
-      const m = /^([A-Za-z_]\w*)=(.*)$/s.exec(w);
-      if (!m) break;
-      vars.set(m[1], m[2]);
-    }
-    const words = stripWrappers([...raw]);
-    if (words[0] === 'cd') vars.set('PWD', (dir = absolute(words[1] ?? '~', dir)) ?? undefined);
-    out.push({ words, raw, seg, dir });
-  }
-  return out;
-}
 
 const GIT_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env']);
 function gitCall({ words, dir }) {
@@ -57,20 +25,6 @@ function gitCall({ words, dir }) {
     i += GIT_VALUE.has(words[i]) ? 2 : 1;
   }
   return { sub: words[i], args: words.slice(i + 1), dir: at };
-}
-
-// dir 所在的检出：{ root, worktree, shared }。worktree 的 .git 是个文件；shared 指同一个仓库还有别的检出。
-// 目录还不存在的（同一条命令里刚要建的 worktree）认不准，不能往上找到主目录头上
-function checkout(dir) {
-  for (let d = dir && fs.existsSync(dir) ? dir : null; d; d = path.dirname(d)) {
-    const st = fs.statSync(path.join(d, '.git'), { throwIfNoEntry: false });
-    if (st) {
-      const linked = path.join(d, '.git', 'worktrees');
-      return { root: d, worktree: st.isFile(), shared: st.isFile() || (fs.existsSync(linked) && fs.readdirSync(linked).length > 0) };
-    }
-    if (d === path.dirname(d)) break;
-  }
-  return null;
 }
 
 const EVERYTHING = ['.', ':/', '*'];
@@ -183,16 +137,6 @@ const writesWebappIcon = ({ words }) => {
   return WEBAPP_ICON.test(to ?? '');
 };
 
-// 要看的东西可能在文件里别处：这次改的、代码里提到的源文件，读出来一起看
-const sources = c => [c.file, ...(c.code.match(/[^\s"'`()=,;<>]+\.(?:swift|rs|[cm]?[jt]sx?|py|sh)\b/g) ?? [])].filter(Boolean);
-const nearby = c =>
-  [...new Set(sources(c))]
-    .slice(0, 20)
-    .map(f => absolute(f, c.input.cwd))
-    .filter(f => f && fs.statSync(f, { throwIfNoEntry: false })?.isFile())
-    .map(f => fs.readFileSync(f, 'utf8'))
-    .join('\n');
-
 // 直接往系统发鼠标事件，却没查锁屏
 const MOUSE = /\b(?:left|right|other)Mouse(?:Down|Up|Dragged)\b|\bmouseMoved\b|\bkCGEvent\w*Mouse\w*|\bCGEventCreateMouseEvent\b/;
 const LOCKED = /CGSSessionScreenIsLocked|CGSessionCopyCurrentDictionary/;
@@ -304,16 +248,7 @@ export function checkPitfalls(input, now = Date.now()) {
   const ti = input?.tool_input;
   if (!ti) return null;
   const tool = input.tool_name || 'Bash';
-  const command = tool !== 'apply_patch' && typeof ti.command === 'string' ? ti.command : '';
-  const { text, bodies } = splitHeredocs(command);
-  const scripts = bodies.filter(b => /\.(?:sh|zsh|bash|command)\b|\b(?:ba|z)?sh\b/.test(b.opener)).map(b => b.body);
-  if (/\.(?:sh|zsh|bash|command)$/.test(ti.file_path ?? '')) scripts.push(String(ti.content ?? ti.new_string ?? ''));
-  const patch = tool === 'apply_patch' ? String(ti.command ?? '') : '';
-  const file = ti.file_path ?? /^\*\*\* (?:Add|Update) File: (.+)$/m.exec(patch)?.[1];
-  const inline = bodies.filter(b => !/\.md\b/i.test(b.opener)).map(b => b.body);
-  const added = patch.split('\n').filter(l => l.startsWith('+')).map(l => l.slice(1));
-  const code = /\.md$/i.test(file ?? '') ? '' : [text, ...inline, ti.content, ti.new_string, ...[ti.edits ?? []].flat().map(e => e?.new_string), ...added].filter(x => typeof x === 'string').join('\n');
-  const c = { input, command, script: [text, ...scripts].join('\n'), code, file, cmds: steps(command, input.cwd), now };
+  const c = { ...writing(input), input, now };
   for (const p of PITFALLS) {
     if (p.tools ? !p.tools.test(tool) : /^(?:Artifact$|mcp__)/.test(tool)) continue;
     let hit = null;

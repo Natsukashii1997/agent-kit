@@ -3,7 +3,8 @@
 // 中位数高 2 分以上才值得加；没有成绩的卡过不了 tests/lesson-contract.test.mjs。
 //
 // 用法：node tools/card-eval.mjs <草稿.md> [--apply]
-//   草稿就是那张卡（## G-xx 标题、- 正确做法：、- 触发：），再加两行：「- 事故：」写清当时怎么踩的，只用来出题；「- 样例：」一段会碰到触发词的内容。
+//   先在 hooks/lib/card-triggers.mjs 写好这张卡什么时候送出去。草稿就是那张卡（## G-xx 标题、- 正确做法：），再加两行：
+//   「- 事故：」写清当时怎么踩的，只用来出题；「- 样例：」一段写进项目代码就该提醒的内容。
 //   这两行不进 LESSONS.md。--apply 在过线时把成绩写进 tests/fixtures/lesson-cards.json。
 // 过线退出码 0，没过线 1，草稿不全或模型没答上来 2。一张卡要调 9 次模型：出题 1、作答 6、打分 2。
 import { execFileSync, spawn } from 'node:child_process';
@@ -12,9 +13,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { findHits, formatReminder, parseLessons } from '../hooks/lessons-remind.mjs';
+import { CARDS } from '../hooks/lib/card-triggers.mjs';
 import { isEntry, parseJson } from '../hooks/lib/common.mjs';
 
-const SCORES = path.resolve(import.meta.dirname, '../tests/fixtures/lesson-cards.json');
+const KIT = path.resolve(import.meta.dirname, '..');
+const SCORES = path.join(KIT, 'tests/fixtures/lesson-cards.json');
 const NEED = 2; // 中位数至少高几分
 const [WRITER, JUDGE] = ['opus', 'fable']; // 作答用平时干活的模型，出题和打分换一个
 const list = item => ({ type: 'array', items: item });
@@ -84,13 +87,13 @@ const median = xs => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 export const earns = s => median(s.card) - median(s.none) >= NEED;
 
 // 返回 { id, score }。ask(题目文字, 模型, 答案格式) 给出模型的回答；rules 是两组都带着的全局规则
-export async function evaluate(draft, { ask = askClaude, rules = fs.readFileSync(path.join(os.homedir(), '.claude/CLAUDE.md'), 'utf8') } = {}) {
+export async function evaluate(draft, { ask = askClaude, rules = fs.readFileSync(path.join(os.homedir(), '.claude/CLAUDE.md'), 'utf8'), cards = CARDS } = {}) {
   const field = name => new RegExp(`^- ${name}：(.+)$`, 'm').exec(draft)?.[1];
   const [incident, example] = [field('事故'), field('样例')];
   const card = draft.replace(/^- (?:事故|样例)：.*\n?/gm, '').trim();
   const [entry] = parseLessons(card);
-  if (!entry?.fix || !incident || !example) throw new Error('草稿要有「## G-xx 标题」「- 正确做法：」「- 触发：」「- 事故：」「- 样例：」');
-  if (!findHits([entry], { tool_name: 'Write', tool_input: { file_path: 'a.js', content: example } }).length) throw new Error('「- 样例：」那段碰不到触发词，装上也不会提醒');
+  if (!entry?.fix || !incident || !example) throw new Error('草稿要有「## G-xx 标题」「- 正确做法：」「- 事故：」「- 样例：」');
+  if (!findHits([entry], { tool_name: 'Write', cwd: KIT, tool_input: { file_path: 'a.js', content: example } }, cards).length) throw new Error('写下「- 样例：」那段不会提醒：到 hooks/lib/card-triggers.mjs 核对条件，编号对不对得上');
   const exam = await ask(examPrompt(card, incident), JUDGE, EXAM);
   if (sum(exam.rubric.map(r => r.max)) !== 10) throw new Error('出的题满分不是 10 分，重跑一次');
   const reminder = formatReminder([entry]); // 装上之后真正送到的就是这几句

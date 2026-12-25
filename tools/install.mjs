@@ -560,9 +560,9 @@ export function removeRuntimeKeepGitHooks(runtime) {
   }
 }
 
-// 坑提醒的规则（LESSONS.md 的「触发」行和 lessons-remind.mjs）上次真正变化的时间，doctor 按它切开「近 7 天坑提醒」，
+// 坑提醒的规则（卡片、什么时候送、怎么送）上次真正变化的时间，doctor 按它切开「近 7 天坑提醒」，
 // 免得把装机前后两套规则的提醒数混在一起算（#133）。和已装的副本一样就沿用旧时间；旧记录没有这一项时，退回上次安装时间
-export const REMIND_FILES = ['LESSONS.md', path.join('hooks', 'lessons-remind.mjs')];
+export const REMIND_FILES = ['LESSONS.md', 'hooks/lessons-remind.mjs', 'hooks/lib/card-triggers.mjs', 'hooks/lib/writing.mjs'];
 export function remindChangedAt(runtime, manifest, now, kit = KIT) {
   const read = file => {
     try {

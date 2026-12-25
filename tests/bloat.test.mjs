@@ -73,10 +73,10 @@ test('清单：没人用的技能、没响过的坑要等记录满 30 天才列�
   const { write, opts } = fixture(t);
   for (const name of ['used', 'idle', 'plugin-used']) write(`work/my-skills/skills/${name}/SKILL.md`, 'x');
   const lessons = [
-    '## G-01 还在响（2026-10-24 提升）', '- 升级：〔提醒〕未升级。', '- 触发：`/tmp/`', '',
-    '## G-02 没响过', '- 升级：〔提醒〕未升级。', '- 触发：`slice`', '',
-    '## G-03 已由机器强制', '- 升级：〔机检〕已升级（2026-11-07）：check-rules 的 time 规则。', '- 触发：`replace`', '',
-    '## G-04 坑没了', '- 升级：〔结构〕关闭（2026-11-20，接口已删）：见提交。', '- 触发：无', '',
+    '## G-01 还在响（2026-10-24 提升）', '- 升级：〔提醒〕未升级。', '- 正确做法：甲。', '',
+    '## G-02 没响过', '- 升级：〔提醒〕未升级。', '- 正确做法：乙。', '',
+    '## G-03 已由机器强制', '- 升级：〔机检〕已升级（2026-11-07）：check-rules 的 time 规则。', '- 正确做法：丙。', '',
+    '## G-04 坑没了', '- 升级：〔结构〕关闭（2026-11-20，接口已删）：见提交。', '- 正确做法：丁。', '',
   ].join('\n');
   write('kit/LESSONS.md', lessons);
   write('home/.claude/CLAUDE.md', '全局坑 G-03 每次都要守。\n');
@@ -95,14 +95,14 @@ test('清单：没人用的技能、没响过的坑要等记录满 30 天才列�
   // 记录满 35 天：列出来
   write('state/skill-usage.jsonl', usage(35));
   write('state/lessons-hits.jsonl', hits(35));
-  assert.deepEqual(kinds(), ['全局坑已关闭｜G-04 坑没了', '机器已强制的坑全局规则里还提到｜G-03 已由机器强制', '全局坑触发词没响过｜G-02 没响过', '技能 Claude 没调用过（Codex 用没用不知道）｜idle']);
+  assert.deepEqual(kinds(), ['全局坑已关闭｜G-04 坑没了', '机器已强制的坑全局规则里还提到｜G-03 已由机器强制', '全局坑没提醒过｜G-02 没响过', '技能 Claude 没调用过（Codex 用没用不知道）｜idle']);
   assert.doesNotMatch(formatCleanup(measure(opts)).join('\n'), /还不能下结论/);
   // 记录够长，但最近 7 天一条都没有（钩子可能坏了）：不下结论
   write('state/skill-usage.jsonl', [{ time: ago(35), skill: 'used' }, { time: ago(9), skill: 'used' }].map(r => JSON.stringify(r)).join('\n'));
   assert.ok(!kinds().some(k => k.startsWith('技能')));
   // 坑的提醒记录同理：最近 7 天没在记，不说「没响过」
   write('state/lessons-hits.jsonl', [{ time: ago(35), ids: ['G-01'], reminded: ['G-01'] }, { time: ago(9), ids: ['G-01'], reminded: ['G-01'] }].map(r => JSON.stringify(r)).join('\n'));
-  assert.ok(!kinds().some(k => k.startsWith('全局坑触发词没响过')));
+  assert.ok(!kinds().some(k => k.startsWith('全局坑没提醒过')));
   assert.match(formatCleanup(measure(opts)).join('\n'), /全局坑提醒记录只有 0 天（或最近 7 天没在记）/);
 });
 

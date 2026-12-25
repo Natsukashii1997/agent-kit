@@ -48,7 +48,7 @@ export function summarizeHits(now, titles = {}, dir = stateDir()) {
     '|---|---|---|---|',
     ...rows.map(([id, v]) => `| ${id} ${titles[id] || ''} | ${v.reminded}（${v.sessions.size}） | ${v.matched} | ${[...v.projects].join('、') || '—'} |`),
     '',
-    '看法提示：同一条在两个以上项目被碰到，按 LESSONS「怎么升级」考虑升级；匹配次数远大于提醒次数、又从没真出过事的，可能是「触发」词太宽，考虑收窄或限定「改文件」「主目录」。',
+    '看法提示：同一条在两个以上项目被碰到，按 LESSONS「怎么升级」考虑升级；匹配次数远大于提醒次数、又从没真出过事的，可能是提醒的条件太宽，到 hooks/lib/card-triggers.mjs 收窄。',
     ...blocked,
   ];
 }
