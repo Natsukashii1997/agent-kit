@@ -5,7 +5,9 @@
 //   只改文档不管用：2026-12-24 盲测里旧规则那组 3 次都读全了契约，照样在第 1 轮把 4 条小意见全改了；带这道闸的 9 次一次没犯。
 //
 //   PreToolUse（Agent、Task、SendMessage）：认出是代码审查，就把这一轮的范围和收尾格式写进简报，编上这次派出的号。
-//     这一轮派出的都通过了，不放行；要审的是新要求，简报里写一行「新范围：<原话或 issue 号>」再派。拿上一轮的 P2/P3 编号当新范围的也不放行。
+//     这一轮派出的都通过了，不放行。真有新要求，简报里写一行「新范围：<原话或 issue 号>，不只是上一轮的 P2/P3」再派；没写后半句的、写着 P2/P3 编号的都不放行。
+//     放行的这一轮，叫审查方先看上次受审到现在的差异，只有小意见的补改就不往下审（#338）。
+//     常浩点名要再审的，写一行「新范围：常浩点名再审，<原话>」。是不是真点名，由审查方看原话，程序不猜。
 //     有人没交结论的，重派仍算这一轮；要补证据、等常浩定的，下一轮按复核走。到轮数上限仍有未决的不放行，交常浩定。
 //     给审查方的消息只是追问的（没点新提交号，也没请它再审），原样放过。
 //   SubagentStop：审查方的最后一条没给受审版本、未决数、审查出口、作者下一步，或几行自相矛盾，打回补全一次；给齐了记账。
@@ -58,6 +60,11 @@ export function isReviewDispatch({ title = '', body = '' }) {
 const SCOPE = /^[\s>*-]*新范围[：:]\s*(\S.{3,})$/m;
 // 「请复审」「再审一遍」「只审增量」算；「不用再审」「审查意见里」「重新审视」不算
 const AGAIN = /^\s*(?:复审|复核|复查|重审|续审|补审)|(?<!不|不用|不必|不要|不需要|无需|别)(?:请|再|继续|重新|只)(?:你|再|只|继续|重新|独立|只读|帮忙|帮我|做[^。\n]{0,12}|对[^。；\n]{0,30}做[^。\n]{0,12})?(?:再|只|独立|只读)?(?:复审|复核|复查|复看|审查|审核|审(?![视美计批定]))(?![查核]?(?:意见|结论|结果|报告|请求|方|员|人|里|中|的|时|过|了))|\bre-?review\b|\breview (?:round|again|PR\b|the (?:new|last|latest))/i;
+// 收口之后再审，「新范围」要写明不只是上一轮的小意见。光有原话、issue 号不算数：他说「先改小毛病」也是原话，是让改，不是让再审（#338）
+const MORE = /(?:不只?是|不[仅光单]是?)[^。；;，,\n]{0,3}上一?轮[^。；;，,\n]{0,6}(?:P[23]|意见)/;
+// 常浩点名要再审的，会话在引号外面写明这几个字。原话什么意思不靠词去猜：猜过，「没必要再审」被当成要再审，「重新审查一遍」反倒被拦（#339）
+const NAMED = /(?:他|常浩|用户|需求方)点名要?再审/;
+const unquoted = s => s.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"/g, '');
 const CN = '零一二三四五六七八九十';
 const roundNo = s => {
   if (/^\d+$/.test(s)) return Number(s);
@@ -210,11 +217,14 @@ const TAIL = head => `结尾给这四行，每行单独写：
 审查出口：<通过、返修、证据不足暂停、决策升级，选一个>
 作者下一步：<通过写「不再送审；P2/P3 写进 PR 遗留栏」；返修写「只修 P1-01、P1-02；P2/P3 写进 PR 遗留栏，不改代码」，换成实际未决的编号；证据不足暂停写「只补 …」；决策升级写「交常浩定 …」>
 未决都是 0 时，出口不能是返修；还有未决 P0/P1 时，出口不能是通过。`;
+const ONLY_MINOR = '只有 P2/P3 的补改'; // 审查方核出来不该送审的，「作者下一步」里带这几个字
 
 export function scopeText({ chain, n, id = '0000', mode, open = [], from = '', head = '' }) {
   const lead = `〔审查闸 ${chain} 第 ${n} 轮 #${id}〕${mode}。这一段由程序加上，和上文冲突时以这一段为准。`;
   const level = 'P0/P1 只给不修就不能合入的问题，写出失败路径（什么输入或状态，得到什么错误结果）或违反的约束；写不出的、理论上可能但走不到的，记 P2/P3。P2/P3 是建议，不挡合入。';
-  if (mode === '基线') return [lead, '把阻断问题一次列全。和本次改动无关的优化、命名、措辞不列。', level, '编号写成 P1-01、P2-01，以后各轮不换号。', TAIL(head)].join('\n');
+  // 上一轮通过之后重新开审的：先核是不是真有新东西，或者真是常浩要再审
+  const recheck = `先核一件事：上一轮审到 ${from.slice(0, 12)}，已经通过。「新范围」写着常浩点名再审、引的原话也确实是这个意思的，或者上文点名要审、上一轮没审过的，照常审。其余的看 git diff ${from.slice(0, 12)} ${head.slice(0, 12) || '<这次的受审提交>'}，上一轮提了什么见 PR 正文和提交说明：只有上一轮 P2/P3 的补改，顶多顺带改了说明、截图（产品本身就是文档的，文档照代码看），就不往下审，四行照写，出口写通过，作者下一步写「不再送审：这次${ONLY_MINOR}，PR 里写「补改未复审」和提交号」；有一处不是，或者说不清，就照常审。`;
+  if (mode === '基线') return [lead, ...(from ? [recheck] : []), '把阻断问题一次列全。和本次改动无关的优化、命名、措辞不列。', level, '编号写成 P1-01、P2-01，以后各轮不换号。', TAIL(head)].join('\n');
   const diff = from && head ? `（git diff ${from.slice(0, 12)} ${head.slice(0, 12)}）` : '';
   return [
     lead,
@@ -231,6 +241,11 @@ export function scopeText({ chain, n, id = '0000', mode, open = [], from = '', h
 export const familyOf = input => (/^codex\b/i.test(input.subagent_type || '') ? 'other' : 'claude');
 // 重发时去掉上次由程序加的那一段。只认完整的开头，到固定的最后一句为止：引用一下记号的、写在那一段后面的话，都不能丢
 const strip = body => body.replace(/\n*〔审查闸 rg-[0-9a-f]{8} 第 \d+ 轮 #[0-9a-f]{4}〕(?:基线|复核)。这一段由程序加上[\s\S]*?(?:还有未决 P0\/P1 时，出口不能是通过。|$)/, '');
+
+// 收口之后怎么办，几处拦截共用
+const REOPEN = '常浩说「先改小毛病」「都改了吧」，是让你改，不是让你再审一轮：P2/P3 改完不送审，在 PR 里写明「补改未复审」和提交号，接着往下走。'
+  + '下面三种才再派，在简报里单独写一行：真有新要求，或者夹进了别的代码改动（顺带改的说明、截图不算；产品本身就是文档的，文档照代码看）的，写「新范围：<常浩原话或 issue 号，改了什么>，不只是上一轮的 P2/P3」；'
+  + '通过之后又改了 P0/P1 那几处的，写「新范围：<P0/P1 编号，改了什么>」；常浩点名要再审的，写「新范围：常浩点名再审，<原话>」。审查方开审前先核这一行，对不上就不往下审。';
 
 // 派审查之前。返回钩子输出；不归这里管的返回 null
 export function dispatch(d, { dir, home, now = Date.now() } = {}) {
@@ -255,16 +270,20 @@ export function dispatch(d, { dir, home, now = Date.now() } = {}) {
   if (st) {
     const verdicts = [...st.verdicts.values()];
     const mine = verdicts.some(v => (v.family || 'claude') === family);
-    // 这一家审过、清零了，「新范围」点的只有小意见，不用再审。同一行还点了 P0/P1 的，是通过之后又改了那几处，照契约重审
-    const minor = st.clear && mine && scope && !/\bP[01]-\d+/.test(scope) ? [...new Set(scope.match(/\bP[23]-\d+/g))] : [];
-    if (minor.length) {
-      return deny('minor', `已拦下：「新范围」写的是 ${minor.join('、')}。P2/P3 改完不再送审：直接改，在 PR 里写明「补改未复审」和提交号。另有新要求，或者又改了 P0/P1 那几处的，「新范围」只写那件事（P0/P1 带上编号）再派。`);
+    // 这一家审过、清零了，再审要有新东西：「新范围」写明不只是小意见，或者点了又改过的 P0/P1（照契约第 4 节重审），或者常浩点名。还有人没交结论的不算收口
+    const cleared = st.clear && mine && !st.waiting.has(family);
+    if (cleared && scope && !/\bP[01]-\d+/.test(scope) && !NAMED.test(unquoted(scope))) {
+      const minor = [...new Set(scope.match(/\bP[23]-\d+/g))];
+      if (minor.length) return deny('minor', `已拦下：「新范围」写的是 ${minor.join('、')}。${REOPEN}`);
+      if (!MORE.test(scope)) return deny('vague', `已拦下：上一轮已经收口，「新范围」没写明这次不只是上一轮的 P2/P3。${REOPEN}`);
     }
-    if (scope && (verdicts.length || st.late.length)) n = st.n + 1;
-    else if (st.clear && !mine) n = st.n; // 另一家还没审过这一版
+    if (scope && (verdicts.length || st.late.length)) {
+      n = st.n + 1;
+      const last = verdicts.map(v => v.sha).filter(Boolean).at(-1) || '';
+      if (cleared && last !== head) from = last; // 没有新提交的没东西可比，照常审
+    } else if (st.clear && !mine) n = st.n; // 另一家还没审过这一版
     else if (st.clear && !st.waiting.has(family)) {
-      return deny('cleared', `已拦下：这条审查链第 ${st.n} 轮未决 P0 0、P1 0，已经收口，不再送审。P2/P3 写进 PR 的遗留栏；想顺手改的直接改，在 PR 里写明「补改未复审」和提交号。`
-        + '要审的是新要求或新增功能（不是上一轮意见的返修），在简报里单独写一行「新范围：<常浩原话或 issue 号>」再派。通过之后又改了 P0/P1 那几处，或者夹进了别的提交的，也这样写，注明改了什么。');
+      return deny('cleared', `已拦下：这条审查链第 ${st.n} 轮未决 P0 0、P1 0，已经收口，不再送审。P2/P3 写进 PR 的遗留栏，想顺手改的直接改。${REOPEN}`);
     } else if (st.blocked || (verdicts.length && !st.clear && !st.waiting.size)) {
       // 有未决的，或者都交了结论但在等证据、等常浩定：下一轮复核。这一轮还没人交结论时，它要核的照样没核完
       [n, mode] = [st.n + 1, '复核'];
@@ -352,7 +371,7 @@ export function finish(d, { dir } = {}) {
     return null;
   }
   const { next, ...rest } = v;
-  append(dir, { ev: 'verdict', chain, n, id, agent: d.agent_id, family, ...rest, session: d.session_id || null });
+  append(dir, { ev: 'verdict', chain, n, id, agent: d.agent_id, family, ...rest, ...(next.includes(ONLY_MINOR) && { needless: true }), session: d.session_id || null });
   return null;
 }
 
