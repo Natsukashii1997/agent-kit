@@ -174,7 +174,7 @@ test('通过之后又改了 P1 那处、顺手带上 P2 的，照契约第 4 节
 test('收口之后，「新范围」没写明不只是小意见的一律拦下，怎么措辞都一样', t => {
   const { agent, send, stop, rows } = setup(t);
   stop('a1', prompt(agent(brief)), PASS);
-  const vague = ['常浩原话「先改小毛病」，归在 issue #15', '都改了吧', '按审查意见调整了几处（#15）', '#15，补审两处小修，提交 1234abc', 'issue #15 加导出', '先改小毛病\n只有上一轮的 P2-01、P2-02'];
+  const vague = ['常浩原话「先改小毛病」，归在 issue #15', '都改了吧', '按审查意见调整了几处（#15）', '#15，补审两处小修，提交 1234abc', 'issue #15 加导出', '只有上一轮的 P2/P3', '先改小毛病\n只有上一轮的 P2-01、P2-02'];
   for (const s of vague) {
     const why = denied(send('a1', `请再补审一处小增量，只读。\n新范围：${s}\n受审提交 1234abc`)) || '';
     assert.match(why, /「先改小毛病」.*是让你改，不是让你再审.*补改未复审.*不只是上一轮的 P2\/P3/s, s);
@@ -199,7 +199,8 @@ test('收口后重新开审：先让审查方看上次受审到现在的差异�
   const again = '新范围：issue #15 加导出，不只是上一轮的 P2/P3\n请审查 PR #12，只读。受审提交 1234abc';
   const p = prompt(agent(again));
   assert.match(p, new RegExp(`git diff ${SHA.slice(0, 12)} ${head}`));
-  assert.match(p, /只有上一轮 P2\/P3 的补改.*不往下审.*有一处不是，就照常审/s);
+  assert.match(p, /只有上一轮 P2\/P3 的补改.*不往下审.*有一处不是，或者说不清，就照常审/s);
+  assert.match(p, /上文点名要审、上一轮没审过的.*照常审.*产品本身就是文档的，文档照代码看/s, '只审过一部分的、产品就是文档的，不能照字面跳过（#339 第 1 轮 P2-01）');
   assert.match(prompt(agent(again)), /不往下审/, '审查方断了重派，这句还在');
   assert.equal(stop('a2', p, tail(0, 0, '通过', '不再送审：这次只有 P2/P3 的补改，PR 里写「补改未复审」和提交号')), null);
   assert.equal(rows().at(-1).needless, true);
@@ -218,7 +219,7 @@ test('常浩点名要再审的：引号外面写明「常浩点名再审」就�
     stop('a1', prompt(agent(brief)), PASS);
     const p = prompt(agent(`新范围：${s}\n请审查 PR #12 的改动，只读。受审提交 1234abc`));
     assert.match(p, /第 2 轮 #[0-9a-f]{4}〕基线/, s);
-    assert.match(p, /先核一件事.*写着常浩点名再审、引的原话也确实是这个意思的，照常审.*只有上一轮 P2\/P3 的补改.*不往下审/, s);
+    assert.match(p, /先核一件事.*写着常浩点名再审、引的原话也确实是这个意思的，.*照常审.*只有上一轮 P2\/P3 的补改.*不往下审/, s);
   }
   const { agent, stop } = setup(t);
   stop('a1', prompt(agent(brief)), PASS);
