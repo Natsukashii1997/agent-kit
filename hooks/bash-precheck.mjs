@@ -15,7 +15,7 @@
 // 命中记一行到状态目录的 bash-precheck-hits.jsonl（时间、会话、目录、类别，不记命令内容）。
 import fs from 'node:fs';
 import path from 'node:path';
-import { closeOf, flow, isEntry, parseJson, readStdin, segments, stateDir, stripControl, stripHeredocBodies, stripWrappers, tokenize } from './lib/common.mjs';
+import { blankSubst, closeOf, flow, isEntry, parseJson, readStdin, segments, stateDir, stripControl, stripHeredocBodies, stripWrappers, tokenize } from './lib/common.mjs';
 
 // 一条命令里在 rm 之前赋过值的变量：名字 → { value, sure }（X=… 开头的段，或 export X=…）。
 // 循环变量、read 读进来的没有能推出来的值，value 记 null；同一个变量赋过几次，取离 rm 最近的一次；unset 过的当没赋过。
@@ -189,7 +189,9 @@ export function checkKill(command) {
 }
 
 // 命令替换 $( … ) 和 ` … ` 里面的命令（含嵌套），segments 把它们整段算在一个词里，这里单独拿出来看。
-function substBodies(command) {
+// 没收尾的多半是引号、注释里提到的，跳过去接着往下找；一条命令总共容忍 20 处：
+// 每处都要读到末尾才知道，几千处会把钩子拖到超时。
+function substBodies(command, left = { unclosed: 20 }) {
   const out = [];
   for (let i = 0; i < command.length; i++) {
     if (command[i] === '\\') {
@@ -199,8 +201,12 @@ function substBodies(command) {
     if ((command[i] === '$' && command[i + 1] === '(') || command[i] === '`') {
       const open = command[i] === '`' ? i : i + 1;
       const end = closeOf(command, open);
+      if (end === command.length) {
+        if (--left.unclosed < 0) break;
+        continue;
+      }
       const body = command.slice(open + 1, end);
-      out.push(body, ...substBodies(body));
+      out.push(body, ...substBodies(body, left));
       i = end;
     }
   }
@@ -230,18 +236,6 @@ function psShowsEnv(args) {
     }
   }
   return false;
-}
-
-// 把 $( … ) 和 ` … ` 整段换成一个占位词，免得里面的 head、sed 被当成 ps 的参数。
-function blankSubst(seg, mark = '_') {
-  let out = '';
-  for (let i = 0; i < seg.length; i++) {
-    if ((seg[i] === '$' && seg[i + 1] === '(') || seg[i] === '`') {
-      i = closeOf(seg, seg[i] === '`' ? i : i + 1);
-      out += mark;
-    } else out += seg[i];
-  }
-  return out;
 }
 
 export function checkEnv(command) {

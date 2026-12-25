@@ -47,31 +47,159 @@ export function parseJson(text) {
   }
 }
 
-// heredoc 的开头：<<EOF、<<-EOF、<<'EOF'、<<"EOF"；<<< 是 here-string，不算
-const HEREDOC = /(?<!<)<<-?(?!<)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/g;
+// 引号、转义、注释、括号、heredoc 的认法只写在 read 一处。以前几处各认各的，总有一种写法让某一处认错，
+// 后面几行命令整段藏起来，哪个钩子都看不见（#342）。
+// 只有常见写法才算读得准。bash、zsh 读法不一的，这里读得不细的，一律记 into.doubt，由 flow 不管引号再粗切一遍：
+// 宁可多拦，不照着怪写法一种种补。tests/shell-reading.test.mjs 随机拼写法，拿真的 bash、zsh 当裁判。
+
+// heredoc 的开头：<<EOF、<<-EOF、<<'PR-BODY'、<<\EOF。收尾词写得更怪的，算拿不准
+const HEREDOC = /<<(-?)[ \t]*(?:\\?([\w.-]+)|'([^'\n\\]+)'|"([^"\n\\$`]+)")(?=[ \t\n;&|<>)]|$)/y;
+const SEPARATOR = /[;&|(){}\n]/;
+
+// 从 i 起读 shell 代码，读到末尾；one 为真时只读从 i 开始的那一对引号或括号，返回它收尾的位置，没收尾的返回末尾。
+// into 里给了哪个就记哪个：cuts 是注释和行尾接着写的反斜杠，docs 是 heredoc，都带着要挖掉的起止位置；
+// seps 是分隔符的位置，引号、$( … )、${ … }、` … ` 里面的不算
+function read(s, i, into = {}, one = false) {
+  const levels = []; // 套着的双引号、反引号、圆括号、${，一层一个
+  const waiting = []; // 这一行开了头、正文在下一行的 heredoc
+  let tick = -1; // 正开着的反引号是第几层；没开是 -1
+  let note = 1; // # 写在这里是不是注释：1 是，0 不是，2 说不准
+  for (; i < s.length; i++) {
+    if (into.docs && into.doubt) return s.length; // 拿不准就一段正文都不挖，不用往下读了
+    const ch = s[i];
+    const top = levels.at(-1);
+    if (ch === '\\') {
+      if (s[++i] === '\n') into.cuts?.push([i - 1, i + 1]); // 接着写：连同换行一起去掉，前后不断开
+      else note = 0;
+      continue;
+    }
+    const next = ch === '$' ? s[i + 1] : '';
+    const was = note;
+    let shut = false; // 刚收掉一对
+    note = Number(ch === ' ' || ch === '\t');
+    // $[ … ] 是老式算术；反引号里的引号，shell 先去掉一层转义再读；${ … } 里的单引号，在不在双引号里读法不同；
+    // 数组里有分隔符是语法错，老的 bash 报完错接着跑下一行
+    into.doubt ||= next === '[' || (tick >= 0 && /['"]/.test(ch)) || (top?.kind === '{' && /['\n]/.test(ch)) || (top?.kind === '=(' && /[;&|<>]/.test(ch));
+    if (next === '$') i++; // $$ 是进程号，跟后面的引号、括号不相干
+    else if (next === '(' || next === '{') {
+      levels.push({ kind: next });
+      note = Number(next === '(');
+      i++;
+    } else if (ch === '`') {
+      shut = tick >= 0;
+      if (shut) levels.splice(tick); // 里面没收尾的跟着一起收掉
+      tick = shut ? -1 : levels.push({ kind: ch }) - 1;
+    } else if (ch === '"' || (ch === '}' && top?.kind === '{')) {
+      shut = ch === '}' || top?.kind === ch;
+      if (shut) levels.pop();
+      else levels.push({ kind: ch });
+    } else if (top?.kind === '"') continue; // 双引号里别的都是普通文字
+    else if (ch === "'" || next === "'") {
+      i = closeSingle(s, i);
+      shut = i < s.length;
+    } else if (top?.kind === '{') continue;
+    else if (ch === '#' && was) {
+      let stop = i;
+      while (stop < s.length && s[stop] !== '\n' && !(tick >= 0 && s[stop] === '`')) stop++; // 反引号里的注释到收尾的反引号为止
+      into.doubt ||= was === 2 || (levels.length > 0 && /['"`()\\]/.test(s.slice(i, stop + 1))); // bash 3.2 不认 $( ) 里的注释
+      into.cuts?.push([i, stop]);
+      i = stop - 1;
+    } else {
+      const open = !top || top.open; // 外面没有引号、$( 这些
+      if (open && SEPARATOR.test(ch)) into.seps?.push(i);
+      if (ch === '(') {
+        levels.push({ kind: was || /[<>]/.test(s[i - 1]) ? '(' : '=(', open }); // '=(' 是紧贴着字的：数组、函数、通配
+        note = 1;
+      } else if (ch === ')') {
+        shut = /\($/.test(top?.kind); // 没有配对的，是 case 的 `模式)`
+        if (shut) levels.pop();
+        note = shut ? 2 : 1;
+      } else if (/[{;&|\n]/.test(ch)) {
+        note = /[{|]/.test(ch) ? 2 : 1;
+        if (ch === '\n' && waiting.length) i = passBodies(s, i, waiting.splice(0), levels, into);
+      } else if (into.docs && ch === '<' && s[i + 1] === '<') {
+        HEREDOC.lastIndex = i;
+        const m = s[i + 2] === '<' ? ['<<<'] : HEREDOC.exec(s); // <<< 是 here-string
+        into.doubt ||= !m;
+        if (m?.length > 1) waiting.push({ word: m[2] ?? m[3] ?? m[4], dash: Boolean(m[1]), from: s.lastIndexOf('\n', i) + 1, top });
+        i += (m?.[0].length ?? 2) - 1;
+      } else if (was && top?.kind === '(' && s.startsWith('case', i)) into.doubt = true; // 里面的 `模式)` 会被当成收尾
+    }
+    if (shut && one && !levels.length) return i;
+  }
+  into.doubt ||= levels.length > 0 || waiting.length > 0 || i > s.length; // 走过了头的，是单引号没收尾
+  return s.length;
+}
+
+// i 指向换行，后面是 docs 的正文：逐段跳过，返回最后一段收尾行的最后一个字符。
+// 开头所在的括号这时已经收掉了的，等不到收尾行的，都拿不准：后面照样是命令，不能当正文吞掉
+function passBodies(s, i, docs, levels, into) {
+  const opener = i;
+  for (const { word, dash, from, top } of docs) {
+    let start = i + 1;
+    let end = i;
+    for (let line; line !== word; ) {
+      if (end === s.length || (top && !levels.includes(top))) {
+        into.doubt = true;
+        return i;
+      }
+      start = end + 1;
+      end = s.indexOf('\n', start) < 0 ? s.length : s.indexOf('\n', start);
+      line = s.slice(start, end);
+      if (dash) line = line.replace(/^\t+/, '');
+      into.doubt ||= levels.length > 0 && line.startsWith(word) && /[)`]/.test(line[word.length]); // $( … ) 里写成 `EOF)` 的，bash 3.2 当收尾，zsh 不当
+    }
+    into.docs.push({ opener: s.slice(from, opener), body: s.slice(i + 1, Math.max(start - 1, i + 1)), cut: [i, end] });
+    i = end;
+  }
+  return i - 1;
+}
+
+// 单引号里没有转义；$'it\'s' 认反斜杠
+function closeSingle(s, i) {
+  const ansi = s[i] === '$';
+  for (let j = i + (ansi ? 2 : 1); j < s.length; j++) {
+    if (s[j] === "'") return j;
+    if (ansi && s[j] === '\\') j++;
+  }
+  return s.length;
+}
+
+// 从 open（指向 ( 或 `）找到配对的收尾位置；找不到就到末尾
+export const closeOf = (s, open) => read(s, open, {}, true);
+
+// 把 $( … ) 和 ` … ` 整段换成一个占位词，免得里面的词被当成外面那条命令的参数
+export function blankSubst(seg, mark = '_') {
+  let out = '';
+  for (let i = 0; i < seg.length; i++) {
+    if ((seg[i] === '$' && seg[i + 1] === '(') || seg[i] === '`') {
+      i = closeOf(seg, seg[i] === '`' ? i : i + 1);
+      out += mark;
+    } else out += seg[i];
+  }
+  return out;
+}
+
+const without = (s, cuts) => {
+  let from = 0;
+  const kept = cuts.map(([a, b]) => {
+    const part = s.slice(from, a);
+    from = b;
+    return part;
+  });
+  return kept.join('') + s.slice(from);
+};
 
 // 拆出 heredoc：text 是去掉正文（含收尾行）后的命令，bodies 是每段正文和它的开头那一行。
 // 正文是给 cat、python 的输入，不是命令；喂给 shell 的（cat <<EOF | bash、bash <<EOF）由调用方自己再判断。
 export function splitHeredocs(command) {
-  const out = [];
-  const bodies = [];
-  let pending = [];
-  let cur = null;
-  for (const line of String(command || '').split('\n')) {
-    if (pending.length) {
-      if (line.replace(/^\t+/, '') === pending[0].end) {
-        bodies.push({ opener: pending[0].opener, body: cur.join('\n') });
-        pending.shift();
-        cur = [];
-      } else cur.push(line);
-      continue;
-    }
-    out.push(line);
-    for (const m of line.matchAll(HEREDOC)) pending.push({ end: m[2], opener: line });
-    cur = [];
-  }
-  if (pending.length) bodies.push({ opener: pending[0].opener, body: cur.join('\n') });
-  return { text: out.join('\n'), bodies };
+  const s = String(command || '');
+  if (!s.includes('<<')) return { text: s, bodies: [] };
+  const seen = { docs: [] };
+  read(s, 0, seen);
+  // 拿不准的一段都不挖；末尾补一个收不了尾的括号，让 flow 也按拿不准的办
+  const text = seen.doubt ? `${s}\n(` : without(s, seen.docs.map(d => d.cut));
+  return { text, bodies: seen.docs.map(({ opener, body }) => ({ opener, body })) };
 }
 
 export const stripHeredocBodies = command => splitHeredocs(command).text;
@@ -82,14 +210,47 @@ export const segments = command => flow(command).filter(e => e.type === 'cmd').m
 
 const OPENERS = new Set(['if', 'for', 'while', 'until', 'case', 'select']);
 const CLOSERS = new Set(['fi', 'done']);
+const plainAmp = (s, i) => s[i] === '&' && (s[i - 1] === '>' || s[i + 1] === '>'); // 2>&1、&> 里的 & 不是分隔符
 
 // 同样切段，另外交出每一段在哪一层：{ type: 'cmd', seg, op, depth } 和 { type: 'open' | 'branch' | 'close', kind }。
 // op 是这一段前面的分隔符（开头是空串），next 是后面的（结尾是空串）；kind 是 '('、'{'、'ctl'（if / for / while / until）或 'case'。
 // `|&` 就是管道，op / next 一律记成 `|`。bg：这一段所在的整串（a && b || c &）放到后台跑，里面改的目录和变量带不出来。
 // branch 是换到另一个分支：else、elif，和 case 的每个 `模式)`。through 表示上一个分支以 ;& 或 ;;& 结尾，会接着往下跑。
 // 在一层里面执行的命令不一定真执行过：循环可能一次不跑，条件可能不成立，子 shell 里改的变量和目录不带出来（#270 审查 P1-01、P1-02）。
+// 拿不准的，粗切出来的接在最后。只会多交、不会少交：少交一段，后面的钩子就整段看不见
 export function flow(command) {
-  command = String(command || '');
+  const s = String(command || '');
+  const seen = { cuts: [] };
+  read(s, 0, seen);
+  const text = without(s, seen.cuts);
+  seen.seps = [];
+  read(text, 0, seen);
+  const events = split(text, seen.seps);
+  if (!seen.doubt) return events;
+  const known = new Set(events.map(e => e.seg));
+  for (const seg of rough(s)) if (seg && !known.has(seg)) events.push({ type: 'cmd', seg, op: ';', next: '', bg: false, depth: 0 });
+  return events;
+}
+
+// 不管引号、括号、注释，每个分隔符后面都当成一条命令的开头，前面剩半截引号的去掉；再从每个 git、gh、rm（只看前 200 处，再多就慢了）起，
+// 认着引号切一遍。行尾反斜杠接着写的，接上和不接各算一遍：注释里的反斜杠不接行。
+// 后一种里的 $( … ) 换成占位词：有的钩子会往里一层层看，这些片段又互相重叠，层层相乘会跑不完
+const HEAD = /(?<![\w.-])(?:git|gh|rm)(?=\s)/g;
+function rough(s) {
+  const out = new Set();
+  for (const text of new Set([s, s.replaceAll('\\\n', '')])) {
+    for (const seg of text.split(/[;&|(){}\n`]+/)) out.add(seg.replace(/^[^\s'"]*['"]\s+/, '').trim());
+    for (const { index } of [...text.matchAll(HEAD)].slice(0, 200)) {
+      const rest = text.slice(index, index + 2000);
+      const found = { seps: [] };
+      read(rest, 0, found);
+      out.add(blankSubst(rest.slice(0, found.seps.find(i => !plainAmp(rest, i)))).trim());
+    }
+  }
+  return out;
+}
+
+function split(s, seps) {
   const events = [];
   const stack = [];
   let op = '';
@@ -112,9 +273,8 @@ export function flow(command) {
     if (kind === 'case') [pattern, through] = [false, false];
     events.push({ type: 'close', kind });
   };
-  const flush = () => {
-    const seg = cur.trim();
-    cur = '';
+  const flush = text => {
+    const seg = text.trim();
     if (!seg) return false;
     // 段首可以叠几个控制词：`do case …`、`else if …`、`then for …`
     const words = seg.split(/\s+/);
@@ -130,83 +290,34 @@ export function flow(command) {
     list.push(last);
     return true;
   };
-  let cur = '';
-  let quote = null;
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i];
-    if (quote) {
-      cur += ch;
-      if (ch === '\\' && quote === '"') cur += command[++i] ?? '';
-      else if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '\\') {
-      cur += ch + (command[++i] ?? '');
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      cur += ch;
-      continue;
-    }
-    if ((ch === '$' && (command[i + 1] === '(' || command[i + 1] === '{')) || ch === '`') {
-      const end = closeOf(command, ch === '`' ? i : i + 1);
-      cur += command.slice(i, end + 1);
-      i = end;
-      continue;
-    }
-    // 2>&1、&> 这类重定向里的 & 不是分隔符
-    if (ch === '&' && (command[i - 1] === '>' || command[i + 1] === '>')) {
-      cur += ch;
-      continue;
-    }
-    if (ch === ';' || ch === '\n' || ch === '|' || ch === '&' || ch === '(' || ch === ')' || ch === '{' || ch === '}') {
-      const flushed = flush();
-      if (ch === '\n' && !flushed && ['&&', '||', '|'].includes(op)) continue; // `a &&` 换行接着写，还是同一串
-      const inCase = stack.at(-1) === 'case';
-      op = (ch === '|' || ch === '&') && command[i + 1] === ch ? ch + command[++i] : ch;
-      if (op === '|' && command[i + 1] === '&') i++;
-      if (flushed) last.next = op;
-      if (op === '&') for (const e of list) e.bg = true;
-      if (op === '&' || op === ';' || op === '\n') list = [];
-      if (inCase && ch === ';' && /[;&]/.test(command[i + 1] ?? '')) {
-        // ;;、;&、;;& 结束一个分支
-        const end = /^;(?:;&|;|&)/.exec(command.slice(i))[0];
-        i += end.length - 1;
-        [pattern, through] = [true, end !== ';;'];
-      } else if (inCase && pattern && ch === '(') continue; // 模式前面可以带一个左括号：`(a) …`
-      else if (inCase && pattern && ch === ')') {
-        events.push({ type: 'branch', kind: 'case', through });
-        [pattern, through] = [false, false];
-      } else if (ch === '(' || ch === '{') open(ch);
-      else if (ch === ')') close('(');
-      else if (ch === '}') close('{');
-      continue;
-    }
-    cur += ch;
+  let from = 0;
+  for (const i of seps) {
+    if (i < from || plainAmp(s, i)) continue; // 小于 from 的，是 &&、;; 的第二个字
+    const ch = s[i];
+    const flushed = flush(s.slice(from, i));
+    from = i + 1;
+    if (ch === '\n' && !flushed && ['&&', '||', '|'].includes(op)) continue; // `a &&` 换行接着写，还是同一串
+    const inCase = stack.at(-1) === 'case';
+    op = (ch === '|' || ch === '&') && s[i + 1] === ch ? ch + ch : ch;
+    if (op.length > 1 || (op === '|' && s[i + 1] === '&')) from++;
+    if (flushed) last.next = op;
+    if (op === '&') for (const e of list) e.bg = true;
+    if (op === '&' || op === ';' || op === '\n') list = [];
+    if (inCase && ch === ';' && /[;&]/.test(s[i + 1] ?? '')) {
+      // ;;、;&、;;& 结束一个分支
+      const end = /^;(?:;&|;|&)/.exec(s.slice(i, i + 3))[0];
+      from = i + end.length;
+      [pattern, through] = [true, end !== ';;'];
+    } else if (inCase && pattern && ch === '(') continue; // 模式前面可以带一个左括号：`(a) …`
+    else if (inCase && pattern && ch === ')') {
+      events.push({ type: 'branch', kind: 'case', through });
+      [pattern, through] = [false, false];
+    } else if (ch === '(' || ch === '{') open(ch);
+    else if (ch === ')') close('(');
+    else if (ch === '}') close('{');
   }
-  flush();
+  flush(s.slice(from));
   return events;
-}
-
-// 从 open（指向 ( { 或 `）找到配对的收尾位置；找不到就到末尾。
-export function closeOf(s, open) {
-  const o = s[open];
-  if (o === '`') {
-    const j = s.indexOf('`', open + 1);
-    return j === -1 ? s.length - 1 : j;
-  }
-  const c = o === '(' ? ')' : '}';
-  let depth = 0;
-  for (let j = open; j < s.length; j++) {
-    if (s[j] === '\\') {
-      j++;
-      continue;
-    }
-    if (s[j] === o) depth++;
-    else if (s[j] === c && --depth === 0) return j;
-  }
-  return s.length - 1;
 }
 
 // 粗略的 shell 分词：认单引号、双引号，不展开变量。

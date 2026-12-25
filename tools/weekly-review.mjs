@@ -16,7 +16,7 @@
 //      会话记录目录默认 ~/.claude/projects，可用 AGENT_KIT_SESSIONS_ROOT 覆盖。
 //   10. 审查闸（#326）：近 7 天派了几轮审查、拦了几次、写「新范围」放行几次（hooks/review-gate.mjs 的账本）。
 // 会话复盘本身用 my-skills 的 session-retro（my-skills#28），这里不重复做。
-// 它只汇总、不下结论，也不写任何规则；「哪条该升级、哪个是新坑」由每周整理的人来判断，照 LESSONS「只出提案」。
+// 它只汇总、不下结论，也不写任何规则；「哪条该升级、哪个是新坑」由每周整理的人来判断，照 LESSONS「怎么升级」。
 // 自己不带调度。第 3、4 节另有机器可读输出 --json（#80）：数字分身每周提案收口（digital-twin proposal_digest.py）
 // 每周一调起它，把「再犯」和〔提议〕的条目列进待决提案卡片；怎么认这两种条目只在这里做一份，那边只消费结果。
 //   node tools/weekly-review.mjs            生成并打印文件路径
@@ -37,8 +37,9 @@ import { isCode, isTest, parseDiff } from '../git-hooks/change-guard.mjs';
 // 命中读取、切点与计数由 doctor 的 summarizeLessonHits 共用；周报只负责呈现项目列。
 export function summarizeHits(now, titles = {}, dir = stateDir()) {
   const { after, head, beforeLine } = summarizeLessonHits({ dir, now });
-  const { list: rows, total, sessions, perSession } = after;
-  if (!rows.length) return [`${head}近 7 天没有命中（或 hook 还没装）。`, ...(beforeLine ? [beforeLine] : [])];
+  const { list: rows, total, sessions, perSession, blocks } = after;
+  const blocked = blocks.length ? ['', '执行前拦下的：', '', '| 检查 | 次数（会话数） | 项目 |', '|---|---|---|', ...blocks.map(([what, e]) => `| ${what} | ${e.times}（${e.sessions.size}） | ${[...e.projects].join('、') || '—'} |`)] : [];
+  if (!rows.length) return [`${head}近 7 天没有${blocks.length ? '提醒' : '命中（或 hook 还没装）'}。`, ...(beforeLine ? [beforeLine] : []), ...blocked];
   return [
     `${head}一共提醒 ${total} 次，${sessions} 个会话，平均每会话 ${perSession} 条。同一会话同一条只提醒一次；匹配是关键词比对上的次数，常见词会被放大。`,
     ...(beforeLine ? [beforeLine] : []),
@@ -47,7 +48,8 @@ export function summarizeHits(now, titles = {}, dir = stateDir()) {
     '|---|---|---|---|',
     ...rows.map(([id, v]) => `| ${id} ${titles[id] || ''} | ${v.reminded}（${v.sessions.size}） | ${v.matched} | ${[...v.projects].join('、') || '—'} |`),
     '',
-    '看法提示：同一条在两个以上项目被碰到，按 LESSONS「怎么升级」考虑升级；匹配次数远大于提醒次数、又从没真出过事的，可能是「触发」词太宽，考虑收窄或限定「改文件」「主目录」。',
+    '看法提示：同一条在两个以上项目被碰到，按 LESSONS「怎么升级」考虑升级；匹配次数远大于提醒次数、又从没真出过事的，可能是提醒的条件太宽，到 hooks/lib/card-triggers.mjs 收窄。',
+    ...blocked,
   ];
 }
 
@@ -99,8 +101,8 @@ const scanned = files => {
   return `扫了 ${projects.size} 个项目的 ${files.length} 份文件（${names.join('、') || '无'}）。`;
 };
 
-// levels：坑 → 层级词（LESSONS「升级」一行开头，#57）。〔文字〕〔提醒〕层又再犯的单列为升级首选；
-// 「关闭」的坑（已被代码消除）不进首选，又再犯时单列，先核实关闭依据。
+// levels：坑 → 层级词（「升级」一行开头，#57；没有正文的看标题括号）。〔文字〕〔提醒〕层又再犯的单列为升级首选；
+// 「关闭」的坑（已被代码消除，或盲测后删了正文）不进首选，又再犯时单列，先核实当时的理由。
 const WEAK = ['文字', '提醒'];
 const isPrime = (level, status) => WEAK.includes(level) && status !== '关闭';
 const statusMark = status => (status === '部分升级' ? '部分' : status === '关闭' ? '关闭' : '');
@@ -132,8 +134,8 @@ export function summarizeRecurrence(files, titles = {}, levels = {}, statuses = 
     '|---|---|---|---|',
     ...rows.map(([id, v]) => `| ${id} ${titles[id] || ''} | ${levels[id] ? `〔${levels[id]}〕${statusMark(statuses[id])}` : '—'} | ${v.n} | ${[...v.projects].join('、')} |`),
     '',
-    ...(prime.length ? [`升级首选（〔文字〕〔提醒〕层又再犯）：${prime.join('、')}。按 LESSONS「怎么升级」从〔结构〕往下找第一个做得到的层。`, ''] : []),
-    ...(reopened.length ? [`已关闭又再犯：${reopened.join('、')}。先核实关闭的依据（坑已被代码消除）还成不成立，不成立就撤回关闭，按「怎么升级」重新选层。`, ''] : []),
+    ...(prime.length ? [`升级首选（〔文字〕〔提醒〕层又再犯）：${prime.join('、')}。按 LESSONS「怎么升级」写成检查。`, ''] : []),
+    ...(reopened.length ? [`已关闭又再犯：${reopened.join('、')}。先核实关闭的依据（已被代码消除，或盲测说不看卡也会避开）还成不成立，不成立就按「怎么升级」写成检查。`, ''] : []),
     '看法提示：〔结构〕〔机检〕〔体检〕层的坑还在再犯，说明那一层没拦住，要改检查或换层；〔文字〕〔提醒〕层的再犯，就是文字没被遵守，往上升。',
   ];
 }
@@ -472,7 +474,7 @@ export function buildJson({ now = Date.now(), workRoot = defaultWorkRoot(), less
   const byFile = promotionsByFile(files);
   return {
     schema: 1,
-    day: new Date(now).toISOString().slice(0, 10),
+    day: new Date(now).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }),
     scanned: { projects: new Set(files.map(f => f.project)).size, files: files.length },
     recurrences,
     promotions: byFile.flatMap(f => f.pending.map(e => ({ project: f.project, file: f.name, ...e }))),
@@ -484,7 +486,7 @@ export function buildJson({ now = Date.now(), workRoot = defaultWorkRoot(), less
 const defaultSessionsRoot = () => process.env.AGENT_KIT_SESSIONS_ROOT || path.join(os.homedir(), '.claude', 'projects');
 
 export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWorkRoot(), home = os.homedir(), sessionsRoot = defaultSessionsRoot() } = {}) {
-  const day = new Date(now).toISOString().slice(0, 10);
+  const day = new Date(now).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
   const lines = [`# 每周整理输入（${day}）`, '', '自动汇总，只是材料，不是结论。新坑、升级都按 LESSONS 只出提案。', ''];
 
   lines.push('## 1. agent-kit 自检', '', '```', ...formatReport(runDoctor({ dir }), new Date(now).toISOString()), '```', '');

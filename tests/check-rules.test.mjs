@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RULES, admissionLines, checkPushed, checkRules, configDrift, report } from '../git-hooks/check-rules.mjs';
+import { BRANCH_ONLY, RULES, admissionLines, checkPushed, checkRules, configDrift, report } from '../git-hooks/check-rules.mjs';
 import { pushedElsewhere } from '../git-hooks/pre-push.mjs';
 import { DEFAULTS, readConfig } from '../git-hooks/config.mjs';
 
@@ -761,7 +761,7 @@ test('找不到本分支起点（origin/main 和 HEAD 不相连）：报 nobase�
   assert.deepEqual(found.map(v => v.kind), ['nobase']);
   assert.match(found[0].rule, /不能当成通过/);
   // 依赖起点的检查都关掉了，就不用找起点；nobase 自己也能关
-  write('scripts/hooks.json', JSON.stringify({ checkRules: { off: ['bigchange', 'desktop', 'untested', 'budget', 'admission', 'docrefs', 'chrome'] } }));
+  write('scripts/hooks.json', JSON.stringify({ checkRules: { off: BRANCH_ONLY } }));
   assert.deepEqual(only(root, 'nobase'), []);
   write('scripts/hooks.json', JSON.stringify({ checkRules: { off: ['nobase'] } }));
   assert.deepEqual(only(root, 'nobase'), []);

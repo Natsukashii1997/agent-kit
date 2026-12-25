@@ -1,80 +1,91 @@
-// 用真实 LESSONS 源和钩子的最终输出取证。以下字符串只作匹配输入，不运行其中的命令。
-import { test } from 'node:test';
+// 经验卡（LESSONS.md）和它指向的检查对得上；机器判不了的卡，盲测证明有用才许留正文（agent-kit#342）
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { LESSONS_FILE, parseLessons, findHits, formatReminder, run } from '../hooks/lessons-remind.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { RULES } from '../git-hooks/check-rules.mjs';
+import { LINE_RULES } from '../git-hooks/line-rules.mjs';
+import { LESSONS_FILE, parseLessons, run } from '../hooks/lessons-remind.mjs';
+import { CARDS } from '../hooks/lib/card-triggers.mjs';
+import { PITFALLS } from '../hooks/lib/pitfalls.mjs';
+import { earns } from '../tools/card-eval.mjs';
 
-const source = readFileSync(LESSONS_FILE, 'utf8');
+const ROOT = path.resolve(import.meta.dirname, '..');
+const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
+const source = fs.readFileSync(LESSONS_FILE, 'utf8');
 const cards = parseLessons(source);
-const active = cards.filter(c => c.triggers?.length);
 const byId = new Map(cards.map(c => [c.id, c]));
+const written = cards.filter(c => c.fix); // 有正文的
+// 每张有正文的卡：{ scenario, trap, rubric, none: [三次得分], card: [三次得分], example: 写进项目代码就该提醒的内容 }，由 tools/card-eval.mjs 写
+const SCORES = JSON.parse(read('tests/fixtures/lesson-cards.json'));
 
-test('经验卡按原文定位，编号不重复，旧编号只指向已有的独立条目', () => {
-  const heads = [...source.matchAll(/^## (G-\d+)\s+/gm)].map(m => m[1]);
-  assert.deepEqual(heads, cards.map(c => c.id));
+test('编号不重复，按行定位得到；没有正文的条目写明了归谁管，并入的指向已有条目', () => {
+  assert.deepEqual([...source.matchAll(/^## (G-\d+)\s+/gm)].map(m => m[1]), cards.map(c => c.id));
   assert.equal(byId.size, cards.length);
   for (const c of cards) {
-    assert.ok(source.split('\n')[c.line - 1].startsWith('## ' + c.id + ' '), c.id);
-    if (c.status !== '并入') continue;
-    assert.ok(byId.has(c.mergedInto), c.id);
-    assert.notEqual(byId.get(c.mergedInto).status, '并入', c.id);
-    assert.deepEqual(c.triggers, [], c.id);
+    assert.ok(source.split('\n')[c.line - 1].startsWith(`## ${c.id} `), c.id);
+    if (!c.fix) assert.ok(c.guards.length || ['关闭', '并入'].includes(c.status), `${c.id} 没有正文，括号里要写「改由检查守：…」「删」或「并入 G-xx」`);
+    if (c.status === '并入') assert.notEqual(byId.get(c.mergedInto)?.status ?? '并入', '并入', c.id);
   }
 });
 
-test('每张有触发词的卡都显示来自本卡的做法，不能只给标题、切断代码或截断括号', () => {
-  assert.ok(active.length > 0);
-  const lines = source.split('\n');
-  for (const c of active) {
-    const stop = cards[cards.indexOf(c)+1]?.line - 1;
-    const body = lines.slice(c.line, Number.isFinite(stop) ? stop : undefined);
-    const pos = body.findIndex(line => line.startsWith('- 正确做法：'));
-    assert.ok(pos >= 0, c.id);
-    const inline = body[pos].slice('- 正确做法：'.length).trim();
-    const nested = body.slice(pos+1).find(s => s.trim())?.match(/^\s+(?:[-*]|\d+[.)、])\s+(.+)/)?.[1]?.trim();
-    assert.ok(c.fix?.trim(), c.id + ' 做法被漏读');
-    assert.equal(c.fix, inline || nested, c.id + ' 做法串到了别的字段');
-    const shown = formatReminder([c], 'LESSONS.md').split('第 '+c.line+' 行）：')[1]?.trim();
-    assert.ok(shown && c.fix.startsWith(shown), c.id + ' 未送出本卡做法');
-    assert.equal((shown.match(/`/g) || []).length % 2, 0, c.id);
-    assert.equal((shown.match(/（/g) || []).length, (shown.match(/）/g) || []).length, c.id);
-    assert.doesNotMatch(shown, /(?:…|\.\.\.)$/u, c.id + ' 应保留完整意思');
-  }
-});
-
-// 给每张已启用卡一条具体输入，不由触发词列表反推期待结果。新卡应同时增加一条输入。
-const examples = {
-  'G-01':'/tmp/demo','G-02':'row.created.slice(0,16)','G-04':'git add -A','G-05':'LaunchAgents',
-  'G-07':'createServer()','G-08':'set -eu','G-11':'new KeyboardEvent()','G-12':'sleep 7200',
-  'G-13':'model_cooldowns','G-14':'hermes cron rm probe','G-17':'WKWebView','G-18':'launchctl bootout',
-  'G-19':'EnvironmentVariables','G-20':'DarkWake','G-24':'governor_evict','G-25':'stopped responding',
-  'G-26':'approval_mode','G-27':'auth login','G-28':'const claude = 1','G-29':'故意改坏',
-  'G-30':'set_timeout','G-31':'reload_preferences','G-32':'pkill -f','G-33':'evaluateJavaScript',
-  'G-34':'class FakeRuntime','G-35':'runtime.sendMessage','G-36':'prompt-textarea','G-37':'cghidEventTap',
-  'G-38':'resolvingSymlinksInPath','G-39':'allocatedSize','G-40':'验红','G-41':'trashItem(at: target)',
-  'G-42':'ps eww','G-43':'ou_999bbb','G-44':'@font-face','G-45':'spawnSync(bin, args, { cwd })',
-  'G-46':'core.hooksPath','G-50':'ProcessType','G-51':'--append-system-prompt-file','G-52':'userDataDir',
-  'G-53':'APP_DATA_DIR=/tmp/x /Applications/Demo.app/Contents/MacOS/Demo','G-54':'globalThis.chrome = {}',
-  'G-55': "const inUse = processes.includes('Google Chrome.app/Contents/MacOS');", // 只认进程，提醒但不拦；拦的写法见 formal-chrome.test.mjs
+// 「执行前」「推送前」后面写检查的名字，别处写文件路径
+const KINDS = {
+  执行前: [...PITFALLS.map(p => p.kind), ...[...read('hooks/bash-precheck.mjs').matchAll(/\bkind: '([\w-]+)'/g)].map(m => m[1])],
+  推送前: Object.keys(RULES),
 };
-test('真实卡片经工具输入送到提醒出口。文档编辑不触发，提醒不放行也不拒绝', () => {
-  assert.deepEqual(Object.keys(examples).sort(), active.map(c => c.id).sort());
-  const prev = process.env.AGENT_KIT_NO_LOG;
+// 别的仓库里的检查：那边的代码要写着本条编号，或者本条写明守不到什么。不在这台电脑上的（CI）核对不了，跳过
+const ELSEWHERE = /^(?:digital-twin|my-skills)\//;
+const WORK = path.resolve(execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: ROOT, encoding: 'utf8' }).trim(), '../..');
+const cites = (g, id) => !fs.existsSync(path.join(WORK, g.split('/')[0], '.git')) || spawnSync('grep', ['-rqw', id, path.join(WORK, g)]).status === 0;
+
+test('写着归检查守的，那几项检查真的在', () => {
+  for (const c of cards) for (const g of c.guards) {
+    const [where, kinds = ''] = g.split(' ');
+    if (!KINDS[where]) {
+      if (ELSEWHERE.test(g)) assert.ok(c.gap || cites(g, c.id), `${c.id}：${g} 里没提到本条，守没守住说不准；只守一部分的写「守不到：…」`);
+      else assert.ok(fs.existsSync(path.join(ROOT, g)), `${c.id}：没有 ${g}`);
+      continue;
+    }
+    for (const k of kinds.split('、')) assert.ok(KINDS[where].includes(k), `${c.id}：${where}没有「${k}」这项检查`);
+  }
+});
+
+test('反过来：每条检查都登记在自己的编号下；代码、规则里提到的编号都查得到', () => {
+  for (const [where, list] of [['执行前', PITFALLS], ['推送前', LINE_RULES]])
+    for (const { id, kind } of list) assert.ok(byId.get(id)?.guards.some(g => g.startsWith(`${where} `) && g.slice(4).split('、').includes(kind)), `${where} ${kind} 没登记在 ${id} 下`);
+  const cited = execFileSync('git', ['grep', '-hoE', 'G-[0-9]{2}', '--', 'hooks', 'git-hooks', 'tools', 'global', 'docs/*.md', '*.md'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter(Boolean);
+  assert.deepEqual([...new Set(cited)].filter(id => !byId.has(id)), []);
+});
+
+test('有正文的卡都有盲测成绩：有卡的中位数比没卡高 2 分以上', () => {
+  assert.deepEqual(Object.keys(SCORES).sort(), written.map(c => c.id).sort(), '加卡先跑 tools/card-eval.mjs，成绩写进 tests/fixtures/lesson-cards.json；删卡连成绩一起删');
+  for (const [id, s] of Object.entries(SCORES)) {
+    assert.ok(s.none.length >= 3 && s.card.length >= 3 && s.scenario && s.trap && s.rubric.length, id);
+    assert.ok(earns(s), `${id}：没看过 ${s.none.join('、')}，看过 ${s.card.join('、')}，中位数高不到 2 分，删掉`);
+  }
+});
+
+test('有正文的卡：写下样例那种代码就送出本卡的做法，用命令写也送；改文档不提醒；只提醒，不放行也不拒绝', () => {
+  assert.deepEqual(Object.keys(CARDS).sort(), written.map(c => c.id).sort(), '什么时候送写在 hooks/lib/card-triggers.mjs，和有正文的卡一一对应');
+  const env = process.env.AGENT_KIT_NO_LOG;
+  process.env.AGENT_KIT_NO_LOG = '1';
   try {
-    process.env.AGENT_KIT_NO_LOG = '1';
-    for (const [id, content] of Object.entries(examples)) {
-      const write = file_path => ({tool_name:'Write',cwd:'/fixture/repo',tool_input:{file_path,content}});
-      const request = write('/fixture/repo/sample.js');
-      assert.ok(findHits(cards, request).some(h => h.entry.id === id), id);
-      assert.equal(run(write('/fixture/repo/sample.md'), source), '', id);
-      const ctx = JSON.parse(run(request,source)).hookSpecificOutput;
-      assert.equal(ctx.permissionDecision, undefined);
-      assert.equal(ctx.hookEventName, 'PreToolUse');
-      assert.ok(ctx.additionalContext.includes('- ' + id + ' '), id);
-      assert.ok(ctx.additionalContext.includes('第 ' + byId.get(id).line + ' 行）：'), id);
+    for (const c of written) {
+      const { example } = SCORES[c.id];
+      const byTool = name => run({ tool_name: 'Write', cwd: ROOT, tool_input: { file_path: path.join(ROOT, name), content: example } }, () => source);
+      const byShell = name => run({ tool_name: 'Bash', cwd: ROOT, tool_input: { command: `cat > ${name} <<'EOF'\n${example}\nEOF` } }, () => source);
+      for (const write of [byTool, byShell]) {
+        assert.equal(write('a.md'), '', c.id);
+        const ctx = JSON.parse(write('a.js') || '{}').hookSpecificOutput;
+        assert.equal(ctx?.permissionDecision, undefined);
+        assert.ok(ctx?.additionalContext.includes(`- ${c.id} ${c.title}：${c.fix}`), `${c.id} 没送出本卡做法`);
+      }
+      assert.match(c.fix, /^[^。]{10,200}。$/u, `${c.id} 只写一句话，200 字以内：提醒送出去的就是这一句，多写的没人看`);
     }
   } finally {
-    if (prev === undefined) delete process.env.AGENT_KIT_NO_LOG;
-    else process.env.AGENT_KIT_NO_LOG = prev;
+    if (env === undefined) delete process.env.AGENT_KIT_NO_LOG;
+    else process.env.AGENT_KIT_NO_LOG = env;
   }
 });

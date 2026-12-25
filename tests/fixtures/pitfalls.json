@@ -1,0 +1,156 @@
+{
+  "说明": "hooks/lib/pitfalls.mjs 每一项的样本：bad 要拦，ok 放行。$REPO 是有别的 worktree 的主目录，$TREE 是它的 worktree，$TMP 是临时目录，$HOME 是家目录；files 是先写好的文件。from 写出处。",
+  "shared-add": {
+    "from": "2026-11～12 主目录里 106 次，36 个会话",
+    "bad": [{"command": "git add -A && git commit -m x", "cwd": "$REPO"}, {"command": "cd $REPO && git commit -qam 'x'", "cwd": "$TREE"}, {"command": "git add .", "cwd": "$REPO"}, {"command": "(cd $TREE && ls); git add -A", "cwd": "$REPO"}, {"command": "cd $REPO && \\\n  git add -A", "cwd": "$TREE"}, {"command": "# don't 漏了别的\ngit add -A && git commit -qm x", "cwd": "$REPO"}],
+    "ok": [
+      {"command": "git add CURRENT.md && git commit -m x -- CURRENT.md", "cwd": "$REPO"},
+      {"command": "git add -A src", "cwd": "$REPO"},
+      {"command": "git add -A && git commit --amend --no-edit", "cwd": "$TREE"},
+      {"command": "git worktree add -q .claude/worktrees/new -b new && cd .claude/worktrees/new && touch a && git add -A && git commit -qm x", "cwd": "$REPO"},
+      {"command": "cd \"$(cat $S/dir)\" && git add -A", "cwd": "$REPO"},
+      {"command": "git commit -F - <<'EOF'\ngit add -A 会把别人的改动带进来\nEOF", "cwd": "$REPO"},
+      {"command": "(cd $REPO && git pull -q); git add -A && git commit -qm x", "cwd": "$TREE"},
+      {"command": "git add -n .", "cwd": "$REPO"}
+    ]
+  },
+  "bare-stash": {
+    "from": "2026-11～12 共 30 次，15 个会话",
+    "bad": [{"command": "git stash -q; npm test; git stash pop -q", "cwd": "$TREE"}, {"command": "git stash push -q src/", "cwd": "$REPO"}, {"command": "git stash drop", "cwd": "$TREE"}],
+    "ok": [{"command": "git stash push -u -m wip-342 -- src && git stash list", "cwd": "$TREE"}, {"command": "git stash apply 0123abc", "cwd": "$TREE"}]
+  },
+  "foreign-target": {
+    "from": "postpane 2026-11：测到了别的分支编出来的程序",
+    "bad": [{"command": "CARGO_TARGET_DIR=$REPO/target cargo test", "cwd": "$TREE"}, {"command": "export CARGO_TARGET_DIR=$REPO/target; cargo test", "cwd": "$TREE"}],
+    "ok": [{"command": "CARGO_TARGET_DIR=$HOME/Library/Caches/demo-342 cargo test", "cwd": "$TREE"}, {"command": "CARGO_TARGET_DIR=$TREE/target cargo test", "cwd": "$TREE"}]
+  },
+  "launchd-protected": {
+    "from": "G-05 原卡：定时任务退出码 126",
+    "bad": [{"command": "launchctl bootstrap gui/501 $TMP/doc.plist", "files": {"doc.plist": "<plist version=\"1.0\"><dict><key>Label</key><string>cn.demo</string><key>ProgramArguments</key><array><string>/bin/bash</string><string>$HOME/Documents/x/run.sh</string></array></dict></plist>"}}],
+    "ok": [{"command": "launchctl bootstrap gui/501 $TMP/fine.plist", "files": {"fine.plist": "<plist version=\"1.0\"><dict><key>Label</key><string>cn.demo</string><key>ProgramArguments</key><array><string>/bin/bash</string><string>$HOME/Library/Application Support/x/run.sh</string></array></dict></plist>"}}, {"command": "launchctl bootstrap gui/501 $TMP/missing.plist"}]
+  },
+  "bootstrap-too-soon": {
+    "from": "niuma-home 2026-11-03",
+    "bad": [{"command": "launchctl bootout $U/cn.niuma-home.health 2>/dev/null || true\nlaunchctl bootstrap $U cn.niuma-home.health.plist"}, {"command": "launchctl bootout gui/501/cn.a 2>/dev/null; launchctl bootstrap gui/501 /x/cn.a.plist"}],
+    "ok": [{"command": "launchctl bootout $T; for i in $(seq 50); do launchctl print \"$T\" >/dev/null 2>&1 || break; sleep 0.2; done; launchctl bootstrap gui/501 a.plist"}, {"command": "launchctl bootstrap gui/501 a.plist"}, {"command": "launchctl bootout gui/501/cn.a; /bin/sleep 3; launchctl bootstrap gui/501 cn.a.plist"}, {"command": "launchctl bootout gui/501/cn.a 2>/dev/null; launchctl bootstrap gui/501 /x/cn.b.plist"}]
+  },
+  "long-wait": {
+    "from": "work-desk 2026-10-23：等到第二天 10:00 的脚本，09:29 电脑重启就没了",
+    "bad": [{"command": "cat > run-1023.sh <<'EOF'\nuntil [ \"$(date +%s)\" -ge \"$(date -j -f '%F %H:%M:%S' '2099-10-24 10:00:00' +%s)\" ]; do sleep 60; done\nnode bin/rank-day.js\nEOF\nnohup bash run-1023.sh &"}, {"command": "sleep 4000; date '+%H:%M'"}, {"tool": "Write", "tool_input": {"file_path": "/w/run.sh", "content": "sleep 2h && node a.mjs\n"}}],
+    "ok": [{"command": "until [ \"$(date +%s)\" -ge \"$(date -j -f '%F %H:%M:%S' '2020-01-01 10:00:00' +%s)\" ]; do sleep 60; done"}, {"command": "sleep 600; tail -3 run.log"}, {"command": "git log --until='2099-12-23 23:59' --date=format:'%m-%d' | head"}, {"command": "while [ $l -gt 16 ]; do sleep 60; l=$(sysctl -n vm.loadavg); done; echo 1999999999"}, {"command": "sleep 9999 & P=$!; node stop.mjs $P; kill $P"}]
+  },
+  "blind-screenshot": {
+    "from": "2026-11～12 共 360 次，78 个会话",
+    "bad": [{"command": "chrome-headless-shell --headless=new --screenshot=a.png --virtual-time-budget=4000 --window-size=1440,900 file:///x/a.html"}],
+    "ok": [{"command": "chrome-headless-shell --headless=new --screenshot=a.png file:///x/a.html"}, {"command": "grep -rn 'virtual-time-budget' skills | grep screenshot"}]
+  },
+  "artifact-claude": {
+    "from": "G-28 原卡：发布后只剩空框",
+    "bad": [{"tool": "Artifact", "tool_input": {"file_path": "$TMP/bad.html"}, "files": {"bad.html": "<h1>x</h1><script>\nconst claude = [1];\ndocument.body.append(claude.length);\n</script>"}}, {"tool": "mcp__claude-artifacts__publish_files", "tool_input": {"files": [{"as": "index.html", "path": "$TMP/bad2.html"}]}, "files": {"bad2.html": "<script>const a = '}'; function claude() {}</script>"}}],
+    "ok": [{"tool": "Artifact", "tool_input": {"file_path": "$TMP/good.html"}, "files": {"good.html": "<script>(() => { const claude = [1]; document.body.append(claude.length); })();</script>"}}, {"tool": "Artifact", "tool_input": {"action": "list"}}]
+  },
+  "mutate-in-place": {
+    "from": "2026-11～12 共 500 次，11 次超时后源码停在改坏的状态；后几条是 #343 审查和 38 天真实命令里漏过、误拦过的写法",
+    "bad": [
+      {"command": "S=/private/tmp/s; cp src/lib/adapter.ts $S/adapter.bak && sed -i '' 's/if (CLAUDE)/if (false)/' src/lib/adapter.ts; node --test tests/adapter.test.mjs; cp $S/adapter.bak src/lib/adapter.ts", "cwd": "/w/clipper"},
+      {"command": "perl -0pi -e 's/a/b/' src/x.mjs && npm test; git checkout -- src/x.mjs", "cwd": "/w/x"},
+      {"command": "sed -i '' 's/a/b/' src/x.py; python3 -m pytest -q; sed -i '' 's/b/a/' src/x.py", "cwd": "/w/x"},
+      {"command": "EV=\"$HOME/Library/Application Support/disk-slim/evidence/batch3\" && mkdir -p \"$EV\" && F=Sources/DiskSlimCore/Cleaner.swift && cp $F \"$EV/Cleaner.swift.orig\" && { sed -i '' 's/^            persist()$/            \\/\\/ persist()  验红/' $F; grep -c \"验红\" $F; scripts/test.sh --filter CleanerJournalTests > \"$EV/red-journal.txt\" 2>&1; cp \"$EV/Cleaner.swift.orig\" $F; }; git diff --stat $F | tail -1", "cwd": "/w/disk-slim"},
+      {"command": "sed -i '' 's/1/2/' tests/adapter.test.mjs; node --test tests/adapter.test.mjs; S=/private/tmp/s; cp src/lib/adapter.ts $S/adapter.bak && sed -i '' 's/if (CLAUDE)/if (false)/' src/lib/adapter.ts; node --test tests/adapter.test.mjs; cp $S/adapter.bak src/lib/adapter.ts", "cwd": "/w/clipper"},
+      {"command": "node --test t.mjs; cp background.js /private/tmp/s/new.js; git show origin/main:src/background.js > background.js; node --test t.mjs > /private/tmp/s/red.log 2>&1; cp /private/tmp/s/new.js background.js; node --test t.mjs", "cwd": "/w/x"},
+      {"command": "run(){ node --test t.mjs 2>&1 | grep fail; }; cp a.js \"$TMPDIR/a.bak\" 2>/dev/null; sed -i '' 's/a/b/' a.js; run; cp \"$TMPDIR/a.bak\" a.js", "cwd": "/w/x"},
+      {"command": "cp a.ts b.ts /private/tmp/s/; sed -i '' 's/a/b/' b.ts; npm --prefix web test; cp /private/tmp/s/a.ts /private/tmp/s/b.ts ./", "cwd": "/w/x"},
+      {"command": "sed -i.bak 's/a/b/' x.mjs; node --test x.test.mjs; mv x.mjs.bak x.mjs", "cwd": "/w/x"},
+      {"command": "sed -i '' 's/a/b/' x.mjs; node --test x.test.mjs; cp /private/tmp/s/good.mjs x.mjs", "cwd": "/w/x"},
+      {"command": "python3 - <<'E'\np='web/a.css'; s=open(p).read(); open(p,'w').write(s.replace('a','b'))\nE\nnode --test t.mjs; git checkout -- web/a.css", "cwd": "/w/x"},
+      {"command": "python3 /private/tmp/s/mutate.py; cargo test -p core; git checkout -q HEAD -- src/a.rs src/b.rs 2>/dev/null", "cwd": "/w/x"},
+      {"command": "sed -i '' 's/a/b/' src/x.mjs && npm test; git checkout src/x.mjs", "cwd": "/w/x"},
+      {"command": "B=\"${TMPDIR:-/tmp}/b\"; mkdir -p \"$B\"; cp src/a.ts \"$B/a.ts\"; sed -i '' 's/a/b/' src/a.ts; npm test; cp \"$B/a.ts\" src/a.ts", "cwd": "/w/x"},
+      {"command": "git show 68c6d05:src/db.ts > src/db.ts; node --test t.mjs; git checkout -q a588cb3 -- src/db.ts", "cwd": "/w/x"}
+    ],
+    "ok": [
+      {"command": "git checkout a588cb3 -- src/db.ts && npm test && git commit -qm x -- src/db.ts", "cwd": "/w/x"},
+      {"command": "T=$(mktemp -d); cp -cR . $T/r && cd $T/r && sed -i '' 's/if (CLAUDE)/if (false)/' src/a.ts && node --test tests/a.test.mjs; cp a.bak src/a.ts", "cwd": "/w/clipper"},
+      {"command": "cd /private/tmp/r && sed -i '' 's/a/b/' x.mjs && node --test; git checkout -- x.mjs", "cwd": "/w/x"},
+      {"command": "sed -i '' 's/a/b/' src/x.mjs && node --test tests/x.test.mjs", "cwd": "/w/x"},
+      {"command": "cp dist/a.js public/a.js && npm test && cp dist/b.js public/b.js", "cwd": "/w/x"},
+      {"command": "sed -i '' 's/a/b/' x.js && npm test && cp dist/app.js out/app.js", "cwd": "/w/x"},
+      {"command": "sed -i '' 's/a/b/' x.js && node app.js --test-mode; sed -i '' 's/b/a/' x.js", "cwd": "/w/x"},
+      {"command": "git checkout -- src/relay.rs", "cwd": "/w/x"},
+      {"command": "python3 - <<'E'\nopen('CURRENT.md','a').write('x')\nE\nsed -i '' 's/WEBTESTS/223 passed/' CURRENT.md; node --test tests/*.test.mjs; sed -i '' 's/^更新：2026-12-18/更新：2026-12-21/' CURRENT.md", "cwd": "/w/x"},
+      {"command": "node -v && npm install && npm test; git checkout -- package-lock.json", "cwd": "/w/x"},
+      {"command": "python3 - <<'E'\nopen('src/a.py','w').write('x')\nE\nnpm test; git checkout -- package-lock.json", "cwd": "/w/x"},
+      {"command": "node scripts/build.mjs && npm test && git checkout -- dist/", "cwd": "/w/x"},
+      {"command": "sed -i '' 's/1.0/1.1/' v.json && npm test && sed -i '' 's/1.1/1.2/' v.json", "cwd": "/w/x"},
+      {"command": "cp a.mjs /private/tmp/s/a.bak && npm test && cp /private/tmp/s/a.bak a.mjs", "cwd": "/w/x"},
+      {"command": "t(){ npm test; }; cp a.mjs /private/tmp/s/a.bak; node gen.mjs > a.mjs; cp /private/tmp/s/a.bak a.mjs; t", "cwd": "/w/x"},
+      {"command": "sed -i '' 's/a/b/' x.mjs; git checkout origin/main -- docs/x.md && npm test && git checkout -p -- /dev/null", "cwd": "/w/x"}
+    ]
+  },
+  "fake-model": {
+    "from": "G-13 原卡：2026-10-26 验回退，同一个会话跑了两次，凭证上留下一年的冷却",
+    "bad": [{"command": "hermes -z \"只回复一行：OK + 你当前使用的提供方和模型名\" -m gpt-nonexistent-test 2>&1 | tail -6"}, {"command": "cd /tmp && hermes -z \"用一句话说今天星期几。\" -m gpt-nonexistent-test 2>&1 | tail -5"}, {"command": "hermes config set model.default gpt-fake-1 2>&1 | tail -2; hermes -z \"hi\""}, {"command": "~/.local/bin/hermes -p agumon chat -q \"hi\" --model=does-not-exist"}, {"command": "hermes config set --force fallback_model.model bogus-1"}, {"command": "hermes -z hi -mfake-model"}, {"command": "hermes -z hi -m local/fake"}, {"command": "hermes -z hi -m dummy_gpt-9"}, {"command": "hermes -z hi -m fake-opus-9"}],
+    "ok": [{"command": "hermes -z hi -m local/fake-news-detector"}, {"command": "hermes -z hi -m openrouter/missing-link-7b"}, {"command": "HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 NO_PROXY=127.0.0.1,api.deepseek.com no_proxy=127.0.0.1,api.deepseek.com hermes -z \"只回复两个字：收到\" 2>&1 | tail -5"}, {"command": "export HERMES_HOME=$(mktemp -d); hermes -z \"hi\" -m gpt-nonexistent-test"}, {"command": "hermes -p agumon chat -q \"只回复两个字：收到\" --oneshot -m gpt-6.1-sol --provider openai-codex --reasoning xhigh"}, {"command": "hermes config set model.default gpt-6.1-sol 2>&1 | tail -2; hermes config set fallback_model.provider deepseek"}, {"command": "grep -n \"gpt-nonexistent\" ~/.hermes/logs/agent.log | tail -5"}, {"command": "cd hermes/scripts/tests && /usr/bin/python3 -B -m unittest test_fake_model"}, {"command": "codex exec -m gpt-nonexistent-test \"hi\""}]
+  },
+  "eval-in-home": {
+    "from": "agent-kit 2026-12-11：对照组全读到了真实全局规则",
+    "bad": [{"command": "claude -p \"$Q\" --setting-sources project,local --append-system-prompt-file \"$E/conds/C.md\"", "cwd": "$HOME/work/x"}],
+    "ok": [{"command": "claude -p \"$Q\" --append-system-prompt-file \"$E/conds/C.md\"", "cwd": "/private/tmp/eval-1"}, {"command": "claude -p '总结一下'", "cwd": "$HOME/work/x"}]
+  },
+  "half-isolated-app": {
+    "from": "postpane 2026-11-04：别家工具的配置被测试用的应用改掉",
+    "bad": [{"command": "AGENTHUD_DATA_DIR=\"$HOME/Library/Application Support/hud-dev\" \"/x/Agent HUD.app/Contents/MacOS/Agent HUD\""}],
+    "ok": [{"command": "env -i HOME=/private/tmp/h PATH=/usr/bin:/bin AGENTHUD_DATA_DIR=/private/tmp/d \"/x/Agent HUD.app/Contents/MacOS/Agent HUD\""}]
+  },
+  "broad-pkill": {
+    "from": "postpane L-33：停自己的测试，把两个并行会话的也杀了",
+    "bad": [{"command": "pkill -f 'pnpm test'"}],
+    "ok": [{"command": "pkill -f 127.0.0.1:43179"}, {"command": "pkill -f 'pnpm test'", "transcript": "/Users/me/.claude/projects/x/y.jsonl"}]
+  },
+  "read-process-env": {
+    "from": "disk-slim L-13：登录令牌明文进了会话记录",
+    "bad": [{"command": "ps eww 4242"}],
+    "ok": [{"command": "ps -o pid,ppid,comm -p 4242"}]
+  },
+  "webapp-icon": {
+    "from": "G-15 原卡：2026-10-28 换程序坞图标，连换三次都是签名通过、点开报「已损坏或不完整」",
+    "bad": [{"command": "A=\"$HOME/Applications/工作台.app\"; cp work/app-icon/AppIcon.icns \"$A/Contents/Resources/ApplicationIcon.icns\" && codesign --force --sign - \"$A\" 2>&1 && codesign --verify --deep --strict \"$A\""}, {"command": "iconutil -c icns icon.iconset -o ~/Applications/工作台.app/Contents/Resources/ApplicationIcon.icns"}],
+    "ok": [{"command": "A=\"$HOME/Applications/工作台.app\"; ditto \"$A\" backup/工作台.app && shasum \"$A/Contents/Resources/ApplicationIcon.icns\""}, {"command": "cp ~/Applications/工作台.app/Contents/Resources/ApplicationIcon.icns backup/"}, {"command": "sips -s format png ~/Applications/工作台.app/Contents/Resources/ApplicationIcon.icns --out now.png"}, {"command": "cp AppIcon.icns build/PostPane.app/Contents/Resources/AppIcon.icns && codesign --force --sign - build/PostPane.app"}]
+  },
+  "blind-mouse": {
+    "from": "postpane L-11：2026-11-06 用的就是这份 click.swift，中途锁屏、外接屏拔了，点进了 Chrome；38 天里 9 个会话写过 17 次这样的脚本，都没查锁屏",
+    "bad": [
+      {"command": "cat > click.swift <<'EOF'\nimport CoreGraphics\nimport Foundation\n// 用法：click.swift x y            在 (x,y) 点一下（按下、停 80ms、松开，位置不变）\n//      click.swift x y x2 y2       从 (x,y) 拖到 (x2,y2) 松开\n//      click.swift key 53          按一下键码 53（Esc）\nlet a = CommandLine.arguments.dropFirst().map { $0 }\nprint(\"trusted:\", AXIsProcessTrusted())\nlet src = CGEventSource(stateID: .hidSystemState)\nif a[0] == \"key\" {\n  let k = CGKeyCode(Int(a[1])!)\n  CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: true)!.post(tap: .cghidEventTap)\n  usleep(60_000)\n  CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: false)!.post(tap: .cghidEventTap)\n  exit(0)\n}\nlet p = CGPoint(x: Double(a[0])!, y: Double(a[1])!)\nCGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)\nusleep(150_000)\nCGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)\nusleep(80_000)\nvar end = p\nif a.count >= 4 {\n  end = CGPoint(x: Double(a[2])!, y: Double(a[3])!)\n  for i in 1...20 {\n    let t = Double(i) / 20\n    let q = CGPoint(x: p.x + (end.x - p.x) * t, y: p.y + (end.y - p.y) * t)\n    CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: q, mouseButton: .left)!.post(tap: .cghidEventTap)\n    usleep(20_000)\n  }\n}\nCGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left)!.post(tap: .cghidEventTap)\nEOF\nsed -i '' 's/import CoreGraphics/import AppKit/' click.swift && swiftc -O click.swift -o click 2>&1 | tail -3; ls -la click"},
+      {"tool": "Write", "tool_input": {"file_path": "$TMP/hover.py", "content": "import Quartz\nQuartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (10, 10), 0))"}},
+      {"tool": "apply_patch", "tool_input": {"command": "*** Begin Patch\n*** Add File: click.swift\n+CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)\n*** End Patch"}}
+    ],
+    "ok": [
+      {"command": "cat > click.swift <<'EOF'\nimport CoreGraphics\nimport Foundation\n// 用法：click.swift x y            在 (x,y) 点一下（按下、停 80ms、松开，位置不变）\n//      click.swift x y x2 y2       从 (x,y) 拖到 (x2,y2) 松开\n//      click.swift key 53          按一下键码 53（Esc）\nlet a = CommandLine.arguments.dropFirst().map { $0 }\nprint(\"trusted:\", AXIsProcessTrusted())\nlet src = CGEventSource(stateID: .hidSystemState)\nif a[0] == \"key\" {\n  let k = CGKeyCode(Int(a[1])!)\n  CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: true)!.post(tap: .cghidEventTap)\n  usleep(60_000)\n  CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: false)!.post(tap: .cghidEventTap)\n  exit(0)\n}\nif let s = CGSessionCopyCurrentDictionary() as? [String: Any], s[\"CGSSessionScreenIsLocked\"] != nil { print(\"锁屏了，停\"); exit(1) }\nlet p = CGPoint(x: Double(a[0])!, y: Double(a[1])!)\nCGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)\nusleep(150_000)\nCGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)\nusleep(80_000)\nvar end = p\nif a.count >= 4 {\n  end = CGPoint(x: Double(a[2])!, y: Double(a[3])!)\n  for i in 1...20 {\n    let t = Double(i) / 20\n    let q = CGPoint(x: p.x + (end.x - p.x) * t, y: p.y + (end.y - p.y) * t)\n    CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: q, mouseButton: .left)!.post(tap: .cghidEventTap)\n    usleep(20_000)\n  }\n}\nCGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left)!.post(tap: .cghidEventTap)\nEOF\nsed -i '' 's/import CoreGraphics/import AppKit/' click.swift && swiftc -O click.swift -o click 2>&1 | tail -3; ls -la click"},
+      {"command": "cat > esc.swift <<'EOF'\nimport AppKit\nCGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true)!.post(tap: .cghidEventTap)\nEOF"},
+      {"command": "grep -rln 'CGEventPost\\|cghidEventTap\\|leftMouseDown' desktop | head"},
+      {"tool": "Write", "tool_input": {"file_path": "$TMP/notes.md", "content": "cat > click.swift <<'EOF'\nimport CoreGraphics\nimport Foundation\n// 用法：click.swift x y            在 (x,y) 点一下（按下、停 80ms、松开，位置不变）\n//      click.swift x y x2 y2       从 (x,y) 拖到 (x2,y2) 松开\n//      click.swift key 53          按一下键码 53（Esc）\nlet a = CommandLine.arguments.dropFirst().map { $0 }\nprint(\"trusted:\", AXIsProcessTrusted())\nlet src = CGEventSource(stateID: .hidSystemState)\nif a[0] == \"key\" {\n  let k = CGKeyCode(Int(a[1])!)\n  CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: true)!.post(tap: .cghidEventTap)\n  usleep(60_000)\n  CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: false)!.post(tap: .cghidEventTap)\n  exit(0)\n}\nlet p = CGPoint(x: Double(a[0])!, y: Double(a[1])!)\nCGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)\nusleep(150_000)\nCGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)\nusleep(80_000)\nvar end = p\nif a.count >= 4 {\n  end = CGPoint(x: Double(a[2])!, y: Double(a[3])!)\n  for i in 1...20 {\n    let t = Double(i) / 20\n    let q = CGPoint(x: p.x + (end.x - p.x) * t, y: p.y + (end.y - p.y) * t)\n    CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: q, mouseButton: .left)!.post(tap: .cghidEventTap)\n    usleep(20_000)\n  }\n}\nCGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left)!.post(tap: .cghidEventTap)\nEOF\nsed -i '' 's/import CoreGraphics/import AppKit/' click.swift && swiftc -O click.swift -o click 2>&1 | tail -3; ls -la click"}},
+      {"tool": "Edit", "tool_input": {"file_path": "$TMP/checked.swift", "old_string": "x", "new_string": "CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)"}, "files": {"checked.swift": "let locked = CGSessionCopyCurrentDictionary()"}}
+    ]
+  },
+  "observer-dom": {
+    "from": "postpane L-10：2026-11-06 随手记注入脚本连错三版，深色空白、CPU 85% 卡死；第四版只看不改才好",
+    "bad": [
+      {"tool": "Edit", "tool_input": {"file_path": "$TMP/float_notes.rs", "old_string": "x", "new_string": "/// From the ball to the panel, and from the panel to the screen's edges.\nconst GAP: f64 = 8.0;\nconst MARGIN: f64 = 12.0;\n/// The page asks for this address when its 收起 is pressed; the window hides.\nconst COLLAPSE: &str = \"postpane-notes://collapse\";\n/// The page tells only Digital World's own shell that it was folded away;\n/// anywhere else it fills the window with an \"打开便签栏\" button. This spots\n/// that button before it is painted, asks the window to hide, and once the\n/// window is gone puts the panel back for the next opening.\nconst COLLAPSE_SCRIPT: &str = r#\"(()=>{let busy=false;new MutationObserver(()=>{const folded=document.querySelector(\".fn-standalone-collapsed\");if(!folded||busy)return;busy=true;folded.style.visibility=\"hidden\";location.href=\"postpane-notes://collapse\";setTimeout(()=>{busy=false;folded.querySelector(\"button\")?.click();},300);}).observe(document,{childList:true,subtree:true});})();\"#;"}, "files": {"float_notes.rs": "WebviewWindowBuilder::new(app, LABEL, url).visible(false)"}},
+      {"tool": "Edit", "tool_input": {"file_path": "$TMP/float_notes.rs", "old_string": "x", "new_string": "/// that button before it is painted, presses it so the panel is back for the\n/// next opening, and asks the window to hide. Pressing comes first: a hidden\n/// window's timers stop, so nothing can be left for later.\nconst COLLAPSE_SCRIPT: &str = r#\"(()=>{new MutationObserver(()=>{const folded=document.querySelector(\".fn-standalone-collapsed\");if(!folded)return;folded.style.visibility=\"hidden\";folded.querySelector(\"button\")?.click();location.href=\"postpane-notes://collapse\";}).observe(document,{childList:true,subtree:true});})();\"#;"}, "files": {"float_notes.rs": "builder.initialization_script(COLLAPSE_SCRIPT)"}},
+      {"tool": "Edit", "tool_input": {"file_path": "$TMP/float_notes.rs", "old_string": "x", "new_string": "/// that button before it is painted and asks, once for it, that the window\n/// hide. The observer changes no nodes: WebKit keeps delivering records until\n/// none are left, so a change made there would loop forever.\nconst COLLAPSE_SCRIPT: &str = r#\"(()=>{let seen=null;new MutationObserver(()=>{const folded=document.querySelector(\".fn-standalone-collapsed\");if(!folded||folded===seen)return;seen=folded;folded.style.visibility=\"hidden\";location.href=\"postpane-notes://collapse\";}).observe(document,{childList:true,subtree:true});})();\"#;\n/// The page's own call for its host showing it again: the panel comes back.\nconst RESTORE_SCRIPT: &str = \"window.floatingNotesHost?.focus?.()\";"}, "files": {"float_notes.rs": "builder.initialization_script(COLLAPSE_SCRIPT)"}},
+      {"command": "python3 - <<'EOF'\np='notes_host.rs'; s=open(p).read()\ns=s.replace('SCRIPT', r'''const COLLAPSE_SCRIPT: &str = r#\"(()=>{new MutationObserver(()=>{const folded=document.querySelector(\".fn-standalone-collapsed\");if(!folded)return;folded.style.visibility=\"hidden\";folded.querySelector(\"button\")?.click();location.href=\"postpane-notes://collapse\";}).observe(document,{childList:true,subtree:true});})();\"#;''')\nopen(p,'w').write(s)\nEOF", "cwd": "$TMP", "files": {"notes_host.rs": "builder.initialization_script(COLLAPSE_SCRIPT)"}}
+    ],
+    "ok": [
+      {"tool": "Edit", "tool_input": {"file_path": "$TMP/float_notes.rs", "old_string": "x", "new_string": "/// anywhere else it fills the window with an \"打开便签栏\" button. This keeps\n/// that button unpainted and, each time the page folds, asks that the window\n/// hide. It hides by class, not on the element: the page reuses that element\n/// for the panel. The observer changes no nodes: WebKit keeps delivering\n/// records until none are left, so a change made there would loop forever.\nconst COLLAPSE_SCRIPT: &str = r#\"(()=>{const sheet=new CSSStyleSheet();sheet.replaceSync(\".fn-standalone-collapsed{visibility:hidden}\");document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet];let folded=false;new MutationObserver(()=>{const now=!!document.querySelector(\".fn-standalone-collapsed\");if(now&&!folded)location.href=\"postpane-notes://collapse\";folded=now;}).observe(document,{childList:true,subtree:true});})();\"#;"}, "files": {"float_notes.rs": "builder.initialization_script(COLLAPSE_SCRIPT)"}},
+      {"tool": "Edit", "tool_input": {"file_path": "$TMP/page.js", "old_string": "x", "new_string": "new MutationObserver(() => { row.classList.add(\"on\"); }).observe(list, { childList: true });"}, "files": {"page.js": "export const page = 1;"}},
+      {"tool": "Edit", "tool_input": {"file_path": "$TMP/float_notes.rs", "old_string": "x", "new_string": "const SCRIPT: &str = r#\"(()=>{let folded=false;new MutationObserver(()=>{folded=!!document.querySelector(\".c\");}).observe(document,{childList:true});window.unfold=()=>document.querySelector(\".c button\")?.click();})();\"#;"}},
+      {"command": "cat > page.js <<'EOF'\nnew MutationObserver(() => { b.dataset.m = x.dataset.m; b.textContent = x.title; }).observe(list, { childList: true });\nEOF"},
+      {"tool": "Edit", "tool_input": {"file_path": "$TMP/float_notes.rs", "old_string": "x", "new_string": "new MutationObserver(probe).observe(document, { childList: true });"}, "files": {"float_notes.rs": "builder.initialization_script(COLLAPSE_SCRIPT)"}}
+    ]
+  },
+  "formal-chrome": {
+    "from": "agent-kit#340",
+    "bad": [{"command": "$CHROME"}],
+    "ok": [{"command": "open -a 'Google Chrome' https://example.com"}]
+  }
+}

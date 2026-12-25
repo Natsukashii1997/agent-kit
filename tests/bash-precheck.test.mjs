@@ -363,6 +363,12 @@ test('ps 显示环境变量的各种写法、读 /proc/<pid>/environ：拦下', 
     'LC_ALL=C ps eww -p 1',
     'PID=$(pgrep -f gateway | head -1); ps eww -p $PID',
     'X=$(ps eww -p 1 | grep -c PATH); echo $X',
+    'echo "$(echo "$(ps eww -p 1)")"',
+    'echo $(echo a; X=$(ps eww -p 1)', // 外面那层没收尾，里面的也要看
+    '# 找 $( 的写法\nX=$(ps eww -p 1)', // 注释、引号里提到的，不耽误看后面的
+    '# 找 ` 的写法\nX=$(ps eww -p 1)',
+    "grep -c '$(' a.sh; X=$(ps eww -p 1)",
+    '# 一个 `\n# 又一个 `\ny=`ps eww -p 1`', // 反引号里的注释，到收尾的反引号为止（#343 审查 P2-17）
     'cat /proc/1/environ',
     "tr '\\0' '\\n' < /proc/$PID/environ",
     'xargs -0 -n1 </proc/self/environ',
@@ -391,6 +397,8 @@ test('平常看进程的写法、只是提到的命令：不管', () => {
     'ps -t ttys001',
     'env | cut -d= -f1',
     'echo "不要用 ps eww"',
+    "echo '$('; echo '不要用 ps eww'",
+    '# 说明里写了 ` 又写 $(ps eww\nls', // 注释里没收尾的，后面跟着什么都只是文字
     'git commit -m "拦下 ps eww 和 /proc/1/environ"',
     'grep -n environ notes.md',
     "cat > /w/note.md <<'EOF'\nps eww -p 1\nEOF",
@@ -418,15 +426,8 @@ test('G-42 真实多行假数据：排障建议只回名称存在性，不能把
   const probe = 'Object.hasOwn(process.env,"NAME")';
   // 只执行固定表达式，不执行从钩子或 Markdown 中提取的任何代码。
   const reason = JSON.parse(hookOutput(check('ps eww', ENV))).hookSpecificOutput.permissionDecisionReason;
-  const lessons = fs.readFileSync(path.join(HERE, '..', 'LESSONS.md'), 'utf8');
-  // 只查 G-27 / G-42 的建议字段。事故原文、反例、旧记录不受约束。
-  const fixes = [...lessons.matchAll(/^## (G-27|G-42) [^\n]*\n(?:(?!^## ).)*?^- 正确做法：([^\n]*(?:\n  - [^\n]*)*)/gms)];
-  assert.deepEqual(fixes.map(m => m[1]), ['G-27','G-42']);
-  for (const s of [reason, fixes[1][2]]) {
-    assert.ok(s.includes("node -p '" + probe + "'"));
-    assert.doesNotMatch(s, /\benv\s*\|\s*(?:cut|grep)/);
-  }
-  assert.doesNotMatch(fixes[0][2], /\benv\s*\|\s*grep/);
+  assert.ok(reason.includes("node -p '" + probe + "'"));
+  assert.doesNotMatch(reason, /\benv\s*\|\s*(?:cut|grep)/);
   for (const [env, expected] of [[{NAME:'line1\n'+marker}, 'true'], [{},'false'], [{NAME:''},'true']]) {
     const p = spawnSync(process.execPath, ['-p', probe], {env,encoding:'utf8'});
     assert.equal(p.status, 0);
