@@ -61,6 +61,7 @@ test('真跑钩子：拦下并记一行（不记命令内容）；Codex 改文�
   assert.doesNotMatch(run({ session_id: 's2', tool_name: 'apply_patch', cwd: input({ command: '', cwd: '$TREE' }).cwd, tool_input: { command: patch } }).stdout, /"deny"/);
 });
 
-test('缺字段、读不了的输入：不拦、不报错', () => {
-  for (const i of [null, {}, { tool_input: {} }, { tool_input: { command: 5 } }, { tool_name: 'Artifact', tool_input: { file_path: '/没有/x.html' } }, { tool_name: 'Bash', tool_input: { command: 'git add -A' } }]) assert.equal(checkPitfalls(i), null, JSON.stringify(i));
+test('缺字段、读不了的输入：不拦、不报错；某一项检查自己出错，也不连累后面的提醒（#341 P2-02）', () => {
+  const holed = { tool_name: 'MultiEdit', tool_input: { file_path: '/x/a.mjs', edits: [null, { new_string: 'x' }] } }; // Chrome 那项碰到 null 会抛错
+  for (const i of [holed, null, {}, { tool_input: {} }, { tool_input: { command: 5 } }, { tool_name: 'Artifact', tool_input: { file_path: '/没有/x.html' } }, { tool_name: 'Bash', tool_input: { command: 'git add -A' } }]) assert.equal(checkPitfalls(i), null, JSON.stringify(i));
 });
