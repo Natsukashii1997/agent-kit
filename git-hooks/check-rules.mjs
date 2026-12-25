@@ -8,6 +8,7 @@ import { CONFIG_FILE, isEntry, readConfig } from './config.mjs';
 import { UNTESTED_MIN, branchBase, gitIn, logEvent, parseDiff, untestedChanges } from './change-guard.mjs';
 import { newlyDangling } from './doc-refs.mjs';
 import { CODE_FILE, REASON as CHROME_REASON, launchesFormalChrome } from '../hooks/lib/formal-chrome.mjs';
+import { LINE_RULES, brokenBy, isCode, isTestFile, staleCopies } from './line-rules.mjs';
 
 export const RULES = {
   listen: '本机服务只监听 127.0.0.1（AGENTS.md 规则）',
@@ -23,8 +24,12 @@ export const RULES = {
   admission: `规则文件（AGENTS.md、CLAUDE.md 和 ${CONFIG_FILE} 的 checkRules.ruleFiles）变大时，本分支每个让它变大的提交都要在提交说明里对应一行，写明新规则靠什么强制执行：「强制：<检查、钩子或测试的名字和位置>」（写漏了，后面补一次提交写上就行）。只能靠 AI 自觉的规则默认不收，确实没法交给机器的写「强制：只靠文字，<为什么机器判不了>，<依据>」，依据是「证据：<实测记录的路径或链接>」或「常浩 YYYY-MM-DD 批」；加的不是规则（事实、导航、说明）写「强制：不适用，<加的是什么>」`,
   docrefs: '文档指到的文件和小节要在：Markdown 链接、入口文档里反引号写的仓库路径、按标题引用的小节（AGENTS.md「某节」）。删了、搬了、改了名，把指过去的地方一起改；说的不是本仓库里的，前面写清是哪的（agent-kit `docs/x.md`、产出的 `x.md`）；说的是已经没有的，前面写「原」。只拦本分支弄断的和新写就断的，查法和不算断的见 agent-kit git-hooks/doc-refs.mjs 开头，要列全部跑：node <agent-kit>/git-hooks/doc-refs.mjs <仓库>',
   chrome: `${CHROME_REASON}。只查本分支新加的代码行，整个仓库都查，不限 checkRules.scan`,
-  nobase: '找不到本分支的起点：origin/main 存在，但和 HEAD 没有共同提交（常见于浅克隆，或远端历史被改写）。只看本分支改动的几项检查（只做电脑版、改前改后对照、篇幅预算、新规则准入、文档指路、没测试保护的大改、后台启动正式版 Chrome）没法执行，不能当成通过；浅克隆的先 git fetch --unshallow 再重跑',
+  ...Object.fromEntries(LINE_RULES.map(r => [r.kind, `${r.say}。只查本分支新加的行；确实该这么写的，在那一行注释里写「${r.id}：理由」`])),
+  stalecopy: '改了一份写死的取值清单，这里还留着改之前的那一份（全局坑 G-31：三份只改了两份，设置过一会儿自己变回去）。同一组取值只定义一次，别处引用；这一份确实该留旧值的，在这一行或上一行注释里写「G-31：理由」',
+  nobase: '找不到本分支的起点：origin/main 存在，但和 HEAD 没有共同提交（常见于浅克隆，或远端历史被改写）。只看本分支改动的几项检查（只做电脑版、改前改后对照、篇幅预算、新规则准入、文档指路、没测试保护的大改、后台启动正式版 Chrome、写进代码就认得出来的坑）没法执行，不能当成通过；浅克隆的先 git fetch --unshallow 再重跑',
 };
+// 只看本分支改动的检查，共用一个起点
+export const BRANCH_ONLY = ['bigchange', 'desktop', 'untested', 'budget', 'admission', 'docrefs', 'chrome', ...LINE_RULES.map(r => r.kind), 'stalecopy'];
 // 截取 *At 字段当日期时间显示，或把 ISO 的 T 换成空格：多半把 UTC 当成了北京时间
 const TIME = [/\b\w*(?:At|_at)\.slice\(\s*(?:0\s*,\s*1[06]|5\s*,\s*16|11\s*,\s*16)\s*\)/, /\.replace\(\s*["']T["']\s*,\s*["'] ["']\s*\)/];
 const TIME_OK = /\/[/*]\s*北京时间/;
@@ -528,7 +533,7 @@ export function checkRules(root, config = readConfig(root, Object.keys(RULES)).c
   }
   if (on('lessons')) checkLessons(root, hit);
   // 只看本分支改动的检查共用一个起点；没有 origin/main 跳过，有 origin/main 却找不到起点要报，不能静默当成通过
-  if (on('bigchange') || on('desktop') || on('untested') || on('budget') || on('admission') || on('docrefs') || on('chrome')) {
+  if (BRANCH_ONLY.some(on)) {
     const git = gitIn(root);
     const base = branchBase(git);
     if (base === undefined) hit(path.join(root, '.git'), 1, 'nobase', 'git merge-base origin/main HEAD 失败');
@@ -540,6 +545,8 @@ export function checkRules(root, config = readConfig(root, Object.keys(RULES)).c
       if (on('admission')) checkAdmission(root, hit, git, base, config);
       if (on('docrefs')) checkDocRefs(root, hit, git, base);
       if (on('chrome')) checkFormalChrome(root, hit, git, base, config);
+      if (LINE_RULES.some(r => on(r.kind))) checkLines(root, hit, git, base, config, on);
+      if (on('stalecopy')) checkStaleCopies(root, hit, git, base, config);
     }
   }
   return found;
@@ -606,6 +613,41 @@ function checkDesktopOnly(root, hit, git, base, { scan, exts, skipDirs, mobileOk
   addedLines(root, git, base, isUi, check);
 }
 
+// 仓库里写着某个写法的代码文件（含没跟踪的）；没有命中时 git grep 退出码是 1
+function codeWith(git, args) {
+  try { return git('grep', '-l', '-z', '-I', '--untracked', ...args).split('\0').filter(f => f && isCode(f)); } catch { return []; }
+}
+
+// 一行就认得出来的坑（line-rules.mjs）；特别长的行是压缩过的产物，不看
+function checkLines(root, hit, git, base, config, on) {
+  addedWithSource(root, git, base, config, f => LINE_RULES.some(r => r.files.test(f)), (file, line, text, src) => {
+    if (text.length > 3000) return;
+    const ctx = { file, src, has: (re, want = () => true) => codeWith(git, ['-E', '-e', re]).some(f => f !== file && want(f)) };
+    for (const r of brokenBy(text, ctx, on)) hit(path.join(root, file), line, r.kind, text);
+  });
+}
+
+// 改了一份取值清单、别处还留着旧的一份（G-31）。测试文件里的不算：没改对的话测试自己会红
+function checkStaleCopies(root, hit, git, base, { skipDirs }) {
+  const want = f => isCode(f) && !isTestFile(f) && !f.split('/').some(part => skipDirs.includes(part));
+  // 只读普通文件；符号链接、子模块、没落盘的读不出内容，跳过
+  const read = f => { try { const at = path.join(root, f); return fs.lstatSync(at).isFile() ? fs.readFileSync(at, 'utf8') : null; } catch { return null; } };
+  const before = f => { try { return git('show', `${base}:./${f}`); } catch { return null; } };
+  const seen = new Set();
+  for (const row of git('diff', '--name-status', '-z', '--relative', '--find-renames', '--diff-filter=MR', base).split('\0').reduce((rows, x) => (/^(?:M|R\d+)$/.test(x) ? [...rows, [x]] : (rows.at(-1)?.push(x), rows)), [])) {
+    const [old, file] = [row[1], row.at(-1)];
+    if (!file || !want(file)) continue;
+    const [was, now] = [before(old), read(file)];
+    if (was === null || now === null) continue;
+    const othersWith = value => codeWith(git, ['-w', '-F', '-e', value]).filter(f => f !== file && want(f)).map(f => ({ file: f, src: read(f) ?? '' }));
+    for (const s of staleCopies(file, was, now, othersWith)) {
+      if (seen.has(`${s.file}:${s.at}`)) continue;
+      seen.add(`${s.file}:${s.at}`);
+      hit(path.join(root, s.file), s.at, 'stalecopy', `${s.set.join('、').slice(0, 120)}（改过的那份在 ${file}:${s.line}）`);
+    }
+  }
+}
+
 // 本分支新加的每一行（含没提交的和未跟踪的文件）交给 check(文件, 行号, 文字)；want 决定看哪些文件
 function addedLines(root, git, base, want, check) {
   // 改名照认（--find-renames）：用户关了 diff.renames 时，改名的文件会整份显示成新加，把原有的响应式代码也报出来。
@@ -621,11 +663,11 @@ function addedLines(root, git, base, want, check) {
   }
 }
 
-// 后台启动正式版 Chrome（G-55）：判断一行要看整个文件里有没有启动代码。每个文件只读一次；
+// 本分支新加的行，连同它所在的整个文件一起给检查。每个文件只读一次；
 // 读不了的（符号链接、子模块、稀疏检出没落盘的）只凭新加的行判断，不让整个检查崩掉、拦下推送（#341 审查 P1-03）
-function checkFormalChrome(root, hit, git, base, { skipDirs }) {
+function addedWithSource(root, git, base, { skipDirs }, want, check) {
   const added = new Map();
-  addedLines(root, git, base, f => CODE_FILE.test(f) && !f.split('/').some(part => skipDirs.includes(part)), (file, line, text) => {
+  addedLines(root, git, base, f => want(f) && !f.split('/').some(part => skipDirs.includes(part)), (file, line, text) => {
     if (!added.has(file)) added.set(file, []);
     added.get(file).push({ line, text });
   });
@@ -633,8 +675,13 @@ function checkFormalChrome(root, hit, git, base, { skipDirs }) {
     const at = path.join(root, file);
     let source = lines.map(l => l.text).join('\n');
     try { if (fs.lstatSync(at).isFile()) source += `\n${fs.readFileSync(at, 'utf8')}`; } catch { /* 只凭新加的行判断 */ }
-    for (const { line, text } of lines) if (launchesFormalChrome(text, source)) hit(at, line, 'chrome', text);
+    for (const { line, text } of lines) check(file, line, text, source);
   }
+}
+
+// 后台启动正式版 Chrome（G-55）：判断一行要看整个文件里有没有启动代码
+function checkFormalChrome(root, hit, git, base, config) {
+  addedWithSource(root, git, base, config, f => CODE_FILE.test(f), (file, line, text, source) => { if (launchesFormalChrome(text, source)) hit(path.join(root, file), line, 'chrome', text); });
 }
 
 // 没有测试保护的已有代码被大改（判定见 change-guard.mjs）。只看已提交的；申明了「无法测试」的不拦，合并前送审。

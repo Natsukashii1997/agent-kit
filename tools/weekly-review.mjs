@@ -472,7 +472,7 @@ export function buildJson({ now = Date.now(), workRoot = defaultWorkRoot(), less
   const byFile = promotionsByFile(files);
   return {
     schema: 1,
-    day: new Date(now).toISOString().slice(0, 10),
+    day: new Date(now).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }),
     scanned: { projects: new Set(files.map(f => f.project)).size, files: files.length },
     recurrences,
     promotions: byFile.flatMap(f => f.pending.map(e => ({ project: f.project, file: f.name, ...e }))),
@@ -484,7 +484,7 @@ export function buildJson({ now = Date.now(), workRoot = defaultWorkRoot(), less
 const defaultSessionsRoot = () => process.env.AGENT_KIT_SESSIONS_ROOT || path.join(os.homedir(), '.claude', 'projects');
 
 export function build({ now = Date.now(), dir = stateDir(), workRoot = defaultWorkRoot(), home = os.homedir(), sessionsRoot = defaultSessionsRoot() } = {}) {
-  const day = new Date(now).toISOString().slice(0, 10);
+  const day = new Date(now).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
   const lines = [`# 每周整理输入（${day}）`, '', '自动汇总，只是材料，不是结论。新坑、升级都按 LESSONS 只出提案。', ''];
 
   lines.push('## 1. agent-kit 自检', '', '```', ...formatReport(runDoctor({ dir }), new Date(now).toISOString()), '```', '');

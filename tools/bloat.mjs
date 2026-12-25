@@ -278,7 +278,7 @@ export function measure({ now = Date.now(), home = os.homedir(), env = process.e
   ].map(({ repo, ...g }) => ({ ...g, bytes: bytesOf(g.file), ...repoState(kit, repo, g.tool, dir, readText(g.file)), limit: limit[g.tool].bytes }));
   const globalText = installed.map(g => readText(g.file) || '').join('\n');
   return {
-    day: new Date(now).toISOString().slice(0, 10),
+    day: new Date(now).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }),
     global: installed,
     lessons: measureLessons(kit, dir, now, globalText),
     projects: measureProjects(workRoot, git, now),

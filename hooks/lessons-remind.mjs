@@ -2,13 +2,13 @@
 // 第 2 件：LESSONS 按关键词提醒（命令执行前、改文件前的 hook，Claude Code 与 Codex 共用）。
 // 读 agent-kit/LESSONS.md 里每条 G-xx 的「触发」行（可限定「改文件」「主目录」），命令或要写的内容里出现触发词时，
 // 把这几条坑的标题和正确做法的第一句提示给模型；同一会话同一条只提醒一次。
-// 提醒从不拦截。唯一会拦的是 G-55（后台启动正式版 Chrome，lib/formal-chrome.mjs）：放在这里是因为只有这个钩子在两家的写文件和执行命令时都会跑。
+// 提醒从不拦截。拦截的是 lib/pitfalls.mjs 里执行前就认得出来的坑：挂在这里，是因为只有这个钩子在两家的写文件和执行命令时都会跑。
 // 每次命中都追加一行到状态目录的 lessons-hits.jsonl，供每周整理统计「哪条坑被碰到了几次」。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntry, parseJson, readStdin, stateDir } from './lib/common.mjs';
-import { REASON, checkTool } from './lib/formal-chrome.mjs';
+import { checkPitfalls } from './lib/pitfalls.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const LESSONS_FILE = path.resolve(HERE, '..', 'LESSONS.md');
@@ -179,7 +179,7 @@ function filterUnseen(sessionId, hits) {
   return fresh;
 }
 
-function logHits(input, found, reminded) {
+function logHits(input, found, reminded, denied) {
   if (process.env.AGENT_KIT_NO_LOG) return;
   const dir = stateDir();
   fs.mkdirSync(dir, { recursive: true });
@@ -191,19 +191,20 @@ function logHits(input, found, reminded) {
     ids: found.map(h => h.entry.id),
     reminded: reminded.map(h => h.id),
     words: Object.fromEntries(found.map(h => [h.entry.id, h.words])), // 命中的触发词（M3），不记命令内容
+    ...(denied && { denied: `${denied.id} ${denied.kind}` }),
   };
   fs.appendFileSync(path.join(dir, 'lessons-hits.jsonl'), `${JSON.stringify(row)}\n`);
 }
 
 export function run(input, lessonsText) {
   const found = findHits(parseLessons(lessonsText), input);
-  const chrome = checkTool(input);
-  if (chrome) {
+  const pitfall = checkPitfalls(input);
+  if (pitfall) {
     try {
-      logHits(input, found, []);
+      logHits(input, found, [], pitfall);
     } catch {}
     return JSON.stringify({
-      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `agent-kit 已拦下：\`${chrome.trim().slice(0, 160)}\`。${REASON}` },
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: pitfall.reason },
     });
   }
   if (!found.length) return '';
