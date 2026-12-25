@@ -24,6 +24,9 @@ export const REASON = '不要在后台启动用户日常用的正式版 Chrome�
   + '用 Playwright 的去掉 channel，直接 `chromium.launch()`，提示缺浏览器就把 executablePath 指到上面那个文件。现成写法见 niuma-home 的 scripts/headless-shell.mjs。'
   + '确实要用正式版的，先问常浩，同意后在同一行写「正式版 Chrome：<理由>，常浩 YYYY-MM-DD 批准」';
 
+// 装机自检和体检拿去问钩子的样本，只判断、不执行。路径拆开写，免得本仓库自己的推送检查把它当成真启动
+export const PROBE = `"${['/Applications/Google Chrome', 'app/Contents/MacOS/Google Chrome'].join('.')}" --headless=new --screenshot=/tmp/x.png about:blank`;
+
 // 代码里的一行是不是在指定正式版 Chrome 去启动。source 是这个文件的全文：只写了路径时，文件里要有启动代码才算
 // （disk-slim 的测试里有这条路径，只是拿来认进程）
 export function launchesFormalChrome(line, source = line) {

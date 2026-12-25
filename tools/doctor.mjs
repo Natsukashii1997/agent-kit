@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntry, readPause, stateDir } from '../hooks/lib/common.mjs';
+import { PROBE } from '../hooks/lib/formal-chrome.mjs';
 import { inspect } from './global-instructions.mjs';
 import { drift, findSkill, loadRoute } from '../hooks/co-driver/core.mjs';
 import { MOUNTS, probe } from './co-driver.mjs';
@@ -267,7 +268,7 @@ function checkHooks({ home, run, env, dir }) {
   const r = runHook('lessons-remind.mjs', { session_id: `doctor-${Date.now()}`, tool_name: 'Write', tool_input: { file_path: path.join(home, 'Library', 'LaunchAgents', 'com.agent-kit.doctor.plist'), content: '<plist/>' } }, { AGENT_KIT_NO_LOG: '1', AGENT_KIT_NO_DEDUPE: '1' });
   const p = runHook('bash-precheck.mjs', { tool_name: 'Bash', tool_input: { command: 'cd /x && rm -f "$O"/*.zip' } }, { AGENT_KIT_NO_LOG: '1' });
   // G-55：只把命令交给钩子判断，不会真的执行
-  const f = runHook('lessons-remind.mjs', { session_id: `doctor-${Date.now()}`, tool_name: 'Bash', tool_input: { command: '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --screenshot=/tmp/x.png about:blank' } }, { AGENT_KIT_NO_LOG: '1', AGENT_KIT_NO_DEDUPE: '1' });
+  const f = runHook('lessons-remind.mjs', { session_id: `doctor-${Date.now()}`, tool_name: 'Bash', tool_input: { command: PROBE } }, { AGENT_KIT_NO_LOG: '1', AGENT_KIT_NO_DEDUPE: '1' });
   const okG = g.code === 0 && g.stdout.includes('"deny"');
   const okL = leak.code === 0 && leak.stdout.includes('"deny"') && leak.stdout.includes('origin/main');
   const okR = r.code === 0 && r.stdout.includes('G-05');

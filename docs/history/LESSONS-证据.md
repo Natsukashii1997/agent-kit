@@ -455,7 +455,7 @@ LESSONS.md 里每条 G-xx 只留卡片；「来源」全文、「升级」的完
 ## G-55 脚本在后台启动用户日常用的 Chrome，用户点图标时弹「已不能再打开」（2026-12-25 新增）
 
 - 现象：2026-12-25 用户点击 Chrome 弹出「应用程序"Google Chrome"已不能再打开」。系统日志里，此前 15 秒内有 6 个 `--headless=new` 的后台 Chrome 被启动，打开请求发给了其中正在退出的一个，返回 `-600 procNotFound`。
-- 根因：`/Applications/Google Chrome.app` 无论是否无头，都会向 launchservicesd 登记成 `com.google.Chrome`；`chrome-headless-shell` 不登记。
+- 根因：`/Applications/Google Chrome.app` 无论是否无头，都会向 launchservicesd 登记成 `com.google.Chrome`；`chrome-headless-shell` 也登记，但不带这个标识（bundleID 为 NULL），点 Chrome 时不会找到它。
 - 出现过的地方：niuma-home#138（4 个脚本）、my-skills#284（5 个脚本）、personal-ai-os#171（测试助手的退路）、carvomoto（8 个脚本）。personal-ai-os 早已在注释里写过这个问题，别处照样新写。
 - 规模：回放本机 2026-12-11 至 12-25 的 3035 份会话记录、278199 次工具调用，837 次命中，绝大多数是会话里临时写的截图命令，不是仓库里的脚本。
-- 误拦：837 条里没有启动标记的 21 条逐条看过，只有 1 条真误拦（disk-slim 的测试样本拿这条路径认进程），据此改成「文件里还要有启动代码才拦」；另有 2 条是用脚本批量删掉旧写法时被拦，换用编辑工具即可。
+- 误拦：837 条里没有启动标记的 21 条逐条看过，只有 1 条真误拦（disk-slim 的测试样本拿这条路径认进程），据此改成「文件里还要有启动代码才拦」；另有 2 条是用脚本批量删掉旧写法时被拦，换用编辑工具即可。收窄后重放 278767 次调用，命中 845 次，全文都带启动特征。

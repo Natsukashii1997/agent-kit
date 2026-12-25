@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntry, stateDir } from '../hooks/lib/common.mjs';
+import { PROBE } from '../hooks/lib/formal-chrome.mjs';
 import { gateCommand, MOUNTS, probe } from './co-driver.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -220,7 +221,7 @@ export function selfTest(base = KIT, node = process.execPath, python = stablePyt
   const r = run('lessons-remind.mjs', { session_id: 'selftest', tool_name: 'Write', tool_input: { file_path: '/x/Library/LaunchAgents/com.agent-kit.selftest.plist', content: '<plist/>' } });
   if (r.status !== 0 || !String(r.stdout).includes('G-05')) problems.push(`lessons-remind 没对写 plist 给出 G-05 提醒（退出码 ${r.status}，${r.stderr || r.stdout}）`);
   // G-55：后台启动正式版 Chrome 要拒绝。只把命令交给钩子判断，不会真的执行
-  const f = run('lessons-remind.mjs', { session_id: 'selftest', tool_name: 'Bash', tool_input: { command: '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --screenshot=/tmp/x.png about:blank' } });
+  const f = run('lessons-remind.mjs', { session_id: 'selftest', tool_name: 'Bash', tool_input: { command: PROBE } });
   if (f.status !== 0 || !String(f.stdout).includes('"deny"')) problems.push(`lessons-remind 没拦下后台启动正式版 Chrome（退出码 ${f.status}，${f.stderr || f.stdout}）`);
   const s = run('skill-usage.mjs', { session_id: 'selftest', tool_name: 'Skill', tool_input: { skill: 'selftest' } });
   if (s.status !== 0) problems.push(`skill-usage 跑不起来（退出码 ${s.status}，${s.stderr || s.stdout}）`);
