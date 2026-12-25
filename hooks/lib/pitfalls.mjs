@@ -4,7 +4,6 @@
 //
 // 每项的真实错误样本和照着改的写法在 tests/fixtures/pitfalls.json，tests/pitfalls.test.mjs 逐项真跑，没有样本的测试会红。
 // 认不准的一律放行：误拦一次就打断一次活。目录、变量推不出来的，当认不准。
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -124,8 +123,9 @@ const PROTECTED = ['Documents', 'Desktop', 'Downloads'].map(d => path.join(os.ho
 function shellReadsProtected(cmds) {
   const files = cmds.filter(s => isLaunchctl(s, 'bootstrap') || isLaunchctl(s, 'load')).flatMap(s => s.words.slice(2).filter(w => w.endsWith('.plist')).map(w => absolute(w, s.dir)));
   return files.filter(f => f && fs.existsSync(f)).find(file => {
-    const { ProgramArguments: [bin, ...rest] = [] } = JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', file], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }));
-    return /\/(?:ba|z|da)?sh$/.test(bin ?? '') && rest.some(a => PROTECTED.some(d => String(a).includes(`${d}/`)));
+    const list = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(fs.readFileSync(file, 'utf8'))?.[1] ?? '';
+    const [bin = '', ...rest] = [...list.matchAll(/<string>([\s\S]*?)<\/string>/g)].map(m => m[1]);
+    return /\/(?:ba|z|da)?sh$/.test(bin) && rest.some(a => PROTECTED.some(d => a.includes(`${d}/`)));
   });
 }
 
