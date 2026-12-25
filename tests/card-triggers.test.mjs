@@ -71,4 +71,8 @@ test('要改的文件本来就吞掉读错误、又写回同一个文件：改�
   assert.deepEqual(hits('Bash', { command: `osascript -e 'tell application "Finder" to activate'` }), [], '自己跑一下，不是写进项目');
   assert.deepEqual(hits('Bash', { command: 'hermes config set fallback_model.provider deepseek' }), ['G-13', 'G-29'], '改的是正式配置，接着多半要试回退');
   assert.deepEqual(hits('Bash', { command: 'cd hermes/scripts/tests && python3 -B -m unittest' }), []);
+  // 老触发词是「故意改坏」四个字，真实记录里它多半写在提交说明、PR 正文里。现在要真去跑安装、又换了 HOME 或锁才提醒（#343 审查）
+  const note = '# 故意改坏：去掉装配置的锁';
+  assert.deepEqual([...hits('Bash', { command: note }), ...writes('lock.test.mjs', note), ...writes('lock.sh', note)], [], '光提到改坏');
+  assert.deepEqual(writes('verify.py', `${note}\nrun(["install.py"], env={"HOME": str(home)})`), ['G-29']);
 });
