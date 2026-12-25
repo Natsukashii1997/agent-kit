@@ -117,6 +117,43 @@ test('一家清零后换另一家模型审同一版，不算重复送审；同�
   assert.ok(denied(agent('请复审 PR #12，只读，受审提交 1234abc')));
 });
 
+// 工作目录就叫 Documents/ChatGPT，按词认会把 Claude 的审查记成另一家，清零后多放一轮（#336）
+const WHERE = '工作树：/Users/x/Documents/ChatGPT/个人/work/demo';
+test('谁在审只看子 agent 的类型：路径里有 ChatGPT、简报提到别家停用，清零后都照拦', t => {
+  for (const [name, first, second] of [
+    ['后派的写了路径', brief, `${WHERE}\n${brief}`],
+    ['先派的写了路径', `${WHERE}\n${brief}`, brief],
+    ['提到别家停用', brief, `Codex 和 ChatGPT 停用中，由你来审。${brief}`],
+  ]) {
+    const { agent, stop } = setup(t);
+    stop('a1', prompt(agent(first)), PASS);
+    assert.match(denied(agent(second)) || '', /已经收口/, name);
+  }
+});
+
+test('以前按词认错、写进日志的标签不作数', t => {
+  const { state, agent, stop, rows } = setup(t);
+  stop('a1', prompt(agent(brief)), PASS);
+  fs.writeFileSync(path.join(state, 'review-gate', 'log.jsonl'), rows().map(({ family, ...r }) => `${JSON.stringify({ ...r, by: 'other' })}\n`).join(''));
+  assert.match(denied(agent(brief)) || '', /已经收口/);
+});
+
+test('收口之后拿上一轮的 P2/P3 当新范围：拦下，叫它直接改；写的是新要求就放行', t => {
+  const { agent, send, stop, rows } = setup(t);
+  stop('a1', prompt(agent(brief)), PASS);
+  const why = denied(send('a1', '新范围：他说「先改小毛病」，指你报的 P2-01 和 P3-02，归在 #15。受审提交 1234abc'));
+  assert.match(why || '', /P2-01、P3-02.*补改未复审/s);
+  assert.ok(denied(agent('新范围：改了 PP12-P2-01\n请审查 PR #12 的改动，只读。受审提交 1234abc')), '编号带前缀的也认');
+  assert.deepEqual(rows().filter(r => r.ev === 'deny').map(r => r.why), ['minor', 'minor']);
+  assert.match(prompt(agent('新范围：issue #15 加导出\n请审查 PR #12 新增的导出代码，只读。受审提交 1234abc')), /第 2 轮 #[0-9a-f]{4}〕基线/);
+});
+
+test('还没收口时，他同意再审的原话里带着 P2 编号，照常放行', t => {
+  const { agent, send, stop } = setup(t);
+  stop('a1', prompt(agent(brief)), BACK);
+  assert.match(message(send('a1', '新范围：他说「P1-01 再审一轮，P2-03 不管」。受审提交 1234abc')), /第 2 轮 #[0-9a-f]{4}〕基线/);
+});
+
 test('到轮数上限还有未决：不放行，交常浩定；上限读驿窗的设置，读不到按默认', t => {
   const { tmp, agent, send, stop } = setup(t);
   const cfg = path.join(tmp, 'Library/Application Support/app.postpane.mac/chatgpt');
