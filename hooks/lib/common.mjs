@@ -50,91 +50,94 @@ export function parseJson(text) {
 // 引号、转义、注释、括号、heredoc 的认法只写在 read 一处。以前三处各认各的，总有一种写法让某一处认错，
 // 后面几行命令整段藏起来，哪个钩子都看不见（#342）。写法清单在 tests/shell-reading.test.mjs，那里拿真的 bash、zsh 对。
 
-// heredoc 的开头：<<EOF、<<-EOF、<<'PR-BODY'、<<\EOF。没加引号的要以字母或下划线开头，1<<2 是移位；<<< 是 here-string
-const HEREDOC = /<<(-?)[ \t]*((?:\\.|'[^'\n]*'|"[^"\n]*"|[A-Za-z_])(?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|<>()'"\\`])*)/y;
+// heredoc 的开头：<<EOF、<<-EOF、<<'PR-BODY'、<<\EOF；<<< 是 here-string
+const HEREDOC = /<<(-?)[ \t]*((?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|<>()'"\\`#])(?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|<>()'"\\`])*)/y;
 const unquote = w => w.replace(/\\(.)|'([^']*)'|"([^"]*)"/g, (_, a, b, c) => a ?? b ?? c);
-// 括号前面这截里还没有命令名：空的，或者只有 if、then、赋值、time 这些
+// 这截里还没有命令名：空的，或者只有 if、then、赋值、time 这些
 const leads = text => !stripWrappers(tokenize(text)).length;
 
 // 从 i 起读 shell 代码，读到末尾；one 为真时只读从 i 开始的那一对引号或括号，返回它收尾的位置，没收尾的返回末尾。
-// into.cuts 收注释和行尾接着写的反斜杠，into.docs 收 heredoc，都带着要挖掉的起止位置；into.lines 是每行内容在哪几处
+// into.cuts 收注释和行尾接着写的反斜杠，into.docs 收 heredoc，都带着要挖掉的起止位置；into.lines 是每行内容在哪几处。
+// into.doubt：读到了 bash 和 zsh 正好相反的写法，或者读完还没收尾，多半是哪里读错了。调用方碰到它就整条粗切着再看一遍
 function read(s, i, into = {}, one = false) {
-  const levels = []; // 套着的双引号、反引号、圆括号，一层一个
+  const levels = []; // 套着的双引号、反引号、圆括号、${，一层一个
   const waiting = []; // 这一行开了头、正文在下一行的 heredoc
-  let fresh = true; // 下一个字符是不是一个词的开头：只有词开头的 # 才是注释
-  let at = i; // 当前这条命令从哪里开始；已经有命令名的记 -1，后面的括号都是参数，不用再看
+  let note = 1; // # 写在这里是不是注释：1 是，0 不是，2 说不准
+  let at = i; // 当前这条命令从哪里开始
   for (; i < s.length; i++) {
     const ch = s[i];
+    const top = levels.at(-1);
     if (ch === '\\') {
       if (s[++i] === '\n') into.cuts?.push([i - 1, i + 1]); // 接着写：连同换行一起去掉，前后不断开
-      else fresh = false;
+      else note = 0;
       continue;
     }
-    const top = levels.at(-1);
     const next = ch === '$' ? s[i + 1] : '';
-    const first = fresh;
+    const was = note;
+    const quoted = top?.kind === '"' || (top?.kind === '{' && top.quoted);
     let shut = false; // 刚收掉一对
-    fresh = ch === ' ' || ch === '\t';
+    note = Number(ch === ' ' || ch === '\t');
     if (next === '(') {
       levels.push({ kind: '(', at });
-      fresh = true;
+      note = 1;
       at = ++i + 1;
+    } else if (next === '{') {
+      levels.push({ kind: '{', quoted });
+      i++;
     } else if (ch === '`') {
       const k = levels.findLastIndex(l => l.kind === ch); // 里面的括号没配对也一样收
-      if (k < 0) levels.push({ kind: ch, at });
-      else [{ at }] = levels.splice(k);
       shut = k >= 0;
-      if (!shut) [fresh, at] = [true, i + 1];
-    } else if (ch === '"') {
-      shut = top?.kind === ch;
+      if (shut) levels.splice(k);
+      else levels.push({ kind: ch });
+      if (!shut) [note, at] = [1, i + 1];
+    } else if (ch === '"' || (ch === '}' && top?.kind === '{')) {
+      shut = ch === '}' || top?.kind === ch;
       if (shut) levels.pop();
       else levels.push({ kind: ch });
-    } else if (top?.kind === '"') continue; // 双引号里别的都是普通文字
+    } else if (quoted) continue; // 双引号里别的都是普通文字，"${x:-it's}" 里的单引号也是
     else if (ch === "'" || next === "'") {
+      const from = i;
       i = closeSingle(s, i);
-      shut = true;
-    } else if (next === '{') {
-      i = closePlain(s, i + 1);
-      shut = true;
-    } else if (ch === '#' && first) {
+      shut = i < s.length;
+      into.doubt ||= s.slice(from, i).includes('`') && levels.some(l => l.kind === '`'); // 真 shell 先认反引号，单引号管不住它
+    } else if (top?.kind === '{') continue;
+    else if (ch === '#' && was) {
+      into.doubt ||= was === 2;
       const stops = [s.indexOf('\n', i), levels.some(l => l.kind === '`') ? s.indexOf('`', i) : -1].filter(n => n >= 0);
       const stop = Math.min(s.length, ...stops);
       into.cuts?.push([i, stop]);
       i = stop - 1;
     } else if (ch === '(') {
-      // <( ) 里面是命令，出来还在原来那个词里；命令位置上的是子 shell 或函数定义；其余是参数里的通配，如 zsh 的 (#i)、(a|b)#
-      const inner = /[<>]/.test(s[i - 1] ?? '');
-      const sub = !inner && at >= 0 && (s[i + 1] === ')' || leads(s.slice(at, i)));
-      const glob = !inner && !sub;
-      levels.push({ kind: ch, at: glob ? -1 : at, sub, glob });
-      fresh = inner || sub;
-      at = fresh ? i + 1 : -1;
+      levels.push({ kind: ch });
+      [note, at] = [2, i + 1];
     } else if (ch === ')') {
-      shut = top?.kind === '('; // 没有配对的是 case 的 `模式)`
+      shut = top?.kind === '(' && !top.cases; // 没有配对的、还在 case 里的，是 `模式)`
       if (shut) levels.pop();
-      fresh = !shut || Boolean(top.sub);
-      at = fresh ? i + 1 : top.at;
-    } else if (/[;&|\n]/.test(ch)) {
-      fresh = true;
-      if (!top?.glob) at = i + 1;
+      into.doubt ||= Boolean(top?.cases); // bash 3.2 读到 $( ) 里的 `模式)` 就当成收尾
+      [note, at] = shut ? [2, top.at ?? i + 1] : [1, i + 1]; // $( ) 出来还在原来那条命令里
+    } else if (/[{;&|\n]/.test(ch)) {
+      [note, at] = [/[{|]/.test(ch) ? 2 : 1, i + 1];
       if (ch === '\n' && waiting.length) i = passBodies(s, i, waiting.splice(0), into);
     } else if (ch === '<' && s[i + 1] === '<' && into.docs) {
       HEREDOC.lastIndex = i;
       const m = s[i + 2] === '<' ? null : HEREDOC.exec(s);
-      if (m) waiting.push({ word: unquote(m[2]), dash: Boolean(m[1]), from: s.lastIndexOf('\n', i) + 1 });
+      if (m) waiting.push({ word: unquote(m[2]), dash: Boolean(m[1]), from: s.lastIndexOf('\n', i) + 1, inside: levels.length > 0 });
       i += m ? m[0].length - 1 : 1;
+    } else if (was && top?.kind === '(' && /^(?:case|esac)\b/.test(s.slice(i, i + 5)) && leads(s.slice(at, i))) {
+      top.cases = (top.cases ?? 0) + (ch === 'c' ? 1 : -1);
     }
     if (shut && one && !levels.length) return i;
   }
+  into.doubt ||= levels.length > 0 || i > s.length; // 走过了头的，是单引号没收尾
   return s.length;
 }
 
 // i 指向换行，后面是 docs 的正文：逐段跳过，返回最后一段收尾行的最后一个字符。
-// 等不到收尾行的，多半是 $((1<<n)) 里的 <<：后面照样是命令，不能当正文吞掉
+// 等不到收尾行的不算 heredoc，比如 $((1<<n)) 里的移位：后面照样是命令，不能当正文吞掉
 function passBodies(s, i, docs, into) {
   const line = i;
-  for (const { word, dash, from } of docs) {
-    const stop = into.lines.get(word)?.find(l => l.from > i && (dash || !l.tabs));
+  for (const { word, dash, from, inside } of docs) {
+    const stop = into.lines.get(word)?.find(l => l.from > i && (dash || !l.tabs) && (inside || !l.more));
     if (!stop) continue;
     into.docs.push({ opener: s.slice(from, line), body: s.slice(i + 1, Math.max(stop.from - 1, i + 1)), cut: [i, stop.to] });
     i = stop.to;
@@ -152,13 +155,8 @@ function closeSingle(s, i) {
   return s.length;
 }
 
-// i 处是引号、反引号、$( ) 或 ${ }：返回它收尾的位置，没收尾的到末尾；都不是返回 -1
-const SPAN = /['"`]|\$['({]/y;
-function spanEnd(s, i) {
-  SPAN.lastIndex = i;
-  if (!SPAN.test(s)) return -1;
-  return s[i] === '$' && s[i + 1] !== "'" ? closeOf(s, i + 1) : read(s, i, {}, true);
-}
+// 从 open（指向 ( 或 `）找到配对的收尾位置；找不到就到末尾
+export const closeOf = (s, open) => read(s, open, {}, true);
 
 const without = (s, cuts) => {
   let from = 0;
@@ -178,14 +176,20 @@ export function splitHeredocs(command) {
   const lines = new Map();
   let from = 0;
   for (const line of s.split('\n')) {
-    const text = line.replace(/^\t+/, '');
-    if (!lines.has(text)) lines.set(text, []);
-    lines.get(text).push({ from, to: from + line.length, tabs: text !== line });
+    // 写在 $( ) 里的，收尾那行后面可以紧跟 )
+    for (const end of new Set([line.length, line.indexOf(')')])) {
+      if (end < 0) continue;
+      const text = line.slice(0, end).replace(/^\t+/, '');
+      if (!lines.has(text)) lines.set(text, []);
+      lines.get(text).push({ from, to: from + end, tabs: line.startsWith('\t'), more: end < line.length });
+    }
     from += line.length + 1;
   }
-  const docs = [];
-  read(s, 0, { docs, lines });
-  return { text: without(s, docs.map(d => d.cut)), bodies: docs.map(({ opener, body }) => ({ opener, body })) };
+  const seen = { docs: [], lines };
+  read(s, 0, seen);
+  // 拿不准的一段都不挖；末尾补一个收不了尾的括号，让 flow 也按拿不准的办
+  const text = seen.doubt ? `${s}\n(` : without(s, seen.docs.map(d => d.cut));
+  return { text, bodies: seen.docs.map(({ opener, body }) => ({ opener, body })) };
 }
 
 export const stripHeredocBodies = command => splitHeredocs(command).text;
@@ -202,11 +206,21 @@ const CLOSERS = new Set(['fi', 'done']);
 // `|&` 就是管道，op / next 一律记成 `|`。bg：这一段所在的整串（a && b || c &）放到后台跑，里面改的目录和变量带不出来。
 // branch 是换到另一个分支：else、elif，和 case 的每个 `模式)`。through 表示上一个分支以 ;& 或 ;;& 结尾，会接着往下跑。
 // 在一层里面执行的命令不一定真执行过：循环可能一次不跑，条件可能不成立，子 shell 里改的变量和目录不带出来（#270 审查 P1-01、P1-02）。
+// 拿不准的，再不管引号、按换行和分隔符粗切一遍，多出来的接在最后。只会多交、不会少交：少交一段，后面的钩子就整段看不见
 export function flow(command) {
-  command = String(command || '');
-  const cuts = [];
-  read(command, 0, { cuts });
-  command = without(command, cuts);
+  const s = String(command || '');
+  const seen = { cuts: [] };
+  read(s, 0, seen);
+  const events = split(without(s, seen.cuts));
+  const known = new Set(events.map(e => e.seg));
+  const rough = seen.doubt ? s.split(/[\n;&|(){}`]+/).map(seg => seg.trim()) : [];
+  for (const seg of new Set(rough)) if (seg && !known.has(seg)) events.push({ type: 'cmd', seg, op: ';', next: '', bg: false, depth: 0 });
+  return events;
+}
+
+// 引号、反引号、$( )、${ } 整段跳过，不在里面切
+const SPAN = /['"`]|\$['({]/y;
+function split(command) {
   const events = [];
   const stack = [];
   let op = '';
@@ -250,7 +264,8 @@ export function flow(command) {
   let cur = '';
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
-    const end = ch === '\\' ? i + 1 : spanEnd(command, i);
+    SPAN.lastIndex = i;
+    const end = ch === '\\' ? i + 1 : SPAN.test(command) ? read(command, i, {}, true) : -1;
     if (end >= 0) {
       cur += command.slice(i, end + 1);
       i = end;
@@ -288,27 +303,6 @@ export function flow(command) {
   }
   flush();
   return events;
-}
-
-// 从 open（指向 ( { 或 `）找到配对的收尾位置；找不到就到末尾。
-export function closeOf(s, open) {
-  const end = s[open] === '{' ? s.length : read(s, open, {}, true);
-  return end < s.length ? end : closePlain(s, open);
-}
-
-function closePlain(s, open) {
-  const o = s[open];
-  const c = o === '(' ? ')' : o === '{' ? '}' : '`';
-  let depth = 0;
-  for (let j = open; j < s.length; j++) {
-    if (s[j] === '\\') {
-      j++;
-      continue;
-    }
-    if (s[j] === o) depth++;
-    else if (s[j] === c && --depth === 0) return j;
-  }
-  return s.length - 1;
 }
 
 // 粗略的 shell 分词：认单引号、双引号，不展开变量。

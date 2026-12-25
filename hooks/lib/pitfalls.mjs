@@ -199,10 +199,11 @@ const gitHit = (cmds, bad, where) => cmds.find(s => { const g = gitCall(s); retu
 const onClaude = input => /\/\.claude\//.test(input.transcript_path ?? '');
 
 // 拿编出来的模型名跑 hermes、写进它的配置。自己起了 HERMES_HOME 的是另一套身份，记不到真凭证上，不算
-const MADE_UP = /(?:^|[-_./:])(?:fake|bogus|dummy|invalid|missing|no-?such|not-?exist\w*|non-?exist\w*|does-?not-?exist)(?=$|[-_./:\d])|不存在|假模型/i;
+const MADE_UP = /(?:^|[-_./:])(?:fake|bogus|dummy|invalid|missing-?model|no-?such|not-?exist\w*|non-?exist\w*|does-?not-?exist)(?=$|[-_./:\d])|不存在|假模型/i;
 const modelsNamed = ({ words }) => {
   const set = words.indexOf('set');
-  return [...words.flatMap((w, i) => (/^(?:-m|--model)$/.test(w) ? [words[i + 1]] : /^--model=/.test(w) ? [w.slice(8)] : [])), ...(words[set - 1] === 'config' && /model/.test(words[set + 1] ?? '') ? [words[set + 2]] : [])];
+  const [key = '', value] = words[set - 1] === 'config' ? words.slice(set + 1).filter(w => !w.startsWith('-')) : [];
+  return [...words.flatMap((w, i) => (/^(?:-m|--model)$/.test(w) ? [words[i + 1]] : [/^(?:-m|--model=)(.+)/.exec(w)?.[1]])), /model/.test(key) ? value : ''];
 };
 const triesFakeModel = cmds =>
   !cmds.some(s => s.raw.some(w => w.startsWith('HERMES_HOME='))) && cmds.find(s => path.basename(s.words[0] ?? '') === 'hermes' && modelsNamed(s).some(m => MADE_UP.test(m ?? '')))?.seg;

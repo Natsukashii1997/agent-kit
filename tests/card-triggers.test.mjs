@@ -21,12 +21,12 @@ test('新写的代码碰到了就提醒，照着做的不提醒', () => {
     ['G-13', 'check.py', 'subprocess.run(["hermes", "-z", "hi", "-m", name])', 'run("unittest discover -s hermes", "python3 -B -m unittest")'],
     ['G-51', 'bench.mjs', "spawn('claude', ['-p', task, '--append-system-prompt-file', rules]);", "spawn('claude', ['-p', task]);"],
     ['G-51', 'bench.sh', 'cp rules/$arm.md $dir/CLAUDE.md && (cd $dir && claude -p "$task")', 'cat CLAUDE.md && claude --version'],
+    ['G-51', 'bench.sh', 'claude \\\n  -p "$task" --append-system-prompt-file "$rules"', 'claude --version; mkdir -p out; cat CLAUDE.md'],
     ['G-22', 'jump.mjs', "await run('/usr/bin/osascript', ['-e', script]); cards.close(id);", 'cards.close(id);'],
     ['G-22', 'jump.swift', 'NSAppleScript(source: s)?.executeAndReturnError(&err)', 'NSWorkspace.shared.frontmostApplication'],
     ['G-22', 'jump.rs', 'Command::new("/usr/bin/open").arg(url).spawn()?;', 'Command::new("/usr/bin/git").arg("status").spawn()?;'],
     ['G-24', 'wake.mjs', "spawn('claude', ['-p', text, '--resume', id], { cwd });", "spawn('claude', ['-p', text], { cwd });"],
     ['G-24', 'wake.mjs', 'await openLink(`claude://claude.ai/resume?session=${id}`);', 'await openLink(`https://example.com/${id}`);'],
-    ['G-25', 'watch.mjs', 'const stuck = /stopped responding/i.test(line);', 'const slow = /timed out after 30s/.test(line);'],
     ['G-29', 'install.test.mjs', "test('锁被占用', () => { env.RELAY_LOCK = lock; assert.throws(() => install.main()); });", "test('参数', () => assert.ok(parse('--apply').apply));"],
     ['G-29', 'install.sh', 'hermes config set skills.disabled obsidian', 'hermes config get skills.disabled'],
     ['G-29', 'verify_guards.py', '"""把 install.py 的检查逐个改坏，看用例会不会变红"""\nenv = {"HOME": str(home)}', '"""把 parse.py 的判断逐个改坏，看用例会不会变红"""'],
@@ -71,5 +71,4 @@ test('要改的文件本来就吞掉读错误、又写回同一个文件：改�
   assert.deepEqual(hits('Bash', { command: `osascript -e 'tell application "Finder" to activate'` }), [], '自己跑一下，不是写进项目');
   assert.deepEqual(hits('Bash', { command: 'hermes config set fallback_model.provider deepseek' }), ['G-13', 'G-29'], '改的是正式配置，接着多半要试回退');
   assert.deepEqual(hits('Bash', { command: 'cd hermes/scripts/tests && python3 -B -m unittest' }), []);
-  for (const command of ["grep -n 'timed out after' ~/Library/Logs/Claude/main.log | tail -5", "cat ~/Library/Logs/Claude/main.log | grep 'timed out after'"]) assert.deepEqual(hits('Bash', { command }), ['G-25'], '正在查会话为什么卡住');
 });

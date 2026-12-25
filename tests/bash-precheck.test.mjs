@@ -363,6 +363,8 @@ test('ps 显示环境变量的各种写法、读 /proc/<pid>/environ：拦下', 
     'LC_ALL=C ps eww -p 1',
     'PID=$(pgrep -f gateway | head -1); ps eww -p $PID',
     'X=$(ps eww -p 1 | grep -c PATH); echo $X',
+    'echo "$(echo "$(ps eww -p 1)")"',
+    'echo $(echo a; X=$(ps eww -p 1)', // 外面那层没收尾，里面的也要看
     'cat /proc/1/environ',
     "tr '\\0' '\\n' < /proc/$PID/environ",
     'xargs -0 -n1 </proc/self/environ',

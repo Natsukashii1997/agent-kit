@@ -27,7 +27,7 @@ const STATUSES = ['未升级', '不升级', '部分升级', '关闭', '并入'];
 // tests/lesson-contract.test.mjs 核对写的那几项真的在。
 const FATES = [
   [/^改由检查守：(.+?)(?:；守不到：(.+))?$/, m => ({ level: '机检', status: m[2] ? '部分升级' : '已升级', guards: m[1].split('；'), gap: m[2] ?? '' })],
-  [/^删：/, () => ({ status: '关闭' })],
+  [/^删(?:：|$)/, () => ({ status: '关闭' })],
   [/^并入 (G-\d+)$/, m => ({ status: '并入', mergedInto: m[1] })],
 ];
 

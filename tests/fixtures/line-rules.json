@@ -24,7 +24,8 @@
       "expect(Date.now() - t0).toBeLessThan(2000);",
       { "line": "    assert time.monotonic() - t < 15", "file": "tests/test_slow.py" },
       { "line": "    assert!(began.elapsed().as_secs() < 5);", "file": "src/windows/tests.rs" },
-      { "line": "X_READ_TIMEOUT=2 node a.mjs", "file": "tests/run.sh" }
+      { "line": "X_READ_TIMEOUT=2 node a.mjs", "file": "tests/run.sh" },
+      "const r = spawnSync(bin, args, { env: { ...process.env, DT_BUDGET: 5 } });"
     ],
     "ok": [
       "assert.deepEqual(order, ['报错', '计时到点']);",
@@ -44,6 +45,8 @@
       { "line": "                .is_some_and(|at| at.elapsed() < Duration::from_secs(5))", "file": "src/crates/platform/src/service.rs" },
       "const E2E_TIMEOUT = 5 * 60 * 1000;",
       "const RETRY_BUDGET = 3;",
+      "const LIMITS = { READ_TIMEOUT: 5 };",
+      { "line": "self.assertLess(took, _LIMIT)", "file": "tests/test_slow.py" },
       "if (Date.now() - t0 < 500) return retry();",
       { "line": "        } while Date().timeIntervalSince(start) < 5", "file": "tests/DiskSlimCoreTests/LoginShellTests.swift" },
       { "line": "        if began.elapsed() < Duration::from_millis(300) { continue; }", "file": "src/crates/messaging/src/tests.rs" },

@@ -8,26 +8,27 @@ const TEST_CODE = new RegExp(`^(?=.*(?:${TEST.source})).*${CODE.source}`);
 // 测试拿真实耗时卡上限的写法，一种语言一条：[写法, 里面的数字按几秒算]
 const SPENT = String.raw`\b(?:took|spent|elapsed)`;
 const PY_CLOCK = String.raw`\w+\.(?:monotonic|perf_counter|time)\(\)\s*-\s*\w+`;
-const PY_SPENT = String.raw`(?:${PY_CLOCK}|${SPENT})\s*,\s*([\d_.]+)`;
+const PY_SPENT = String.raw`(?:${PY_CLOCK}|${SPENT})\s*,\s*(\d[\d_.]*)`;
 const JS_CLOCK = String.raw`(?:\b(?:Date|performance)\.now\(\)\s*-\s*\w+|${SPENT})`;
 const WALL_CLOCK = [
-  [String.raw`${JS_CLOCK}\s*<=?\s*([\d_]+)`, 0.001],
-  [String.raw`${JS_CLOCK}\s*\)\s*\.toBeLessThan(?:OrEqual)?\(\s*([\d_]+)`, 0.001],
-  [String.raw`\bassert\s+${PY_CLOCK}\s*<=?\s*([\d_.]+)`, 1],
+  [String.raw`${JS_CLOCK}\s*<=?\s*(\d[\d_]*)`, 0.001],
+  [String.raw`${JS_CLOCK}\s*\)\s*\.toBeLessThan(?:OrEqual)?\(\s*(\d[\d_]*)`, 0.001],
+  [String.raw`\bassert\s+${PY_CLOCK}\s*<=?\s*(\d[\d_.]*)`, 1],
   [String.raw`assertLess(?:Equal)?\(\s*${PY_SPENT}`, 1],
-  [String.raw`\belapsed(?:\(\))?\s*<=?\s*(?:\w+::)*Duration::from_millis\(([\d_]+)`, 0.001],
-  [String.raw`\belapsed(?:\(\))?\s*<=?\s*(?:\w+::)*Duration::from_secs\(([\d_]+)`, 1],
-  [String.raw`\belapsed\(\)\.as_millis\(\)\s*<=?\s*([\d_]+)`, 0.001],
-  [String.raw`\belapsed\(\)\.as_secs(?:_f\d\d)?\(\)\s*<=?\s*([\d_.]+)`, 1],
-  [String.raw`\btimeIntervalSince\w*(?:\([^()]*\))?\s*<=?\s*([\d_.]+)`, 1],
+  [String.raw`\belapsed(?:\(\))?\s*<=?\s*(?:\w+::)*Duration::from_millis\((\d[\d_]*)`, 0.001],
+  [String.raw`\belapsed(?:\(\))?\s*<=?\s*(?:\w+::)*Duration::from_secs\((\d[\d_]*)`, 1],
+  [String.raw`\belapsed\(\)\.as_millis\(\)\s*<=?\s*(\d[\d_]*)`, 0.001],
+  [String.raw`\belapsed\(\)\.as_secs(?:_f\d\d)?\(\)\s*<=?\s*(\d[\d_.]*)`, 1],
+  [String.raw`\btimeIntervalSince\w*(?:\([^()]*\))?\s*<=?\s*(\d[\d_.]*)`, 1],
 ].map(([re, unit]) => [new RegExp(re), unit]);
 // Python 的断言常拆成两行，数字在第二行：上一行停在 assertLess( 的，接回来再看
 const SECOND_HALF = new RegExp(String.raw`^\s*${PY_SPENT}`);
 const rejoin = (line, before) => (SECOND_HALF.test(line) && /assertLess(?:Equal)?\(\s*$/.test(before) ? `assertLess(${line.trim()}` : line);
 // 轮询、等到什么为止、没到点先跳过的，不是断言
 const WAITS = /^\s*(?:\}\s*)?(?:else\s+)?(?:while|if|until|guard)\b|\bwhile\s*\(/;
-// 只给被测程序几秒，替身启动慢一点，时限就先到了。当环境变量传的才算：数字带引号，或者 shell 里等号两边没空格
-const SHORT_BUDGET = /_(?:BUDGET|TIMEOUT|DEADLINE)(?:_S(?:EC(?:OND)?S?)?)?(?:["']?\s*[:=]\s*(["'])[1-9](?:\.\d+)?\1|=[1-9](?:\.\d+)?(?=\s|$))/;
+// 只给被测程序几秒，替身启动慢一点，时限就先到了。当环境变量传的才算：数字带引号，shell 里等号两边没空格，写在 env: { … } 里
+const LIMIT = String.raw`_(?:BUDGET|TIMEOUT|DEADLINE)(?:_S(?:EC(?:OND)?S?)?)?`;
+const SHORT_BUDGET = new RegExp(String.raw`${LIMIT}(?:["']?\s*[:=]\s*(["'])[1-9](?:\.\d+)?\1|=[1-9](?:\.\d+)?(?=\s|$))|\benv\s*[:=]\s*\{.*${LIMIT}["']?\s*:\s*[1-9](?:\.\d+)?(?=\s*[,}])`);
 
 // 每项 { kind, id, files, test(line, ctx), say }，exempt 是另外认的行内说明。ctx = { file, src: 这个文件现在的全文, before: 上一行, has(正则文本, 看哪些文件): 仓库别的代码文件里有没有 }
 export const LINE_RULES = [

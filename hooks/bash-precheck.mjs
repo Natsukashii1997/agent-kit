@@ -189,6 +189,7 @@ export function checkKill(command) {
 }
 
 // 命令替换 $( … ) 和 ` … ` 里面的命令（含嵌套），segments 把它们整段算在一个词里，这里单独拿出来看。
+// 碰到没收尾的就停，剩下的由 segments 粗切着看：每处都要读到末尾才知道，几千处会把钩子拖到超时。
 function substBodies(command) {
   const out = [];
   for (let i = 0; i < command.length; i++) {
@@ -200,7 +201,9 @@ function substBodies(command) {
       const open = command[i] === '`' ? i : i + 1;
       const end = closeOf(command, open);
       const body = command.slice(open + 1, end);
-      out.push(body, ...substBodies(body));
+      out.push(body);
+      if (end === command.length) break;
+      out.push(...substBodies(body));
       i = end;
     }
   }
