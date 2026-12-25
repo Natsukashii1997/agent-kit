@@ -129,7 +129,8 @@ export function stableNode(execPath = process.execPath, exists = fs.existsSync) 
 
 export function ourHookGroups(tool, node = stableNode(), base = KIT) {
   const cmd = file => `"${node}" "${path.join(base, 'hooks', file)}"`;
-  const remindMatcher = tool === 'claude' ? 'Bash|Edit|Write|MultiEdit|NotebookEdit' : 'Bash|apply_patch|Edit|Write';
+  // Artifact 和 publish_files 是发网页的工具，只有 Claude 有（pitfalls.mjs 的 G-28）
+  const remindMatcher = tool === 'claude' ? 'Bash|Edit|Write|MultiEdit|NotebookEdit|Artifact|mcp__claude-artifacts__publish_files' : 'Bash|apply_patch|Edit|Write';
   return [
     { matcher: 'Bash', hooks: [{ type: 'command', command: cmd('guard-git.mjs'), timeout: GUARD_TIMEOUT_SEC }] },
     { matcher: remindMatcher, hooks: [{ type: 'command', command: cmd('lessons-remind.mjs'), timeout: TIMEOUT_SEC }] },
