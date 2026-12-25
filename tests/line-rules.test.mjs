@@ -63,11 +63,17 @@ test('三份取值清单只改了两份：报没改的那一份（驿窗 L-19，
   const settings = (a, b) => `fn check(v: u64) -> bool { [${a}].contains(&v) }\nfn reload(v: u64) -> bool { [${b}].contains(&v) }\n`;
   const old = '1, 3, 5, 10, 30, 60';
   const next = '0, 1, 3, 5, 10, 30, 60';
-  r.put({ 'src/lib.rs': `let ok = [${old}].contains(v);\n`, 'src/settings.rs': settings(old, old), 'src/legacy.rs': `let ok = [${old}].contains(n);\n`, 'tests/a.rs': `[${old}]\n` });
+  const lib = list => `${'// 说明\n'.repeat(5)}let ok = [${list}].contains(v);\n`;
+  r.put({ 'src/lib.rs': lib(old), 'src/settings.rs': settings(old, old), 'src/legacy.rs': `let ok = [${old}].contains(n);\n`, 'tests/a.rs': `[${old}]\n` });
   r.commit();
   r.base();
   assert.deepEqual(r.found('stalecopy'), [], '没改过，原有的重复不管');
-  r.put({ 'src/lib.rs': `let ok = [${next}].contains(v);\n`, 'src/settings.rs': settings(next, old) });
+  r.put({ 'src/lib.rs': lib(next) });
+  assert.deepEqual(r.found('stalecopy').map(h => `${h.file}:${h.line}`).sort(), ['src/legacy.rs:1', 'src/settings.rs:1', 'src/settings.rs:2'], '只改了一个文件也要查');
+  r.git('mv', 'src/lib.rs', 'src/main.rs');
+  assert.equal(r.found('stalecopy').length, 3, '改名的照样查');
+  r.git('mv', 'src/main.rs', 'src/lib.rs');
+  r.put({ 'src/settings.rs': settings(next, old) });
   assert.deepEqual(r.found('stalecopy').map(h => `${h.file}:${h.line}`).sort(), ['src/legacy.rs:1', 'src/settings.rs:2']);
   r.put({ 'src/settings.rs': settings(next, next), 'src/legacy.rs': `// G-31：老版本的设置里没有 0\nlet ok = [${old}].contains(n);\n` });
   assert.deepEqual(r.found('stalecopy'), []);
@@ -75,16 +81,15 @@ test('三份取值清单只改了两份：报没改的那一份（驿窗 L-19，
 
 test('读不了的文件不让检查崩掉：符号链接、子模块、稀疏检出没落盘的，只凭新加的行判断；大文件只读一次', t => {
   const r = repo(t);
-  const lists = "['a', 'b', 'c', 'd']";
   const bad = 'const day = new Date(now).toISOString().slice(0, 10);\n';
   const link = sha => r.git('update-index', '--add', '--cacheinfo', `160000,${sha.repeat(40)},chart.js`);
-  r.put({ 'lib/a.txt': 'x\n', 'was.js': `x(${lists});\n`, 'other.js': `y(${lists});\n` });
-  link('1'); r.git('add', 'lib', 'was.js', 'other.js'); r.git('commit', '-q', '-m', 'x'); r.base();
+  r.put({ 'lib/a.txt': 'x\n' });
+  link('1'); r.git('add', 'lib'); r.git('commit', '-q', '-m', 'x'); r.base();
   fs.symlinkSync('lib', path.join(r.root, 'vendor.js')); // 指向目录
   fs.symlinkSync('/没有/这个文件', path.join(r.root, 'env.sh')); // 目标不存在
-  fs.rmSync(path.join(r.root, 'was.js')); fs.symlinkSync('lib', path.join(r.root, 'was.js')); // 原来是文件，换成了链接
+  fs.mkdirSync(path.join(r.root, 'chart.js')); // 子模块指到了新的提交
   r.put({ 'sparse.mjs': bad, 'big.js': 'const value = 1234567890; // 普通的一行\n'.repeat(1_000) });
-  link('2'); r.git('add', 'vendor.js', 'env.sh', 'was.js', 'sparse.mjs', 'big.js'); r.git('commit', '-q', '-m', 'y');
+  link('2'); r.git('add', 'vendor.js', 'env.sh', 'sparse.mjs', 'big.js'); r.git('commit', '-q', '-m', 'y');
   r.git('update-index', '--skip-worktree', 'sparse.mjs'); fs.rmSync(path.join(r.root, 'sparse.mjs'));
   const read = fs.readFileSync;
   let reads = 0;

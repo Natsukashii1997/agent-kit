@@ -630,17 +630,17 @@ function checkLines(root, hit, git, base, config, on) {
 // 改了一份取值清单、别处还留着旧的一份（G-31）。测试文件里的不算：没改对的话测试自己会红
 function checkStaleCopies(root, hit, git, base, { skipDirs }) {
   const want = f => isCode(f) && !isTestFile(f) && !f.split('/').some(part => skipDirs.includes(part));
-  // 只读普通文件；符号链接、子模块、没落盘的读不出内容，跳过
-  const read = f => { try { const at = path.join(root, f); return fs.lstatSync(at).isFile() ? fs.readFileSync(at, 'utf8') : null; } catch { return null; } };
-  const before = f => { try { return git('show', `${base}:./${f}`); } catch { return null; } };
+  // 子模块、没落盘的读不出内容，当成空的：没有清单就没有可比的
+  const orEmpty = get => { try { return get(); } catch { return ''; } };
+  const read = f => orEmpty(() => fs.readFileSync(path.join(root, f), 'utf8'));
   const seen = new Set();
-  for (const row of git('diff', '--name-status', '-z', '--relative', '--find-renames', '--diff-filter=MR', base).split('\0').reduce((rows, x) => (/^(?:M|R\d+)$/.test(x) ? [...rows, [x]] : (rows.at(-1)?.push(x), rows)), [])) {
-    const [old, file] = [row[1], row.at(-1)];
-    if (!file || !want(file)) continue;
-    const [was, now] = [before(old), read(file)];
-    if (was === null || now === null) continue;
-    const othersWith = value => codeWith(git, ['-w', '-F', '-e', value]).filter(f => f !== file && want(f)).map(f => ({ file: f, src: read(f) ?? '' }));
-    for (const s of staleCopies(file, was, now, othersWith)) {
+  // -z 的输出：M、文件；改名的是 R 加相似度、旧名、新名
+  const changed = git('diff', '--name-status', '-z', '--relative', '--find-renames', '--diff-filter=MR', base).split('\0').filter(Boolean);
+  while (changed.length) {
+    const [old, file = old] = changed.splice(0, changed[0].startsWith('R') ? 3 : 2).slice(1);
+    if (!want(file)) continue;
+    const othersWith = value => codeWith(git, ['-w', '-F', '-e', value]).filter(f => f !== file && want(f)).map(f => ({ file: f, src: read(f) }));
+    for (const s of staleCopies(file, orEmpty(() => git('show', `${base}:./${old}`)), read(file), othersWith)) {
       if (seen.has(`${s.file}:${s.at}`)) continue;
       seen.add(`${s.file}:${s.at}`);
       hit(path.join(root, s.file), s.at, 'stalecopy', `${s.set.join('、').slice(0, 120)}（改过的那份在 ${file}:${s.line}）`);
