@@ -70,8 +70,8 @@ test('未决清零：同一个审查方、新派的审查方都不放行；写�
   assert.equal(stop('a1', prompt(agent(brief)), PASS), null);
   assert.match(denied(send('a1', '第 2 轮复审：P2-01、P2-03 都改了，请核对。受审提交 1234abc')), /第 1 轮未决 P0 0、P1 0，已经收口/);
   assert.match(denied(agent('请复审 PR #12 的返修，只读。受审提交 1234abc')), /不再送审/);
-  assert.match(denied(agent('请复审这个分支的返修，只读，看 git diff main...HEAD')), /通过之后又改了 P0\/P1 那几处，或者夹进了别的提交的，也这样写/, '不写 PR 号，按分支也认得出；契约第 4 节要重审的给出路');
-  const next = agent('新范围：issue #15 加导出\n请审查 PR #12 新增的导出代码，只读。受审提交 1234abc');
+  assert.match(denied(agent('请复审这个分支的返修，只读，看 git diff main...HEAD')), /夹进了别的代码改动.*不只是上一轮的 P2\/P3.*又改了 P0\/P1 那几处的，写「新范围：」加编号/s, '不写 PR 号，按分支也认得出；契约第 4 节要重审的给出路');
+  const next = agent('新范围：issue #15 加导出，不只是上一轮的 P2/P3\n请审查 PR #12 新增的导出代码，只读。受审提交 1234abc');
   assert.match(prompt(next), /第 2 轮 #[0-9a-f]{4}〕基线/);
   assert.deepEqual(rows().filter(r => r.ev === 'deny').map(r => r.why), ['cleared', 'cleared', 'cleared']);
 });
@@ -158,7 +158,7 @@ test('收口之后拿上一轮的 P2/P3 当新范围：拦下，叫它直接改�
   assert.match(why || '', /P2-01、P3-02.*补改未复审/s);
   assert.ok(denied(agent('新范围：改了 PP12-P2-01\n请审查 PR #12 的改动，只读。受审提交 1234abc')), '编号带前缀的也认');
   assert.deepEqual(rows().filter(r => r.ev === 'deny').map(r => r.why), ['minor', 'minor']);
-  assert.match(prompt(agent('新范围：issue #15 加导出\n请审查 PR #12 新增的导出代码，只读。P2-01 已写进遗留栏。受审提交 1234abc')), /第 2 轮 #[0-9a-f]{4}〕基线/, '只看「新范围」那一行');
+  assert.match(prompt(agent('新范围：issue #15 加导出，不只是上一轮的 P2/P3\n请审查 PR #12 新增的导出代码，只读。P2-01 已写进遗留栏。受审提交 1234abc')), /第 2 轮 #[0-9a-f]{4}〕基线/, '只看「新范围」那一行');
 });
 
 test('通过之后又改了 P1 那处、顺手带上 P2 的，照契约第 4 节重审；换另一家头一次审，也不算拿小意见再审', t => {
@@ -168,6 +168,71 @@ test('通过之后又改了 P1 那处、顺手带上 P2 的，照契约第 4 节
   const again = setup(t);
   again.stop('a1', prompt(again.agent(brief)), PASS);
   assert.match(prompt(again.agent('新范围：通过之后又改了 P1-01 那处，还改了 P2-03\n请审查 PR #12，只读。受审提交 1234abc')), /第 2 轮 #[0-9a-f]{4}〕基线/);
+});
+
+// 真实那次：他说「先改小毛病」，是让它改；它拿这句原话当新范围，又审了一轮（#338）
+test('收口之后，「新范围」没写明不只是小意见的一律拦下，怎么措辞都一样', t => {
+  const { agent, send, stop, rows } = setup(t);
+  stop('a1', prompt(agent(brief)), PASS);
+  const vague = ['常浩原话「先改小毛病」，归在 issue #15', '都改了吧', '按审查意见调整了几处（#15）', '#15，补审两处小修，提交 1234abc', 'issue #15 加导出', '先改小毛病\n只有上一轮的 P2-01、P2-02'];
+  for (const s of vague) {
+    const why = denied(send('a1', `请再补审一处小增量，只读。\n新范围：${s}\n受审提交 1234abc`)) || '';
+    assert.match(why, /「先改小毛病」.*是让你改，不是让你再审.*补改未复审.*不只是上一轮的 P2\/P3/s, s);
+  }
+  assert.ok(denied(agent('新范围：常浩原话「先改小毛病」\n请审查 PR #12 的改动，只读。受审提交 1234abc')), '新派一位也一样');
+  assert.ok(denied(send('a1', '新范围：先改小毛病，归在 #15\n你上次报的都改了，不只是上一轮的 P2/P3，请再审一遍。受审提交 1234abc')), '那句话要写在「新范围」这一行');
+  assert.deepEqual([...new Set(rows().filter(r => r.ev === 'deny').map(r => r.why))], ['vague']);
+  for (const s of ['issue #15 加导出，不只是上一轮的 P2/P3', '#15 通过后多加了一句，不是上一轮的意见', '夹进了别的改动（不仅是上轮 P2、P3）']) {
+    const x = setup(t);
+    x.stop('a1', prompt(x.agent(brief)), PASS);
+    assert.match(message(x.send('a1', `新范围：${s}\n受审提交 1234abc`)), /第 2 轮 #[0-9a-f]{4}〕基线/, s);
+  }
+});
+
+test('收口后重新开审：先让审查方看上次受审到现在的差异，只有小意见的补改就不往下审，账本记一笔', t => {
+  const { repo, agent, stop, rows, git } = setup(t);
+  assert.doesNotMatch(prompt(agent(brief)), /不往下审/, '第 1 轮没有上一轮可比');
+  stop('a1', prompt(agent(brief)), PASS);
+  git('commit', '-q', '--allow-empty', '-m', 'y');
+  const head = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).slice(0, 12);
+  const again = '新范围：issue #15 加导出，不只是上一轮的 P2/P3\n请审查 PR #12，只读。受审提交 1234abc';
+  const p = prompt(agent(again));
+  assert.match(p, new RegExp(`git diff ${SHA.slice(0, 12)} ${head}`));
+  assert.match(p, /只有上一轮 P2\/P3 的补改.*不往下审.*有一处不是，就照常审/s);
+  assert.match(prompt(agent(again)), /不往下审/, '审查方断了重派，这句还在');
+  assert.equal(stop('a2', p, tail(0, 0, '通过', '不再送审：这次只有 P2/P3 的补改，PR 里写「补改未复审」和提交号')), null);
+  assert.equal(rows().at(-1).needless, true);
+  stop('a2', p, PASS);
+  assert.equal(rows().at(-1).needless, undefined);
+  const same = setup(t); // 没有新提交：上一轮只审了一部分的，照常审
+  const at = execFileSync('git', ['-C', same.repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  same.stop('a1', prompt(same.agent(brief)), PASS.replace(SHA, at));
+  assert.doesNotMatch(prompt(same.agent(again)), /不往下审/);
+});
+
+test('他原话点名要再审的，照他说的办：放行，也不叫审查方先核差异就退回；只提到审查两个字的不算', t => {
+  for (const s of ['常浩原话「先改小毛病，改完再审一轮」（#15）', '他说「P2-01 改完再审一遍」', '他说「改完送审」']) {
+    const { agent, stop } = setup(t);
+    stop('a1', prompt(agent(brief)), PASS);
+    const p = prompt(agent(`新范围：${s}\n请审查 PR #12 的改动，只读。受审提交 1234abc`));
+    assert.match(p, /第 2 轮 #[0-9a-f]{4}〕基线/, s);
+    assert.doesNotMatch(p, /不往下审/, s);
+  }
+  const { agent, stop } = setup(t);
+  stop('a1', prompt(agent(brief)), PASS);
+  for (const s of ['他说「先改小毛病，不用再审」', '他说「都改了，不用再复审」', '他说「审查提的小毛病先改了」', '他说「复审提的意见都改了吧」', '他说「先改小毛病」，我想再审一轮']) {
+    const why = denied(agent(`新范围：${s}\n请审查 PR #12 的改动，只读。受审提交 1234abc`)) || '';
+    assert.match(why, /他点名要再审的，写「新范围：」加他那句原话/, s);
+  }
+});
+
+test('还没收口时、另一家头一次审：不用写那句，也不叫审查方拿旧提交去比', t => {
+  const back = setup(t);
+  back.stop('a1', prompt(back.agent(brief)), BACK);
+  assert.doesNotMatch(message(back.send('a1', '新范围：他说「P1-01 再审一轮」。受审提交 1234abc')), /不往下审/);
+  const other = setup(t);
+  other.stop('a1', prompt(other.agent(brief)), PASS);
+  assert.doesNotMatch(prompt(other.agent('新范围：先改小毛病\n请 Codex 只读审查 PR #12。受审提交 1234abc', { subagent_type: 'codex:codex-rescue' })), /不往下审/);
 });
 
 test('还没收口时，他同意再审的原话里带着 P2 编号，照常放行', t => {
@@ -248,7 +313,7 @@ test('照真实那次的走势重放：清零之后没有新要求的复审都�
   p1.forEach((c, i) => {
     const ids = Array.from({ length: c }, (_, k) => `P1-0${k + 1}`).join('、');
     stop('a1', b, c ? tail(0, c, '返修', `只修 ${ids}`) : PASS);
-    const scope = i === 1 ? '新范围：知识库改成全自动\n' : '';
+    const scope = i === 1 ? '新范围：知识库改成全自动，不只是上一轮的 P2/P3\n' : '';
     const out = send('a1', `${scope}第 ${i + 2} 轮复审，受审提交 1234abc，逐条核对上一轮意见并查新问题`);
     if (denied(out)) blocked.push(i + 2);
     else b = out.hookSpecificOutput.updatedInput.message;
