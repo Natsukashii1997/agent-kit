@@ -7,7 +7,7 @@
   ],
   "checkRules": {
     "budgets": {
-      "LESSONS.md": 9200,
+      "LESSONS.md": 11000,
       "AGENTS.md": 900,
       "README.md": 1900,
       "工程流程.md": 7900,

@@ -67,3 +67,23 @@ test('没改之前就是红的、输入不对：退出码 2；跑到时限没结
   assert.equal(hang.status, 0, hang.stdout);
   assert.match(hang.stdout, /跑到时限没结束/);
 });
+
+// digital-twin 出过的事：三道前置检查逐个改坏，测试只把锁文件指到了临时目录，安装一路跑完，往正式目录写了配置、签了一把真钥匙
+const sandboxed = spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true']).status === 0;
+test('防护改坏以后，后面的安装写不进正式环境：家目录、launchd、外网都碰不到，并且说出来（G-29）', { skip: !sandboxed && '这里套不上 macOS 沙箱' }, t => {
+  const { put, run } = repo(t);
+  const real = path.join(os.homedir(), `.mutate-probe-${process.pid}`);
+  t.after(() => fs.rmSync(real, { recursive: true, force: true }));
+  put('install.sh', `[ -e "$LOCK" ] && exit 3\nmkdir "${real}" && echo key > "${real}/key"\nlaunchctl list > /dev/null || echo 'launchd 动不了'\nnode -e 'require("net").connect(443, "1.1.1.1").on("connect", () => { console.log("连出去了"); process.exit() }).on("error", e => console.log(e.code))'\nexit 0\n`);
+  put('test.sh', 'touch lock; LOCK=lock sh install.sh > out.txt 2>&1; code=$?; cat out.txt; [ $code = 3 ]\n');
+  const r = run([{ file: 'install.sh', from: 'exit 3', to: ':' }], { test: 'sh test.sh' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /测出来了：install\.sh/);
+  assert.match(r.stdout, /想往正式环境写，被沙箱挡了/);
+  assert.ok(!fs.existsSync(real), '正式环境里什么都不该多出来');
+  const escape = run([{ file: 'install.sh', from: 'exit 3', to: ':' }], { test: 'LOCK=none sh install.sh; [ ! -s out.txt ] && exit 1' });
+  assert.equal(escape.status, 2);
+  assert.match(escape.stdout, /launchd 动不了/);
+  assert.doesNotMatch(escape.stdout, /连出去了/);
+  assert.match(escape.stdout, /没改之前测试就不是绿的[\s\S]*碰得到正式环境/);
+});

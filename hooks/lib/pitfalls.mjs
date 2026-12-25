@@ -59,9 +59,10 @@ function gitCall({ words, dir }) {
   return { sub: words[i], args: words.slice(i + 1), dir: at };
 }
 
-// dir 所在的检出：{ root, worktree, shared }。worktree 的 .git 是个文件；shared 指同一个仓库还有别的检出
+// dir 所在的检出：{ root, worktree, shared }。worktree 的 .git 是个文件；shared 指同一个仓库还有别的检出。
+// 目录还不存在的（同一条命令里刚要建的 worktree）认不准，不能往上找到主目录头上
 function checkout(dir) {
-  for (let d = dir; d; d = path.dirname(d)) {
+  for (let d = dir && fs.existsSync(dir) ? dir : null; d; d = path.dirname(d)) {
     const st = fs.statSync(path.join(d, '.git'), { throwIfNoEntry: false });
     if (st) {
       const linked = path.join(d, '.git', 'worktrees');
@@ -174,10 +175,51 @@ function shellReadsProtected(cmds) {
   });
 }
 
+// 往 Safari「添加到程序坞」的应用包里写图标：cp 之类看最后一个参数，iconutil、sips 看 -o、--out 后面那个
+const WEBAPP_ICON = /\/Contents\/Resources\/ApplicationIcon\.icns$/;
+const writesWebappIcon = ({ words }) => {
+  const out = words.findIndex(w => /^(?:-o|--output|--out)$/.test(w));
+  const to = out > 0 ? words[out + 1] : /^(?:cp|mv|ditto|install|rsync)$/.test(path.basename(words[0] ?? '')) ? words.findLast(w => !/^\d*[<>]/.test(w)) : '';
+  return WEBAPP_ICON.test(to ?? '');
+};
+
+// 要看的东西可能在文件里别处：这次改的、代码里提到的源文件，读出来一起看
+const sources = c => [c.file, ...(c.code.match(/[^\s"'`()=,;<>]+\.(?:swift|rs|mm?|[cm]?[jt]sx?|py|sh)\b/g) ?? [])].filter(Boolean);
+const nearby = c =>
+  [...new Set(sources(c))]
+    .slice(0, 20)
+    .map(f => absolute(f, c.input.cwd))
+    .filter(f => f && fs.statSync(f, { throwIfNoEntry: false })?.isFile())
+    .map(f => fs.readFileSync(f, 'utf8'))
+    .join('\n');
+
+// 直接往系统发鼠标事件，却没查锁屏
+const MOUSE = /\b(?:left|right|other)Mouse(?:Down|Up|Dragged)\b|\bmouseMoved\b|\bkCGEvent\w*Mouse\w*|\bCGEventCreateMouseEvent\b/;
+const LOCKED = /CGSSessionScreenIsLocked|CGSessionCopyCurrentDictionary/;
+const clicksBlind = c => {
+  const post = /\.post\(\s*tap:[^)]*\)|\bCGEventPost\([^)]*/.exec(c.code)?.[0];
+  return post && MOUSE.test(c.code) && !LOCKED.test(c.code) && !LOCKED.test(nearby(c)) && post;
+};
+
+// 注入 WKWebView 的脚本在 MutationObserver 回调里改页面。写在 Rust、Swift 里的网页脚本就是拿去注入的。
+// 回调写在括号里的才看得到，传函数名的认不准
+const INJECTS = /\binitialization_script\b|\bWKUserScript\b|\baddUserScript\b/;
+const isInjected = c => sources(c).some(f => /\.(?:rs|swift|mm?)$/.test(f)) || INJECTS.test(c.code) || INJECTS.test(nearby(c));
+const CHANGES_PAGE = /\.click\(\)|\.style(?:\.\w+)?\s*=(?!=)|\.(?:setAttribute|removeAttribute|append|prepend|appendChild|insertBefore|insertAdjacent\w+|replaceWith|replaceChildren|remove)\(|\.classList\.(?:add|remove|toggle)\(|\.(?:innerHTML|outerHTML|textContent|innerText|className|hidden|title)\s*=(?!=)/;
+function observerChangesPage(c) {
+  for (const { 0: open, index } of c.code.matchAll(/new MutationObserver\(/g)) {
+    let end = index + open.length;
+    for (let depth = 1; depth && end < c.code.length; end += 1) depth += { '(': 1, ')': -1 }[c.code[end]] ?? 0;
+    const change = CHANGES_PAGE.exec(c.code.slice(index + open.length, end))?.[0];
+    if (change && isInjected(c)) return `new MutationObserver(… ${change}`;
+  }
+  return null;
+}
+
 const gitHit = (cmds, bad, where) => cmds.find(s => { const g = gitCall(s); return g && bad(g) && where(checkout(g.dir)); })?.seg;
 const onClaude = input => /\/\.claude\//.test(input.transcript_path ?? '');
 
-// find(c) 命中时返回出问题的那段文字。c 是 { input, command: 命令原文, script: 命令加上写进脚本文件的内容, cmds: steps() 的结果, now }
+// find(c) 命中时返回出问题的那段文字。c 是 { input, command: 命令原文, script: 命令加上写进 shell 脚本的内容, code: 正在写的代码（命令、内联脚本、写进文件的内容，文档不算）, file: 正在改的文件, cmds: steps() 的结果, now }
 export const PITFALLS = [
   {
     id: 'G-04', kind: 'shared-add',
@@ -193,7 +235,7 @@ export const PITFALLS = [
     id: 'G-04', kind: 'foreign-target',
     find: c => c.cmds.find(s => {
       const to = absolute(s.raw.map(w => /^CARGO_TARGET_DIR=(.+)$/.exec(w)?.[1]).find(Boolean) ?? '$', s.dir);
-      const [here, there] = [checkout(s.dir), to && checkout(to)];
+      const [here, there] = [checkout(s.dir), to && checkout(path.dirname(to))]; // 构建目录第一次编译前还不存在
       return here && there && there.root !== here.root;
     })?.seg,
     say: 'CARGO_TARGET_DIR 指到了另一个检出的构建目录，测试会跑到别的分支编出来的程序。\n怎么改：去掉它，用本 worktree 自己的 target；想省编译时间，指到 `~/Library/Caches/` 下按 worktree 分开的目录',
@@ -238,6 +280,19 @@ export const PITFALLS = [
     find: c => c.cmds.find(s => s.raw.some(w => /^\w*DATA_DIR=/.test(w)) && /\.app\/Contents\/MacOS\//.test(s.words[0] ?? '') && !s.raw.some(w => w.startsWith('HOME=')))?.seg,
     say: '只换了数据目录：应用启动时还会从真实主目录找别家工具的配置，顺手改掉。\n怎么改：连主目录一起换，`env -i HOME=<空文件夹> PATH=/usr/bin:/bin <变量>=<目录> <主程序>`；确实要用真实主目录，就显式写上 `HOME="$HOME"`',
   },
+  {
+    id: 'G-15', kind: 'webapp-icon',
+    find: c => c.cmds.find(writesWebappIcon)?.seg,
+    say: 'Safari「添加到程序坞」的应用，换掉包里的图标再重签就打不开了，`codesign --verify` 通过也一样。\n怎么改：不动包，在 Finder「显示简介」里贴新图，或用 `NSWorkspace` 的 `setIcon(_:forFile:options:)`；贴上去的图系统不切圆角，先做成 1024 画布、824 圆角方形居中、四周留边。换完打开一次；要撤销，在「显示简介」里选中图标按删除键',
+  },
+  {
+    id: 'G-37', kind: 'blind-mouse', find: clicksBlind,
+    say: '往系统里直接发鼠标事件，不管锁没锁屏、窗口还在不在，都点到当时光标底下的东西上（2026-11-06 点进了别的应用）。\n怎么改：动真实鼠标先要常浩同意。脚本里每组点击前查两样，不符就停：`CGSessionCopyCurrentDictionary()` 里的 `CGSSessionScreenIsLocked` 为空；目标窗口的位置用 `CGWindowListCopyWindowInfo` 当场取，不写死。点没点中看窗口位置、前台应用或应用日志，不看截图。电脑控制走的是无障碍接口，自绘按钮、悬停面板上点不动不说明按钮坏了',
+  },
+  {
+    id: 'G-33', kind: 'observer-dom', find: observerChangesPage,
+    say: '注入到 WKWebView 的脚本在 MutationObserver 回调里改了页面：WebKit 要投递到没有新记录才往下走，改一次又触发一次，页面空白或卡死，Chrome 里测不出来。\n怎么改：回调里只看、只记状态、只通知壳。要藏元素，开头往 `document.adoptedStyleSheets` 加一条按类名生效的规则，不写行内样式；要页面做事，由壳在回调外面调页面自己的接口。合并前在真的 WKWebView 里跑一次',
+  },
   // 下面两条 Claude 那边 bash-precheck 已经拦了，不说两遍
   { id: 'G-32', kind: 'broad-pkill', skip: onClaude, find: c => checkKill(c.command) },
   { id: 'G-42', kind: 'read-process-env', skip: onClaude, find: c => checkEnv(c.command) },
@@ -253,7 +308,12 @@ export function checkPitfalls(input, now = Date.now()) {
   const { text, bodies } = splitHeredocs(command);
   const scripts = bodies.filter(b => /\.(?:sh|zsh|bash|command)\b|\b(?:ba|z)?sh\b/.test(b.opener)).map(b => b.body);
   if (/\.(?:sh|zsh|bash|command)$/.test(ti.file_path ?? '')) scripts.push(String(ti.content ?? ti.new_string ?? ''));
-  const c = { input, command, script: [text, ...scripts].join('\n'), cmds: steps(command, input.cwd), now };
+  const patch = tool === 'apply_patch' ? String(ti.command ?? '') : '';
+  const file = ti.file_path ?? /^\*\*\* (?:Add|Update) File: (.+)$/m.exec(patch)?.[1];
+  const inline = bodies.filter(b => !/\.md\b/i.test(b.opener)).map(b => b.body);
+  const added = patch.split('\n').filter(l => l.startsWith('+')).map(l => l.slice(1));
+  const code = /\.md$/i.test(file ?? '') ? '' : [text, ...inline, ti.content, ti.new_string, ...[ti.edits ?? []].flat().map(e => e?.new_string), ...added].filter(x => typeof x === 'string').join('\n');
+  const c = { input, command, script: [text, ...scripts].join('\n'), code, file, cmds: steps(command, input.cwd), now };
   for (const p of PITFALLS) {
     if (p.tools ? !p.tools.test(tool) : /^(?:Artifact$|mcp__)/.test(tool)) continue;
     let hit = null;

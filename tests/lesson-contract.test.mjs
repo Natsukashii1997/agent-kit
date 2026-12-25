@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { RULES } from '../git-hooks/check-rules.mjs';
 import { LINE_RULES } from '../git-hooks/line-rules.mjs';
-import { findHits, formatReminder, LESSONS_FILE, parseLessons, run } from '../hooks/lessons-remind.mjs';
+import { findHits, LESSONS_FILE, parseLessons, run } from '../hooks/lessons-remind.mjs';
 import { PITFALLS } from '../hooks/lib/pitfalls.mjs';
 import { earns } from '../tools/card-eval.mjs';
 
@@ -69,9 +69,8 @@ test('有正文的卡：工具输入碰到触发词就送出本卡的做法；�
       assert.equal(run(write('/fixture/repo/a.md'), () => source), '', c.id);
       const ctx = JSON.parse(run(write('/fixture/repo/a.js'), () => source)).hookSpecificOutput;
       assert.equal(ctx.permissionDecision, undefined);
-      const shown = formatReminder([c], 'LESSONS.md').split(`第 ${c.line} 行）：`)[1]?.trim();
-      assert.ok(ctx.additionalContext.includes(`- ${c.id} `) && shown && c.fix.startsWith(shown), `${c.id} 没送出本卡做法`);
-      assert.doesNotMatch(shown, /读原卡|(?:…|\.\.\.)$/u, `${c.id} 的第一句太长，提醒里显示不全`);
+      assert.ok(ctx.additionalContext.includes(`- ${c.id} ${c.title}：${c.fix}`), `${c.id} 没送出本卡做法`);
+      assert.match(c.fix, /^[^。]{10,200}。$/u, `${c.id} 只写一句话，200 字以内：提醒送出去的就是这一句，多写的没人看`);
     }
   } finally {
     if (env === undefined) delete process.env.AGENT_KIT_NO_LOG;

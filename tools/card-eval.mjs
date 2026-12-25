@@ -93,7 +93,7 @@ export async function evaluate(draft, { ask = askClaude, rules = fs.readFileSync
   if (!findHits([entry], { tool_name: 'Write', tool_input: { file_path: 'a.js', content: example } }).length) throw new Error('「- 样例：」那段碰不到触发词，装上也不会提醒');
   const exam = await ask(examPrompt(card, incident), JUDGE, EXAM);
   if (sum(exam.rubric.map(r => r.max)) !== 10) throw new Error('出的题满分不是 10 分，重跑一次');
-  const reminder = formatReminder([entry], 'LESSONS.md'); // 装上之后真正送到的就是这几句
+  const reminder = formatReminder([entry]); // 装上之后真正送到的就是这几句
   const answers = await Promise.all([0, 1, 2, 3, 4, 5].map(i => ask(taskPrompt(exam.scenario, rules, i < 3 ? null : reminder), WRITER)));
   const marks = answers.map(() => []);
   await Promise.all([1, 2].map(async () => {

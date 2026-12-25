@@ -2,7 +2,7 @@
 // 执行前拦坑，加按关键词提醒（执行命令、写文件、发网页前的 hook，Claude Code 与 Codex 共用）。
 // 拦：lib/pitfalls.mjs 里执行前就认得出来的坑，命中就拒绝并说清怎么改。
 // 提醒：机器判不了、留在 LESSONS.md 里的卡片。读每张卡的「触发」行（可限定「改文件」「主目录」），命令或要写的内容里出现触发词时，
-// 把标题和正确做法的第一句提示给模型，不拦；同一会话同一条只提醒一次。
+// 把标题和那句正确做法提示给模型，不拦；同一会话同一条只提醒一次。
 // 每次命中都追加一行到状态目录的 lessons-hits.jsonl，供每周整理统计「哪条坑被碰到了几次」。
 import fs from 'node:fs';
 import path from 'node:path';
@@ -135,27 +135,9 @@ export function haystackOf(input) {
   return parts.join('\n');
 }
 
-// 只展示完整首句。未闭合的引用和超长内容回到原卡，避免截去命令参数或条件。
-function firstSentence(s) {
-  const pairs = { '（':'）', '「':'」', '“':'”', '『':'』', '(' : ')' };
-  const stack = [];
-  const fallback = '请读原卡「正确做法」，不截取片段。';
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (i >= 400) return fallback;
-    if (stack.at(-1) === c) { stack.pop(); continue; }
-    if (stack.at(-1) === '`') continue;
-    if (c === '`') stack.push(c);
-    else if (pairs[c]) stack.push(pairs[c]);
-    else if (Object.values(pairs).includes(c)) return fallback;
-    else if (!stack.length && c === '。') return s.slice(0, i+1);
-  }
-  return stack.length ? fallback : s.trim();
-}
-
-export function formatReminder(hits, file = LESSONS_FILE) {
-  const lines = hits.map(e => `- ${e.id} ${e.title}（${file} 第 ${e.line} 行）${e.fix ? `：${firstSentence(e.fix)}` : ''}`);
-  return `agent-kit 全局坑提醒（按关键词自动匹配，可能误报）：这一步可能碰到下面几条坑，动手前先读对应条目的「正确做法」。\n${lines.join('\n')}`;
+// 一张卡就一句话，原样送出（tests/lesson-contract.test.mjs 管着长短）
+export function formatReminder(entries) {
+  return `agent-kit 全局坑提醒（按关键词自动匹配，可能误报），对得上就照做：\n${entries.map(e => `- ${e.id} ${e.title}：${e.fix}`).join('\n')}`;
 }
 
 // 「本会话已提醒过哪几条」记在状态目录 remind-sessions/ 下（不放 /tmp，G-01），7 天前的顺手清掉
