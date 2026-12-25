@@ -5,7 +5,7 @@
 //   只改文档不管用：2026-12-24 盲测里旧规则那组 3 次都读全了契约，照样在第 1 轮把 4 条小意见全改了；带这道闸的 9 次一次没犯。
 //
 //   PreToolUse（Agent、Task、SendMessage）：认出是代码审查，就把这一轮的范围和收尾格式写进简报，编上这次派出的号。
-//     这一轮派出的都通过了，不放行；要审的是新要求，简报里写一行「新范围：<原话或 issue 号>」再派。
+//     这一轮派出的都通过了，不放行；要审的是新要求，简报里写一行「新范围：<原话或 issue 号>」再派。拿上一轮的 P2/P3 编号当新范围的也不放行。
 //     有人没交结论的，重派仍算这一轮；要补证据、等常浩定的，下一轮按复核走。到轮数上限仍有未决的不放行，交常浩定。
 //     给审查方的消息只是追问的（没点新提交号，也没请它再审），原样放过。
 //   SubagentStop：审查方的最后一条没给受审版本、未决数、审查出口、作者下一步，或几行自相矛盾，打回补全一次；给齐了记账。
@@ -13,6 +13,7 @@
 //
 // 审查契约的执行条文以这里的 scopeText 为准，《审查契约》只写判断标准和人要定的事。经驿窗送 ChatGPT 的，由驿窗自己的审核门管，不归这里。
 // 账本：状态目录 review-gate/log.jsonl，只追加，只记编号和计数，不记简报和意见的正文。
+//   family 是哪一家在审。2026-12-25 以前记的是 by，按词认的，认错过（#336），不读。
 // 出任何错都放行（退出 0），原因写到 stderr。状态目录里有 review-gate.off 就整个不管。
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -152,7 +153,7 @@ const settled = v => v.p0 + v.p1 === 0 && !['证据不足暂停', '决策升级'
 
 // 一条链现在的样子。同一轮可以有几个审查方，按派出编号对结论；since 是最近一次基线，上限从它数起
 export function fold(events, chain) {
-  const st = { chain, n: 0, since: 0, mode: '基线', keys: new Set(), agents: new Set(), by: new Map(), seen: new Set(), sends: [], verdicts: new Map(), late: [], asked: [], from: '' };
+  const st = { chain, n: 0, since: 0, mode: '基线', keys: new Set(), agents: new Set(), family: new Map(), seen: new Set(), sends: [], verdicts: new Map(), late: [], asked: [], from: '' };
   const given = new Set();
   for (const e of events) {
     if (e.chain !== chain) continue;
@@ -161,14 +162,14 @@ export function fold(events, chain) {
         if (e.mode === '基线') st.since = e.n;
         Object.assign(st, { n: e.n, mode: e.mode, sends: [], verdicts: new Map(), late: [], asked: e.open || [], from: e.from || '' });
       }
-      st.sends.push({ id: e.id, at: Date.parse(e.t), by: e.by || 'claude' });
+      st.sends.push({ id: e.id, at: Date.parse(e.t), family: e.family || 'claude' });
       for (const k of e.keys || []) st.keys.add(k);
       for (const x of e.seen || []) st.seen.add(x);
     }
     const sent = st.sends.find(x => x.id === e.id);
     if (e.agent) {
       st.agents.add(e.agent);
-      if (e.by) st.by.set(e.agent, e.by);
+      if (e.family) st.family.set(e.agent, e.family);
       if (sent) sent.agent = e.agent;
     }
     if (e.ev === 'unread' && sent) sent.gone = true;
@@ -180,7 +181,7 @@ export function fold(events, chain) {
     }
   }
   // 还在等哪几家：没交结论，也没有被后来派的顶替（同一位又收到消息、交回来读不出结论、隔了一会儿又派了一位）
-  st.waiting = new Set(st.sends.filter((x, i) => !given.has(x.id) && !st.sends.slice(i + 1).some(y => x.gone || (x.agent && x.agent === y.agent) || y.at - x.at > PARALLEL_MS)).map(x => x.by));
+  st.waiting = new Set(st.sends.filter((x, i) => !given.has(x.id) && !st.sends.slice(i + 1).some(y => x.gone || (x.agent && x.agent === y.agent) || y.at - x.at > PARALLEL_MS)).map(x => x.family));
   const unsettled = [...st.verdicts.values(), ...st.late].filter(v => !settled(v));
   st.open = [...new Set(unsettled.flatMap(v => v.open || []))].sort();
   st.blocked = unsettled.some(v => v.p0 + v.p1 > 0);
@@ -225,8 +226,9 @@ export function scopeText({ chain, n, id = '0000', mode, open = [], from = '', h
   ].join('\n');
 }
 
-// 哪一家在审。一家审过、清零了，换另一家再审是流程要求的，不算重复送审
-export const familyOf = input => (/^codex\b/i.test(input.subagent_type || '') || /\b(?:codex|chatgpt|gpt|gemini)\b/i.test(`${input.description || ''}\n${String(input.prompt || '').slice(0, 200)}`) ? 'other' : 'claude');
+// 哪一家在审。一家审过、清零了，换另一家再审是流程要求的，不算重复送审。
+// 只看子 agent 的类型，不在简报里找 codex、chatgpt 这些词：工作目录就叫 Documents/ChatGPT，找词认错过二十来次（#336）
+export const familyOf = input => (/^codex\b/i.test(input.subagent_type || '') ? 'other' : 'claude');
 // 重发时去掉上次由程序加的那一段。只认完整的开头，到固定的最后一句为止：引用一下记号的、写在那一段后面的话，都不能丢
 const strip = body => body.replace(/\n*〔审查闸 rg-[0-9a-f]{8} 第 \d+ 轮 #[0-9a-f]{4}〕(?:基线|复核)。这一段由程序加上[\s\S]*?(?:还有未决 P0\/P1 时，出口不能是通过。|$)/, '');
 
@@ -248,14 +250,19 @@ export function dispatch(d, { dir, home, now = Date.now() } = {}) {
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } };
   };
   const scope = body.match(SCOPE)?.[1];
-  const by = to ? st?.by.get(to) || 'claude' : familyOf(input);
+  const family = to ? st?.family.get(to) || 'claude' : familyOf(input);
   let [n, mode, open, from] = [1, '基线', [], ''];
   if (st) {
     const verdicts = [...st.verdicts.values()];
-    const mine = verdicts.some(v => (v.by || 'claude') === by);
+    const mine = verdicts.some(v => (v.family || 'claude') === family);
+    // 这一家审过、清零了，「新范围」点的只有小意见，不用再审。同一行还点了 P0/P1 的，是通过之后又改了那几处，照契约重审
+    const minor = st.clear && mine && scope && !/\bP[01]-\d+/.test(scope) ? [...new Set(scope.match(/\bP[23]-\d+/g))] : [];
+    if (minor.length) {
+      return deny('minor', `已拦下：「新范围」写的是 ${minor.join('、')}。P2/P3 改完不再送审：直接改，在 PR 里写明「补改未复审」和提交号。另有新要求，或者又改了 P0/P1 那几处的，「新范围」只写那件事（P0/P1 带上编号）再派。`);
+    }
     if (scope && (verdicts.length || st.late.length)) n = st.n + 1;
     else if (st.clear && !mine) n = st.n; // 另一家还没审过这一版
-    else if (st.clear && !st.waiting.has(by)) {
+    else if (st.clear && !st.waiting.has(family)) {
       return deny('cleared', `已拦下：这条审查链第 ${st.n} 轮未决 P0 0、P1 0，已经收口，不再送审。P2/P3 写进 PR 的遗留栏；想顺手改的直接改，在 PR 里写明「补改未复审」和提交号。`
         + '要审的是新要求或新增功能（不是上一轮意见的返修），在简报里单独写一行「新范围：<常浩原话或 issue 号>」再派。通过之后又改了 P0/P1 那几处，或者夹进了别的提交的，也这样写，注明改了什么。');
     } else if (st.blocked || (verdicts.length && !st.clear && !st.waiting.size)) {
@@ -273,7 +280,7 @@ export function dispatch(d, { dir, home, now = Date.now() } = {}) {
   const chain = st?.chain || `rg-${keys.length ? crypto.createHash('sha256').update(keys[0]).digest('hex').slice(0, 8) : crypto.randomBytes(4).toString('hex')}`;
   const id = crypto.randomBytes(2).toString('hex');
   const seen = [...new Set([head.slice(0, 7), ...shasIn(body)].filter(Boolean))];
-  append(dir, { ev: 'send', id, chain, n, mode, keys, ...(to && { agent: to }), ...(scope && { scope: true }), by, head, open, from, seen, session: d.session_id || null });
+  append(dir, { ev: 'send', id, chain, n, mode, keys, ...(to && { agent: to }), ...(scope && { scope: true }), family, head, open, from, seen, session: d.session_id || null });
   const text = `${body.trimEnd()}\n\n${scopeText({ chain, n, id, mode, open, from, head })}`;
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...input, [field]: text } } };
 }
@@ -329,7 +336,7 @@ export function finish(d, { dir } = {}) {
   const send = mark && sends.find(e => e.chain === mark[1] && e.id === mark[3]);
   if (!send) return null;
   const { chain, n, id } = send;
-  const by = send.by || 'claude';
+  const family = send.family || 'claude';
   const v = parseVerdict(d.last_assistant_message);
   const problems = verdictProblems(v);
   // 这次派出的结论已经交过：现在是答追问，不催格式。同一位重发了完整结尾的，按新的算
@@ -341,11 +348,11 @@ export function finish(d, { dir } = {}) {
   }
   // 打回过一次还不全的照样放行。未决数读不出来的不记结论，只记是谁审的：下一次派审查仍算这一轮，不会误拦
   if (v.p0 === null) {
-    append(dir, { ev: 'unread', chain, n, id, agent: d.agent_id, by });
+    append(dir, { ev: 'unread', chain, n, id, agent: d.agent_id, family });
     return null;
   }
   const { next, ...rest } = v;
-  append(dir, { ev: 'verdict', chain, n, id, agent: d.agent_id, by, ...rest, session: d.session_id || null });
+  append(dir, { ev: 'verdict', chain, n, id, agent: d.agent_id, family, ...rest, session: d.session_id || null });
   return null;
 }
 

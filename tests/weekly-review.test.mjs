@@ -534,11 +534,11 @@ test('审查闸一节：派了几轮、拦了几次、写「新范围」几次�
     fs.writeFileSync(path.join(dir, 'review-gate', 'log.jsonl'), [
       { t: at(9), chain: 'rg-old', ev: 'send', n: 6 },
       { t: at(2), chain: 'rg-a', ev: 'send', n: 1 }, { t: at(2), chain: 'rg-a', ev: 'send', n: 1 }, { t: at(2), chain: 'rg-a', ev: 'format', n: 1 },
-      { t: at(1), chain: 'rg-a', ev: 'deny', why: 'cleared', n: 1 }, { t: at(1), chain: 'rg-a', ev: 'send', n: 2, scope: true }, { t: at(1), chain: 'rg-b', ev: 'deny', why: 'limit', n: 10 },
+      { t: at(1), chain: 'rg-a', ev: 'deny', why: 'cleared', n: 1 }, { t: at(1), chain: 'rg-a', ev: 'send', n: 2, scope: true }, { t: at(1), chain: 'rg-b', ev: 'deny', why: 'limit', n: 10 }, { t: at(1), chain: 'rg-b', ev: 'deny', why: 'minor', n: 10 },
     ].map(e => JSON.stringify(e)).join('\n'));
     const text = summarizeReviewGate(dir, now).join('\n');
     assert.match(text, /2 条审查链，派了 2 轮，最长的一条到第 2 轮/);
-    assert.match(text, /拦下 1 次清零之后的复审，1 次到上限；打回 1 次/);
+    assert.match(text, /拦下 1 次清零之后的复审，1 次拿 P2\/P3 当新范围，1 次到上限；打回 1 次/);
     assert.match(text, /写「新范围」重新开审 1 次/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

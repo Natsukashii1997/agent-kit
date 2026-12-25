@@ -458,7 +458,7 @@ export function summarizeReviewGate(dir, now, days = 7) {
   const longest = Math.max(0, ...rows.filter(e => e.ev === 'send').map(e => e.n));
   return [
     `- ${new Set(rows.map(e => e.chain)).size} 条审查链，派了 ${rounds.size} 轮，最长的一条到第 ${longest} 轮。`,
-    `- 拦下 ${n(e => e.ev === 'deny' && e.why === 'cleared')} 次清零之后的复审，${n(e => e.ev === 'deny' && e.why === 'limit')} 次到上限；打回 ${n(e => e.ev === 'format')} 次没写全的结论，${n(e => e.ev === 'unread')} 次打回后仍读不出。`,
+    `- 拦下 ${n(e => e.ev === 'deny' && e.why === 'cleared')} 次清零之后的复审，${n(e => e.ev === 'deny' && e.why === 'minor')} 次拿 P2/P3 当新范围，${n(e => e.ev === 'deny' && e.why === 'limit')} 次到上限；打回 ${n(e => e.ev === 'format')} 次没写全的结论，${n(e => e.ev === 'unread')} 次打回后仍读不出。`,
     `- 写「新范围」重新开审 ${n(e => e.ev === 'send' && e.scope)} 次。`,
   ];
 }
