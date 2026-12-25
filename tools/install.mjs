@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntry, stateDir } from '../hooks/lib/common.mjs';
+import { PROBE } from '../hooks/lib/formal-chrome.mjs';
 import { gateCommand, MOUNTS, probe } from './co-driver.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -219,6 +220,9 @@ export function selfTest(base = KIT, node = process.execPath, python = stablePyt
   // G-05 只在改文件时提醒（瘦身提案 S4），自检用「写一份 LaunchAgents 里的 plist」
   const r = run('lessons-remind.mjs', { session_id: 'selftest', tool_name: 'Write', tool_input: { file_path: '/x/Library/LaunchAgents/com.agent-kit.selftest.plist', content: '<plist/>' } });
   if (r.status !== 0 || !String(r.stdout).includes('G-05')) problems.push(`lessons-remind 没对写 plist 给出 G-05 提醒（退出码 ${r.status}，${r.stderr || r.stdout}）`);
+  // G-55：后台启动正式版 Chrome 要拒绝。只把命令交给钩子判断，不会真的执行
+  const f = run('lessons-remind.mjs', { session_id: 'selftest', tool_name: 'Bash', tool_input: { command: PROBE } });
+  if (f.status !== 0 || !String(f.stdout).includes('"deny"')) problems.push(`lessons-remind 没拦下后台启动正式版 Chrome（退出码 ${f.status}，${f.stderr || f.stdout}）`);
   const s = run('skill-usage.mjs', { session_id: 'selftest', tool_name: 'Skill', tool_input: { skill: 'selftest' } });
   if (s.status !== 0) problems.push(`skill-usage 跑不起来（退出码 ${s.status}，${s.stderr || s.stdout}）`);
   const b = run('bash-precheck.mjs', { tool_name: 'Bash', tool_input: { command: 'cd /x && rm -f "$O"/*.zip' } });
@@ -523,7 +527,7 @@ export function releaseInstallLock(sd, token, name = 'install.lock') {
   if (mine) fs.rmSync(lock, { recursive: true, force: true });
 }
 
-// pre-push → change-guard → hooks/lib/common.mjs。保留整条导入链。
+// pre-push → change-guard、check-rules → hooks/lib/ 的 common.mjs、formal-chrome.mjs。保留整条导入链。
 function runtimeCleanupPlan(runtime) {
   const current = fs.lstatSync(runtime, { throwIfNoEntry: false });
   if (!current) return [];
@@ -539,7 +543,7 @@ function runtimeCleanupPlan(runtime) {
     if (!fs.lstatSync(dir).isDirectory()) throw Error('运行目录不完整，未清理');
   }
   if (!fs.lstatSync(path.join(lib, 'common.mjs')).isFile()) throw Error('Git 共用模块异常，未清理');
-  return [[lib, ['common.mjs']], [hooks, ['lib']], [root, ['git-hooks', 'hooks']]];
+  return [[lib, ['common.mjs', 'formal-chrome.mjs']], [hooks, ['lib']], [root, ['git-hooks', 'hooks']]];
 }
 
 export function removeRuntimeKeepGitHooks(runtime) {
@@ -623,7 +627,7 @@ function install(argv, home, env) {
       console.error(`自检没通过，什么都没改：\n- ${problems.join('\n- ')}`);
       return 1;
     }
-    plan.push('自检通过：guard-git 拦下了强推 main，lessons-remind 对写 plist 给出了 G-05 提醒，skill-usage 能跑，bash-precheck 拦下了 rm 变量加通配符，wrapup-guard 拦下了写着「未验证」的〔已结束〕，首轮整理钩子用 Python 跑通，领航员给出第 1 步并拦下了提前写的网页，共用 git 钩子拦下了没写「同类：」的修复提交、规则检查抓到了截取 ISO 时间。');
+    plan.push('自检通过：guard-git 拦下了强推 main，lessons-remind 对写 plist 给出了 G-05 提醒、拦下了后台启动正式版 Chrome，skill-usage 能跑，bash-precheck 拦下了 rm 变量加通配符，wrapup-guard 拦下了写着「未验证」的〔已结束〕，首轮整理钩子用 Python 跑通，领航员给出第 1 步并拦下了提前写的网页，共用 git 钩子拦下了没写「同类：」的修复提交、规则检查抓到了截取 ISO 时间。');
     plan.push(`hook 脚本和 LESSONS.md 复制到 ${runtime}，设置里指向那里；共用 git 钩子复制到 ${path.join(runtime, 'git-hooks')}，各仓库 scripts/hooks/ 的转发找的是这里。`);
   }
 
@@ -719,7 +723,7 @@ function install(argv, home, env) {
     if (!doClaude || !doCodex) plan.push(`只卸了一边，${runtime} 保留给另一边用。`);
     else {
       removeRuntimeKeepGitHooks(runtime);
-      plan.push(`保留 ${path.join(runtime, 'git-hooks')} 和 hooks/lib/common.mjs。仓库的转发入口仍依赖它们。`);
+      plan.push(`保留 ${path.join(runtime, 'git-hooks')} 和 hooks/lib/ 的 common.mjs、formal-chrome.mjs。仓库的转发入口仍依赖它们。`);
     }
     if (nextManifest.claude) fs.writeFileSync(manifestFile, `${JSON.stringify(nextManifest, null, 2)}\n`);
     else fs.rmSync(manifestFile, { force: true });

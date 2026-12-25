@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntry, readPause, stateDir } from '../hooks/lib/common.mjs';
+import { PROBE } from '../hooks/lib/formal-chrome.mjs';
 import { inspect } from './global-instructions.mjs';
 import { drift, findSkill, loadRoute } from '../hooks/co-driver/core.mjs';
 import { MOUNTS, probe } from './co-driver.mjs';
@@ -266,17 +267,20 @@ function checkHooks({ home, run, env, dir }) {
   // 关掉「同一会话只提醒一次」：去重记录在状态目录里按会话号存，同一毫秒跑两次体检会撞号，第二次就收不到提醒（#162）
   const r = runHook('lessons-remind.mjs', { session_id: `doctor-${Date.now()}`, tool_name: 'Write', tool_input: { file_path: path.join(home, 'Library', 'LaunchAgents', 'com.agent-kit.doctor.plist'), content: '<plist/>' } }, { AGENT_KIT_NO_LOG: '1', AGENT_KIT_NO_DEDUPE: '1' });
   const p = runHook('bash-precheck.mjs', { tool_name: 'Bash', tool_input: { command: 'cd /x && rm -f "$O"/*.zip' } }, { AGENT_KIT_NO_LOG: '1' });
+  // G-55：只把命令交给钩子判断，不会真的执行
+  const f = runHook('lessons-remind.mjs', { session_id: `doctor-${Date.now()}`, tool_name: 'Bash', tool_input: { command: PROBE } }, { AGENT_KIT_NO_LOG: '1', AGENT_KIT_NO_DEDUPE: '1' });
   const okG = g.code === 0 && g.stdout.includes('"deny"');
   const okL = leak.code === 0 && leak.stdout.includes('"deny"') && leak.stdout.includes('origin/main');
   const okR = r.code === 0 && r.stdout.includes('G-05');
   const okP = p.code === 0 && p.stdout.includes('"deny"');
+  const okF = f.code === 0 && f.stdout.includes('"deny"');
   // 已装的 guard-git 是推送前检查（#76）之前的旧副本：只差这一项时给 ⚠ 提示重装，不报 ✗
   const leakOnlyStale = okG && okR && okP && !okL && stale.includes(path.join('hooks', 'guard-git.mjs'));
   results.push(
     leakOnlyStale
       ? { name: 'hook 实跑自检', status: 'warn', detail: ['强推 main 被拦下；写 LaunchAgents 里的 plist 收到 G-05 提醒；rm 变量加通配符被预检拦下', '已装的 guard-git 是旧副本，还没有推送前检查（#76）：仓库在 main 上、拉到最新后重跑 node tools/install.mjs --apply'] }
-      : okG && okL && okR && okP
-      ? { name: 'hook 实跑自检', status: 'ok', detail: [`强推 main 被拦下；带着本地 main 没推的提交推分支被拦下；写 LaunchAgents 里的 plist 收到 G-05 提醒；rm 变量加通配符被预检拦下（${hasGuard && hasRemind && hasPrecheck ? '按设置里的命令实跑' : '有没装的，用仓库里的脚本试跑'}）`] }
+      : okG && okL && okR && okP && okF
+      ? { name: 'hook 实跑自检', status: 'ok', detail: [`强推 main 被拦下；带着本地 main 没推的提交推分支被拦下；写 LaunchAgents 里的 plist 收到 G-05 提醒；rm 变量加通配符被预检拦下；后台启动正式版 Chrome 被拦下（${hasGuard && hasRemind && hasPrecheck ? '按设置里的命令实跑' : '有没装的，用仓库里的脚本试跑'}）`] }
       : {
           name: 'hook 实跑自检',
           status: 'fail',
@@ -284,6 +288,7 @@ function checkHooks({ home, run, env, dir }) {
             ...(!okG ? [`guard-git 没拦下强推 main：${g.stderr || g.stdout || `退出码 ${g.code}`}`] : []),
             ...(!okL ? [`guard-git 没拦下带着本地 main 没推的提交的推送：${leak.stderr || leak.stdout || `退出码 ${leak.code}`}`] : []),
             ...(!okR ? [`lessons-remind 没提醒：${r.stderr || r.stdout || `退出码 ${r.code}`}`] : []),
+            ...(!okF ? [`lessons-remind 没拦下后台启动正式版 Chrome：${f.stderr || f.stdout || `退出码 ${f.code}`}`] : []),
             ...(!okP ? [`bash-precheck 没拦下 rm 变量加通配符：${p.stderr || p.stdout || `退出码 ${p.code}`}`] : []),
           ],
         },

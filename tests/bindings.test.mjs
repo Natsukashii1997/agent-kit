@@ -57,7 +57,7 @@ test('整套卸载两次，推送与提交说明检查都能真跑、都仍能�
     const removed = install('--uninstall');
     assert.equal(removed.status, 0, removed.stderr);
     assert.deepEqual(fs.readdirSync(runtime).sort(), ['git-hooks', 'hooks']);
-    assert.deepEqual(fs.readdirSync(path.join(runtime, 'hooks'), { recursive: true }).sort(), ['lib', 'lib/common.mjs']);
+    assert.deepEqual(fs.readdirSync(path.join(runtime, 'hooks'), { recursive: true }).sort(), ['lib', 'lib/common.mjs', 'lib/formal-chrome.mjs']);
     // 不提交、不推送。未提交过文件的夹具仓库里，让测试命令返回 0 或 7，证明非零状态原样传到转发入口。
     for (const code of [0, 7]) {
       fs.writeFileSync(path.join(home, 'scripts/hooks.json'), JSON.stringify({ checkRules: false, prePushTests: 'exit ' + code }));
