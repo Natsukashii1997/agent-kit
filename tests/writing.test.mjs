@@ -16,11 +16,18 @@ const see = (tool_name, tool_input, cwd = repo) => {
 const file_path = path.join(repo, 'src/a.mjs');
 
 test('写项目文件的各种写法都认得出：改文件的工具、补丁、重定向、tee、内联脚本', () => {
+  const patch = '*** Begin Patch\n*** Update File: src/a.mjs\n@@\n-OLD\n+NEW\n*** End Patch';
   for (const [tool, input] of [
     ['Write', { file_path, content: 'NEW' }],
     ['Edit', { file_path, old_string: 'OLD', new_string: 'NEW' }],
     ['MultiEdit', { file_path, edits: [{ old_string: 'OLD', new_string: 'NEW' }] }],
-    ['apply_patch', { command: '*** Begin Patch\n*** Update File: src/a.mjs\n@@\n-OLD\n+NEW\n*** End Patch' }],
+    // Codex 各版本放补丁的地方不一样
+    ['apply_patch', { command: patch }],
+    ['apply_patch', { input: patch }],
+    ['apply_patch', { patch }],
+    ['Bash', { command: ['apply_patch', patch] }],
+    ['Bash', { command: `apply_patch <<'EOF'\n${patch}\nEOF` }],
+    ['Bash', { command: ['bash', '-lc', "cat > src/a.mjs <<'EOF'\nNEW\nEOF"] }],
     ['Bash', { command: "cat > src/a.mjs <<'EOF'\nNEW\nEOF" }],
     ['Bash', { command: "cd src && cat >> a.mjs <<'EOF'\nNEW\nEOF\nnode a.mjs > /dev/null 2>&1" }],
     ['Bash', { command: "cat <<'EOF' | tee src/a.mjs\nNEW\nEOF" }],

@@ -76,18 +76,20 @@ export const nearby = c => contents([...new Set(sources(c))].map(f => absolute(f
 //   file    改文件的工具正在改的那个文件
 //   files   这次要写的项目文件（在某个 git 检出里的，绝对路径，文档不算）；临时脚本不在里面
 //   added   写进这些文件的内容
+const PATCH = /^\*\*\* Begin Patch/m;
+const strings = x => [x].flat().filter(s => typeof s === 'string');
 export function writing(input) {
   const ti = input?.tool_input ?? {};
-  const isPatch = input?.tool_name === 'apply_patch';
-  const command = !isPatch && typeof ti.command === 'string' ? ti.command : '';
+  // Codex 的补丁放在 command、input 还是 patch 里，各版本不一样；也有写成 shell 命令的。命令也可能是一串参数
+  const patch = [ti.command, ti.input, ti.patch].flatMap(strings).filter(s => PATCH.test(s)).join('\n');
+  const command = input?.tool_name === 'apply_patch' ? '' : strings(ti.command).join('\n');
   const { text, bodies } = splitHeredocs(command);
   const cmds = steps(command, input?.cwd);
   const scripts = bodies.filter(b => /\.(?:sh|zsh|bash|command)\b|\b(?:ba|z)?sh\b/.test(b.opener)).map(b => b.body);
   if (/\.(?:sh|zsh|bash|command)$/.test(ti.file_path ?? '')) scripts.push(String(ti.content ?? ti.new_string ?? ''));
-  const patch = isPatch ? String(ti.command ?? '') : '';
   const targets = [ti.file_path, ti.notebook_path, ...[...patch.matchAll(/^\*\*\* (?:Add|Update) File: (.+)$/gm)].map(m => m[1].trim())].filter(f => typeof f === 'string');
   const isDoc = targets.length > 0 && targets.every(f => /\.md$/i.test(f));
-  const inline = [...bodies.filter(b => !/\.md\b/i.test(b.opener)).map(b => b.body), ...cmds.flatMap(inlineArg)];
+  const inline = [...bodies.filter(b => !/\.md\b/i.test(b.opener) && !PATCH.test(b.body)).map(b => b.body), ...cmds.flatMap(inlineArg)];
   const edits = isDoc ? [] : [ti.content, ti.new_string, ti.new_source, ...[ti.edits ?? []].flat().map(e => e?.new_string), ...patch.split('\n').filter(l => l.startsWith('+')).map(l => l.slice(1))];
   const join = parts => parts.filter(x => typeof x === 'string').join('\n');
   const files = isDoc ? [] : [...targets.map(f => absolute(f, input.cwd)), ...writtenBy(cmds, inline)];
