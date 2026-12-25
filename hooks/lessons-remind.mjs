@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// 第 2 件：LESSONS 按关键词提醒（命令执行前、改文件前的 hook，Claude Code 与 Codex 共用）。
-// 读 agent-kit/LESSONS.md 里每条 G-xx 的「触发」行（可限定「改文件」「主目录」），命令或要写的内容里出现触发词时，
-// 把这几条坑的标题和正确做法的第一句提示给模型；同一会话同一条只提醒一次。
-// 提醒从不拦截。拦截的是 lib/pitfalls.mjs 里执行前就认得出来的坑：挂在这里，是因为只有这个钩子在两家的写文件和执行命令时都会跑。
+// 执行前拦坑，加按关键词提醒（执行命令、写文件、发网页前的 hook，Claude Code 与 Codex 共用）。
+// 拦：lib/pitfalls.mjs 里执行前就认得出来的坑，命中就拒绝并说清怎么改。
+// 提醒：机器判不了、留在 LESSONS.md 里的卡片。读每张卡的「触发」行（可限定「改文件」「主目录」），命令或要写的内容里出现触发词时，
+// 把标题和正确做法的第一句提示给模型，不拦；同一会话同一条只提醒一次。
 // 每次命中都追加一行到状态目录的 lessons-hits.jsonl，供每周整理统计「哪条坑被碰到了几次」。
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,15 +26,24 @@ const STATUSES = ['未升级', '不升级', '部分升级', '关闭', '并入'];
 export const SCOPES = ['改文件', '主目录'];
 const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch']);
 
-// 解析 LESSONS.md：每条 { id, title, line, triggers: [{ word, match: 字符串或正则, scopes: [] }], fix, level: LEVELS 之一或 null, status, mergedInto }
+// 没有正文的条目只剩标题一行，括号里写它现在归谁管（agent-kit#342）。编号留着：别的项目按编号引用，再犯也按编号统计。
+// 「执行前」是 lib/pitfalls.mjs 和 bash-precheck.mjs，「推送前」是 git-hooks/，其余写文件路径；tests/lesson-contract.test.mjs 核对写的那几项真的在。
+const FATES = [
+  [/^改由检查守：(.+)$/, m => ({ level: '机检', status: '已升级', guards: m[1].split('；') })],
+  [/^删：/, () => ({ status: '关闭' })],
+  [/^并入 (G-\d+)$/, m => ({ status: '并入', mergedInto: m[1] })],
+];
+
+// 解析 LESSONS.md：每条 { id, title, line, triggers: [{ word, match: 字符串或正则, scopes: [] }]（没有正文的是 null）, fix, level: LEVELS 之一或 null, status, mergedInto, guards }
 export function parseLessons(text) {
   const entries = [];
   let cur = null;
   const rows = text.split(/\r?\n/);
   rows.forEach((raw, i) => {
-    const head = raw.match(/^## (G-\d+) (.+?)(?:（\d{4}-\d{2}-\d{2}[^）]*）)?\s*$/);
+    const head = raw.match(/^## (G-\d+) (.+?)(?:（\d{4}-\d{2}-\d{2} ?([^）]*)）)?\s*$/);
     if (head) {
-      cur = { id: head[1], title: head[2].trim(), line: i + 1, triggers: null, fix: '', level: null, status: null, mergedInto: null };
+      cur = { id: head[1], title: head[2].trim(), line: i + 1, triggers: null, fix: '', level: null, status: null, mergedInto: null, guards: [] };
+      for (const [re, fate] of FATES) { const m = re.exec(head[3] || ''); if (m) Object.assign(cur, fate(m)); }
       entries.push(cur);
       return;
     }
@@ -63,6 +72,8 @@ export function parseLessons(text) {
       if (cur.status === '并入') cur.mergedInto = up[2].match(/^并入\s*(G-\d+)/)?.[1] || null;
     }
   });
+  // 有正文、没写「升级」行的，就是还在靠提醒的
+  for (const e of entries) if (e.triggers && !e.level && !e.status) Object.assign(e, { level: '提醒', status: '未升级' });
   return entries;
 }
 

@@ -149,7 +149,7 @@ function measureLessons(kit, dir, now, globalText) {
     bytes: Buffer.byteLength(text),
     entries: entries.length,
     coverage,
-    closed: sized.filter(e => e.status === '关闭').map(brief),
+    closed: sized.filter(e => e.status === '关闭' && e.triggers).map(brief), // 只剩标题一行的已经收好了
     silent: coverage >= LESSON_IDLE_DAYS ? live.filter(e => e.triggers?.length && !reminded.has(e.id)).map(brief) : [],
     // 机器已经在强制的坑，全局规则里还提到它的编号：可能已经是一行指针，也可能还整句写着，要人看一眼（#213 审查 AK209-P2-04）
     pointerable: live.filter(e => ['结构', '机检'].includes(e.level) && e.status === '已升级' && globalText.includes(e.id)).map(brief),
