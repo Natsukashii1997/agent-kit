@@ -19,7 +19,7 @@ const temp = t => {
   return { home, env, state, runtime, run };
 };
 
-test('装到隔离目录后，Codex 两个命令按配置匹配，普通查看不拦，强推拒绝，写进脚本的坑拒绝，写进文档的不管', t => {
+test('装到隔离目录后，Codex 两个命令按配置匹配，普通查看不拦，强推拒绝，写进脚本的坑拒绝，该提醒的提醒，写进文档的不管', t => {
   const { home, env, run, runtime } = temp(t);
   // 不读用户配置，不向 shell 传待测命令。测试数据只从标准输入交给两个 hook。
   const setup = run(process.execPath, [path.join(kit, 'tools/install.mjs'), '--apply', '--only', 'codex', '--allow-any-branch']);
@@ -39,8 +39,9 @@ test('装到隔离目录后，Codex 两个命令按配置匹配，普通查看�
   assert.deepEqual(call('Bash', { command: 'git status' }), [null, null]);
   assert.equal(call('Bash', { command: 'git push -f origin main' })[0].permissionDecision, 'deny');
   assert.equal(call('Bash', { command: 'git -C . push origin main --force' })[0].permissionDecision, 'deny');
-  const patch = name => ({ input: ['*** Begin Patch', '*** Add File: ' + name, '+' + PROBE, '*** End Patch'].join('\n') });
+  const patch = (name, line = PROBE) => ({ input: ['*** Begin Patch', '*** Add File: ' + name, '+' + line, '*** End Patch'].join('\n') });
   assert.equal(call('apply_patch', patch('shot.sh'))[0].permissionDecision, 'deny');
+  assert.match(call('apply_patch', patch('wake.mjs', "spawn('claude', ['-p', text, '--resume', id]);"))[0].additionalContext, /G-24/);
   assert.deepEqual(call('apply_patch', patch('notes.md')), [null]);
   assert.equal(fs.readFileSync(path.join(env.CODEX_HOME, 'rules/agent-kit.rules'), 'utf8'),
     fs.readFileSync(path.join(kit, 'config/codex/agent-kit.rules'), 'utf8'));
