@@ -402,10 +402,10 @@
   - 起替身、等握手单给充足但有限的等待时间。握手完成后才开始计算被测的短时限，两者可分别设置。
   - 用「标记文件分角色」的替身：先等第一个真的跑起来（回一次话或写出标记），再往下走。
   - 复现这类偶发超时：一边批量新建并执行几百个程序一边跑，不只用 CPU 压；压完按压测脚本的绝对路径停掉压测进程（不按命令名，见 G-32）。
-- 来源：postpane L-48（证据见归档）
-- 出现过的项目：postpane（2 次）。
+- 来源：postpane L-48、digital-twin L-11（证据见归档）
+- 出现过的项目：postpane（2 次）、digital-twin（1 次）。
 - 升级：〔提醒〕未升级：全局只有关键词提醒。（完整记录见归档）
-- 触发：`StdioServer`、`set_timeout`、`/spawn\w*\([^)]*timeout/`
+- 触发：`StdioServer`、`set_timeout`、`/spawn\w*\([^)]*timeout/`、`/assertLess\w*\(\s*(?:took|spent|elapsed|\w+\.(?:monotonic|perf_counter|time)\(\)\s*-)/`、`/_(?:BUDGET|TIMEOUT|DEADLINE)\w*["']\s*:\s*["']?[1-9](?:\.\d+)?["',}\s]/`
 
 ## G-31 同一组取值或规则在几处各写一份，加新值时漏改一份，测试只走了改过的那条路（2026-11-19 提升）
 

@@ -101,6 +101,30 @@ test('普通命令不误报', () => {
     assert.deepEqual(ids(cmd), [], cmd);
 });
 
+test('G-30 认得 Python 的掐表写法：拿真实耗时卡上限、给几秒的预算都提醒，平常的计时不提醒（#334）', () => {
+  // 前五条是 digital-twin 测试里的原样写法；第 1、4、5 条来自踩了坑的 PR 510，原来三个触发词一条都不认
+  for (const cmd of [
+    'self.assertLess(time.monotonic() - t, 15, "读 PR 7 只等到截止时间，不等满 20 秒")',
+    'self.assertLess(_t.monotonic() - t0, 25)',
+    'self.assertLess(took, 20)',
+    'r = self.auto(env={"DT_SETTLE_OTHERS_BUDGET": "2"})',
+    'budget = {"DT_SETTLE_OTHERS_BUDGET": "1.5"}',
+    'self.assertLessEqual(\n            time.time() - started, 3)',
+  ])
+    assert.ok(ids(cmd).includes('G-30'), cmd);
+  for (const cmd of [
+    'self.assertGreaterEqual(time.monotonic() - t, 14)',
+    'self.assertLess(time.monotonic(), deadline, "车间一直没起来")',
+    'if time.monotonic() - started > 600:',
+    'self.assertLess(len(rows), 15)',
+    'self.assertLess(f.stat().st_mtime, time.time() - 600)',
+    'env={"DT_SETTLE_OTHERS_BUDGET": "0"}',
+    'env={"DT_GH_TIMEOUT": "120"}',
+    'subprocess.run(cmd, capture_output=True, text=True, timeout=30)',
+  ])
+    assert.ok(!ids(cmd).includes('G-30'), cmd);
+});
+
 test('改文件类工具：拿路径和新内容来比', () => {
   const h = haystackOf({ tool_name: 'Edit', tool_input: { file_path: '/p/src/time.js', old_string: 'a', new_string: 'x.updatedAt.slice(0, 16)' } });
   assert.ok(matchLessons(lessons, h).some(e => e.id === 'G-02'));
