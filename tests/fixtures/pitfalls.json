@@ -64,9 +64,11 @@
       {"command": "python3 - <<'E'\np='web/a.css'; s=open(p).read(); open(p,'w').write(s.replace('a','b'))\nE\nnode --test t.mjs; git checkout -- web/a.css", "cwd": "/w/x"},
       {"command": "python3 /private/tmp/s/mutate.py; cargo test -p core; git checkout -q HEAD -- src/a.rs src/b.rs 2>/dev/null", "cwd": "/w/x"},
       {"command": "sed -i '' 's/a/b/' src/x.mjs && npm test; git checkout src/x.mjs", "cwd": "/w/x"},
-      {"command": "B=\"${TMPDIR:-/tmp}/b\"; mkdir -p \"$B\"; cp src/a.ts \"$B/a.ts\"; sed -i '' 's/a/b/' src/a.ts; npm test; cp \"$B/a.ts\" src/a.ts", "cwd": "/w/x"}
+      {"command": "B=\"${TMPDIR:-/tmp}/b\"; mkdir -p \"$B\"; cp src/a.ts \"$B/a.ts\"; sed -i '' 's/a/b/' src/a.ts; npm test; cp \"$B/a.ts\" src/a.ts", "cwd": "/w/x"},
+      {"command": "git show 68c6d05:src/db.ts > src/db.ts; node --test t.mjs; git checkout -q a588cb3 -- src/db.ts", "cwd": "/w/x"}
     ],
     "ok": [
+      {"command": "git checkout a588cb3 -- src/db.ts && npm test && git commit -qm x -- src/db.ts", "cwd": "/w/x"},
       {"command": "T=$(mktemp -d); cp -cR . $T/r && cd $T/r && sed -i '' 's/if (CLAUDE)/if (false)/' src/a.ts && node --test tests/a.test.mjs; cp a.bak src/a.ts", "cwd": "/w/clipper"},
       {"command": "cd /private/tmp/r && sed -i '' 's/a/b/' x.mjs && node --test; git checkout -- x.mjs", "cwd": "/w/x"},
       {"command": "sed -i '' 's/a/b/' src/x.mjs && node --test tests/x.test.mjs", "cwd": "/w/x"},

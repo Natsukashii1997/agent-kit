@@ -95,6 +95,7 @@ function mutatedInPlace({ cmds, command }) {
       const other = from.length > 0 || git.args.some(a => /^(?:-s|--source)/.test(a)); // 换成别的提交里的样子，是改，不是还原
       const rest = command.replace(/\\\n/g, '').replace(s.seg, '');
       for (const file of git.args.slice(cut + 1).filter(a => !/^-|^\d*[<>]/.test(a)).map(a => absolute(a, git.dir)).filter(Boolean)) {
+        if (other && tried(file, e => e.file === file)) return file; // 换成旧版、测、再换到另一个提交：中途断了一样回不来
         if (other) edits.push({ at, file });
         else if (git.args.includes('--staged')) continue;
         else if (tried(file, e => (e.file ? inside(e.file, file) : (cut >= 0 || git.sub === 'restore') && (!e.seen || rest.includes(path.basename(file)))))) return file;
