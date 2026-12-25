@@ -6,7 +6,7 @@
 // 有意要用正式版的，在同一行写明「正式版 Chrome：<理由>，常浩 YYYY-MM-DD 批准」。
 import fs from 'node:fs';
 import path from 'node:path';
-import { splitHeredocs } from './common.mjs';
+import { closeOf, segments, splitHeredocs, stripWrappers, tokenize } from './common.mjs';
 
 const S = String.raw`(?:\\?\s|\\\\ )`; // 路径里的空格，可能带反斜杠转义
 const BINARY = new RegExp(`/Applications/Google${S}Chrome\\.app/Contents/MacOS/Google${S}Chrome(?![\\w ]*for Testing)`);
@@ -36,23 +36,91 @@ export function launchesFormalChrome(line, source = line) {
 
 const badLine = text => String(text ?? '').split('\n').find(l => launchesFormalChrome(l, text)) ?? null;
 
-// 命令开头是这些的，路径只是被查找或提到，不是启动
-const MENTION = /^\s*(?:(?:sudo|command|time)\s+)*(?:echo|printf|git|gh|grep|egrep|rg|ugrep|ps|pgrep|pkill|ls|stat|file|find|mdfind|mdls|codesign|spctl|xattr|defaults|log|awk|sed|cat|head|tail|jq|diff)\b/;
+// 这些命令里出现路径，只是查找、提到或搬动文件，不是启动；ssh 是在别的机器上跑
+const MENTION = new Set(('echo printf git gh grep egrep fgrep rg ugrep ps pgrep pkill kill ls stat file find mdfind mdls codesign spctl xattr defaults log awk sed cat head tail jq diff '
+  + 'wc sort uniq cut tr tee cd pwd mkdir touch cp mv rm test [ [[ which type true : sleep date exit return read ssh').split(' '));
+const DECLARE = new Set(['export', 'local', 'declare', 'typeset', 'readonly']);
+const ASSIGN = /^\s*(?:(?:do|then|else|\{|export|local|declare|typeset|readonly|-\w+)\s+)*([A-Za-z_]\w*)\+?=/;
+
+// 一段命令去掉包装以后的词；xargs 看它后面真正要跑的命令
+function wordsOf(seg) {
+  let t = stripWrappers(tokenize(seg));
+  if (t[0] === 'xargs') {
+    t = t.slice(1);
+    while (t[0]?.startsWith('-')) t = t.slice(/^-[InPLsEJR]$/.test(t[0]) ? 2 : 1);
+  }
+  return t;
+}
+const nameOf = words => path.basename(words[0] ?? '');
+
+// 把 $( … ) 和 ` … ` 换成占位词，里面的命令另外拿出来；单引号里的是普通文字，不拆
+function splitSubst(seg) {
+  let own = '';
+  const inner = [];
+  let quote = null;
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    if (ch === '\\' && quote !== "'") { own += ch + (seg[++i] ?? ''); continue; }
+    if (quote ? ch === quote : ch === '"' || ch === "'") quote = quote ? null : ch;
+    else if (quote !== "'" && ((ch === '$' && seg[i + 1] === '(') || ch === '`')) {
+      const open = ch === '`' ? i : i + 1;
+      const end = closeOf(seg, open);
+      inner.push(seg.slice(open + 1, end));
+      own += '_';
+      i = end;
+      continue;
+    }
+    own += ch;
+  }
+  return { own, inner };
+}
+
+// sed -i、perl -i 就地改文件：只看换上去的新文字，把旧写法换掉的不拦
+const replaced = seg => [...seg.matchAll(/\bs([/|#,@~!])(?:\\.|(?!\1).)*\1((?:\\.|(?!\1).)*)\1/g)].map(m => m[2]).join('\n');
+
+// 命令里真会执行的各段：[{ own: 这一段的文字, words }]。只是查找、提到的去掉
+function runsIn(text, depth = 0) {
+  return segments(text).flatMap(seg => {
+    const { own, inner } = splitSubst(seg);
+    const words = wordsOf(own);
+    const name = nameOf(words);
+    const nested = depth < 5 ? inner.flatMap(t => runsIn(t, depth + 1)) : [];
+    if (/^(?:sed|perl)$/.test(name) && words.some(w => /^-(?!-)\w*i|^--in-place/.test(w))) return [{ own: replaced(own), words }, ...nested];
+    const mention = name.startsWith('#') || (MENTION.has(name) && !(name === 'find' && /\s-(?:exec|execdir|ok|okdir)\s/.test(own)));
+    return mention ? nested : [{ own, words }, ...nested];
+  });
+}
+
+// heredoc 的正文是不是说明文字：交给 git、gh 的（提交说明、issue 正文），写进文档的。
+// 只看接 heredoc 的那一段；同一行前面别的命令提到 .html 不算
+function isProse(opener) {
+  const segs = segments(opener);
+  const i = segs.findIndex(s => s.includes('<<'));
+  if (/(?:>|\btee\b)[^<>]*\.(?:md|txt|json|html)["']?(?:\s|$)/.test(segs[i] ?? '')) return true;
+  const piped = nameOf(wordsOf(segs[i] ?? '')) === 'cat' && !segs[i].includes('>') ? segs[i + 1] : '';
+  return [segs[i], piped].some(s => /^(?:git|gh)$/.test(nameOf(wordsOf(s ?? ''))));
+}
 
 function badCommand(command) {
   const { text, bodies } = splitHeredocs(command);
   for (const { opener, body } of bodies) {
-    // 提交说明、issue 正文，写进文档的，都是说明文字
-    if (/^\s*(?:git|gh)\b/.test(opener) || /\.(?:md|txt|json|html)["']?(?:\s|$)/.test(opener)) continue;
-    const line = LAUNCH.test(body) && badLine(body);
+    const line = !isProse(opener) && LAUNCH.test(body) && badLine(body);
     if (line) return line;
   }
-  // 逐行看；续行（行尾反斜杠）先接上
-  const lines = text.replace(/\\\n/g, ' ').split('\n');
-  const starts = lines.filter(l => !APPROVED.test(l) && !l.trimStart().startsWith('#') && !MENTION.test(l));
-  // 路径先存进变量、下一行再用，也算：整条命令里有启动参数或启动代码就拦
-  if (!starts.some(l => LAUNCH.test(l) || CHANNEL.test(l))) return null;
-  return starts.find(l => BINARY.test(l) || CHANNEL.test(l) || (OPEN_APP.test(l) && HEADLESS.test(l))) ?? null;
+  if (!/Google|channel/.test(text)) return null;
+  // 续行（行尾反斜杠）先接上；整行注释、写明批准的那一行不看
+  const lines = text.replace(/\\\n/g, ' ').split('\n').filter(l => !APPROVED.test(l) && !l.trimStart().startsWith('#'));
+  const runs = runsIn(lines.join('\n'));
+  const isAssign = r => !r.words.length || DECLARE.has(r.words[0]);
+  const acts = runs.filter(r => !isAssign(r));
+  // 路径存进变量：后面真有命令用到这个变量才算；导出的、写在命令前面的（X=路径 node a.mjs），等于交给那条命令去启动
+  const users = new Map(); // 变量名 → 用到它的各段
+  for (const o of runs) for (const [, name] of o.own.matchAll(/\$\{?([A-Za-z_]\w*)/g)) users.set(name, (users.get(name) ?? new Set()).add(o));
+  const used = r => { const by = users.get(ASSIGN.exec(r.own)?.[1]); return Boolean(by) && by.size > (by.has(r) ? 1 : 0); };
+  const handed = r => BINARY.test(r.own) && (r.words[0] === 'export' ? acts.length > 0 : !isAssign(r) && ASSIGN.test(r.own) && BINARY.test(r.own.slice(0, r.own.indexOf(r.words[0]))));
+  const live = runs.filter(r => !isAssign(r) || handed(r) || used(r));
+  const launching = live.some(r => LAUNCH.test(r.own) || CHANNEL.test(r.own));
+  return live.find(r => CHANNEL.test(r.own) || (OPEN_APP.test(r.own) && HEADLESS.test(r.own)) || handed(r) || (launching && BINARY.test(r.own)))?.own ?? null;
 }
 
 // 文件现在的内容；还没有、读不了的当空的

@@ -539,7 +539,7 @@ export function checkRules(root, config = readConfig(root, Object.keys(RULES)).c
       if (on('budget')) checkBudget(root, hit, git, base, config);
       if (on('admission')) checkAdmission(root, hit, git, base, config);
       if (on('docrefs')) checkDocRefs(root, hit, git, base);
-      if (on('chrome')) addedLines(root, git, base, f => CODE_FILE.test(f) && !f.split('/').some(part => config.skipDirs.includes(part)), (file, line, text) => { if (launchesFormalChrome(text, fs.readFileSync(path.join(root, file), 'utf8'))) hit(path.join(root, file), line, 'chrome', text); });
+      if (on('chrome')) checkFormalChrome(root, hit, git, base, config);
     }
   }
   return found;
@@ -618,6 +618,22 @@ function addedLines(root, git, base, want, check) {
     let src;
     try { src = fs.readFileSync(path.join(root, untracked), 'utf8'); } catch { continue; }
     src.split('\n').forEach((text, i) => check(untracked, i + 1, text));
+  }
+}
+
+// 后台启动正式版 Chrome（G-55）：判断一行要看整个文件里有没有启动代码。每个文件只读一次；
+// 读不了的（符号链接、子模块、稀疏检出没落盘的）只凭新加的行判断，不让整个检查崩掉、拦下推送（#341 审查 P1-03）
+function checkFormalChrome(root, hit, git, base, { skipDirs }) {
+  const added = new Map();
+  addedLines(root, git, base, f => CODE_FILE.test(f) && !f.split('/').some(part => skipDirs.includes(part)), (file, line, text) => {
+    if (!added.has(file)) added.set(file, []);
+    added.get(file).push({ line, text });
+  });
+  for (const [file, lines] of added) {
+    const at = path.join(root, file);
+    let source = lines.map(l => l.text).join('\n');
+    try { if (fs.lstatSync(at).isFile()) source += `\n${fs.readFileSync(at, 'utf8')}`; } catch { /* 只凭新加的行判断 */ }
+    for (const { line, text } of lines) if (launchesFormalChrome(text, source)) hit(at, line, 'chrome', text);
   }
 }
 
