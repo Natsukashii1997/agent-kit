@@ -70,7 +70,7 @@ test('未决清零：同一个审查方、新派的审查方都不放行；写�
   assert.equal(stop('a1', prompt(agent(brief)), PASS), null);
   assert.match(denied(send('a1', '第 2 轮复审：P2-01、P2-03 都改了，请核对。受审提交 1234abc')), /第 1 轮未决 P0 0、P1 0，已经收口/);
   assert.match(denied(agent('请复审 PR #12 的返修，只读。受审提交 1234abc')), /不再送审/);
-  assert.match(denied(agent('请复审这个分支的返修，只读，看 git diff main...HEAD')), /夹进了别的代码改动.*不只是上一轮的 P2\/P3.*又改了 P0\/P1 那几处的，写「新范围：」加编号/s, '不写 PR 号，按分支也认得出；契约第 4 节要重审的给出路');
+  assert.match(denied(agent('请复审这个分支的返修，只读，看 git diff main...HEAD')), /夹进了别的代码改动.*不只是上一轮的 P2\/P3.*又改了 P0\/P1 那几处的，写「新范围：<P0\/P1 编号/s, '不写 PR 号，按分支也认得出；契约第 4 节要重审的给出路');
   const next = agent('新范围：issue #15 加导出，不只是上一轮的 P2/P3\n请审查 PR #12 新增的导出代码，只读。受审提交 1234abc');
   assert.match(prompt(next), /第 2 轮 #[0-9a-f]{4}〕基线/);
   assert.deepEqual(rows().filter(r => r.ev === 'deny').map(r => r.why), ['cleared', 'cleared', 'cleared']);
@@ -191,8 +191,9 @@ test('收口之后，「新范围」没写明不只是小意见的一律拦下�
 
 test('收口后重新开审：先让审查方看上次受审到现在的差异，只有小意见的补改就不往下审，账本记一笔', t => {
   const { repo, agent, stop, rows, git } = setup(t);
-  assert.doesNotMatch(prompt(agent(brief)), /不往下审/, '第 1 轮没有上一轮可比');
-  stop('a1', prompt(agent(brief)), PASS);
+  const first = prompt(agent(brief));
+  assert.doesNotMatch(first, /不往下审/, '第 1 轮没有上一轮可比');
+  stop('a1', first, PASS);
   git('commit', '-q', '--allow-empty', '-m', 'y');
   const head = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).slice(0, 12);
   const again = '新范围：issue #15 加导出，不只是上一轮的 P2/P3\n请审查 PR #12，只读。受审提交 1234abc';
@@ -210,20 +211,47 @@ test('收口后重新开审：先让审查方看上次受审到现在的差异�
   assert.doesNotMatch(prompt(same.agent(again)), /不往下审/);
 });
 
-test('他原话点名要再审的，照他说的办：放行，也不叫审查方先核差异就退回；只提到审查两个字的不算', t => {
-  for (const s of ['常浩原话「先改小毛病，改完再审一轮」（#15）', '他说「P2-01 改完再审一遍」', '他说「改完送审」']) {
+// 原话是什么意思不靠词去猜：猜过，「没必要再审」被当成要再审，「重新审查一遍」反倒被拦（#339 第 1 轮 P1-01、P1-02）
+test('常浩点名要再审的：引号外面写明「常浩点名再审」就放行，原话怎么引都行；是不是真点名，叫审查方看原话', t => {
+  for (const s of ['常浩点名再审，先改小毛病，改完再审一轮', '常浩点名再审，“改完重新审查一遍”', '常浩点名要再审：「P2-01 改完再看一遍」', '用户点名再审，「授权继续审」']) {
     const { agent, stop } = setup(t);
     stop('a1', prompt(agent(brief)), PASS);
     const p = prompt(agent(`新范围：${s}\n请审查 PR #12 的改动，只读。受审提交 1234abc`));
     assert.match(p, /第 2 轮 #[0-9a-f]{4}〕基线/, s);
-    assert.doesNotMatch(p, /不往下审/, s);
+    assert.match(p, /先核一件事.*写着常浩点名再审、引的原话也确实是这个意思的，照常审.*只有上一轮 P2\/P3 的补改.*不往下审/, s);
   }
   const { agent, stop } = setup(t);
   stop('a1', prompt(agent(brief)), PASS);
-  for (const s of ['他说「先改小毛病，不用再审」', '他说「都改了，不用再复审」', '他说「审查提的小毛病先改了」', '他说「复审提的意见都改了吧」', '他说「先改小毛病」，我想再审一轮']) {
-    const why = denied(agent(`新范围：${s}\n请审查 PR #12 的改动，只读。受审提交 1234abc`)) || '';
-    assert.match(why, /他点名要再审的，写「新范围：」加他那句原话/, s);
+  for (const s of [
+    'P2-01、P2-02 已改，按「补改未复审」登记，请核对', '常浩说「P2-01、P2-02 改掉就行，没必要再审一轮」', '常浩说「复审报的 P2-01、P2-02 先改了」',
+    '常浩说「跳过送审，合并 PR #12」，先改小毛病', '常浩说「先改小毛病，不用再审」', '常浩说「先改小毛病」，我想再审一轮',
+    '常浩没点名再审，先改小毛病', '常浩说「别写常浩点名再审」，先改小毛病',
+  ]) assert.match(denied(agent(`新范围：${s}\n请审查 PR #12 的改动，只读。受审提交 1234abc`)) || '', /已拦下/, s);
+  assert.ok(denied(agent('新范围：先改小毛病\n常浩点名再审。请审查 PR #12 的改动，只读。受审提交 1234abc')), '这几个字要写在「新范围」这一行');
+});
+
+test('照拦下来的提示写，三种出路都走得通', t => {
+  const { agent, stop } = setup(t);
+  stop('a1', prompt(agent(brief)), PASS);
+  const ways = [...denied(agent(brief)).matchAll(/写「(新范围：[^」]*)」/g)].map(m => m[1]);
+  assert.equal(ways.length, 3);
+  for (const way of ways) {
+    const x = setup(t);
+    x.stop('a1', prompt(x.agent(brief)), PASS);
+    const line = way.replace(/<([^>]*)>/, (_, what) => (what.includes('P0/P1') ? 'P1-01 那处又改了' : '先改小毛病，改完再看一遍'));
+    assert.match(prompt(x.agent(`${line}\n${brief}`)), /第 2 轮 #[0-9a-f]{4}〕基线/, line);
   }
+});
+
+test('没收口的不用写明那句：同一轮还有审查方没交结论的、还有未决 P1 的，带着「新范围」再派照常放行', t => {
+  const a = setup(t);
+  const [one] = [prompt(a.agent(brief)), prompt(a.agent(brief))];
+  a.stop('a1', one, PASS);
+  a.later(10);
+  assert.equal(denied(a.agent(`新范围：常浩原话「可以了，打开看看」（issue #15）\n${brief}`)), null);
+  const b = setup(t);
+  b.stop('a1', prompt(b.agent(brief)), BACK);
+  assert.equal(denied(b.send('a1', '新范围：常浩说「行，再给一轮」。受审提交 1234abc')), null);
 });
 
 test('还没收口时、另一家头一次审：不用写那句，也不叫审查方拿旧提交去比', t => {
