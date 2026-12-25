@@ -184,7 +184,7 @@ const writesWebappIcon = ({ words }) => {
 };
 
 // 要看的东西可能在文件里别处：这次改的、代码里提到的源文件，读出来一起看
-const sources = c => [c.file, ...(c.code.match(/[^\s"'`()=,;<>]+\.(?:swift|rs|mm?|[cm]?[jt]sx?|py|sh)\b/g) ?? [])].filter(Boolean);
+const sources = c => [c.file, ...(c.code.match(/[^\s"'`()=,;<>]+\.(?:swift|rs|[cm]?[jt]sx?|py|sh)\b/g) ?? [])].filter(Boolean);
 const nearby = c =>
   [...new Set(sources(c))]
     .slice(0, 20)
@@ -204,7 +204,7 @@ const clicksBlind = c => {
 // 注入 WKWebView 的脚本在 MutationObserver 回调里改页面。写在 Rust、Swift 里的网页脚本就是拿去注入的。
 // 回调写在括号里的才看得到，传函数名的认不准
 const INJECTS = /\binitialization_script\b|\bWKUserScript\b|\baddUserScript\b/;
-const isInjected = c => sources(c).some(f => /\.(?:rs|swift|mm?)$/.test(f)) || INJECTS.test(c.code) || INJECTS.test(nearby(c));
+const isInjected = c => sources(c).some(f => /\.(?:rs|swift)$/.test(f)) || INJECTS.test(c.code) || INJECTS.test(nearby(c));
 const CHANGES_PAGE = /\.click\(\)|\.style(?:\.\w+)?\s*=(?!=)|\.(?:setAttribute|removeAttribute|append|prepend|appendChild|insertBefore|insertAdjacent\w+|replaceWith|replaceChildren|remove)\(|\.classList\.(?:add|remove|toggle)\(|\.(?:innerHTML|outerHTML|textContent|innerText|className|hidden|title)\s*=(?!=)/;
 function observerChangesPage(c) {
   for (const { 0: open, index } of c.code.matchAll(/new MutationObserver\(/g)) {
