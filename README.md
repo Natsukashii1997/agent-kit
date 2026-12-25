@@ -11,7 +11,7 @@ Claude 和 Codex 跨项目共用的底座。规则尽量写成程序：能判定
 | `tools/` | 安装、体检、每周汇总、改动清单、派 Codex 等命令，用法在文件开头 |
 | `global/` | 两份全局规则的仓库版 |
 | [工程流程.md](工程流程.md)、[协同/](协同/审查契约.md) | 合并授权、审查标准、谁来审 |
-| [LESSONS.md](LESSONS.md) | 跨项目的坑，由 `hooks/lessons-remind.mjs` 按触发词提醒 |
+| [LESSONS.md](LESSONS.md) | 跨项目的坑各由哪条检查守；机器判不了、盲测有用的才有正文 |
 | [docs/](docs/机器执行层.md) | [装、关、查](docs/机器执行层.md)、[授权分级](docs/授权分级.md)、[已定内容](docs/DECIDED.md)、[子 agent 须知](docs/子agent须知.md)、[领航员](docs/领航员.md) |
 
 分工：会话复盘、体检和「项目起步」等 skill 在 my-skills；issue、开发流程的 skill 在 `~/.agents/skills/`；合并执行器和项目名册在 digital-twin。

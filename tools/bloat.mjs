@@ -69,7 +69,7 @@ const isRepoCopy = dir => {
   }
 };
 
-// 「规则 → 由谁强制」对照表里写着「只靠文字」的行数（表头含「由谁强制」，LESSONS「怎么升级」要求每个项目维护）
+// 「规则 → 由谁强制」对照表里写着「只靠文字」的行数（表头含「由谁强制」，各项目自己维护）
 export function textOnlyRules(text) {
   const rows = [];
   let inTable = false;
@@ -305,8 +305,8 @@ export function cleanupItems(data) {
     add(f.hard ? '规则文件超预算' : '文件过大', `${p.project} ${f.name}`, `${n(f.bytes)} 字节，${f.hard ? '上限' : '提醒线'} ${n(f.limit)}，超 ${n(f.bytes - f.limit)}`,
       f.hard ? '删掉或合并过期、重复、已由机器强制的内容；是一次提交，回滚那次提交就恢复' : '把旧的部分挪进 docs/history/ 下的归档文件，原文件留指针；挪回来就恢复');
   }
-  for (const e of data.lessons.closed) add('全局坑已关闭', `${e.id} ${e.title}`, `坑已被代码消除，条目还占 ${n(e.bytes)} 字节`, '整条挪进 docs/history/LESSONS-归档.md，编号保留；挪回来就恢复');
-  for (const e of data.lessons.pointerable) add('机器已强制的坑全局规则里还提到', `${e.id} ${e.title}`, `〔${e.level}〕已升级，全局规则里出现了它的编号：看一眼是一行指针还是整句`, '还整句写着的缩成一行指针（LESSONS「升上去之后」），已经是指针的不动；回滚那次提交就恢复');
+  for (const e of data.lessons.closed) add('全局坑已关闭', `${e.id} ${e.title}`, `坑已被代码消除，条目还占 ${n(e.bytes)} 字节`, '正文删掉，标题一行留着，括号里写「删」；回滚那次提交就恢复');
+  for (const e of data.lessons.pointerable) add('机器已强制的坑全局规则里还提到', `${e.id} ${e.title}`, `〔${e.level}〕已升级，全局规则里出现了它的编号：看一眼是一行指针还是整句`, '还整句写着的缩成一行指针，先给常浩看 diff；已经是指针的不动；回滚那次提交就恢复');
   for (const e of data.lessons.silent) add('全局坑触发词没响过', `${e.id} ${e.title}`, `近 ${LESSON_IDLE_DAYS} 天一次提醒都没有：可能过期，也可能触发词写得不对`, '先核对触发词；确认过期再归档，办法同「全局坑已关闭」');
   for (const s of data.skills.idle) add('技能 Claude 没调用过（Codex 用没用不知道）', s.name, `近 ${SKILL_IDLE_DAYS} 天 Claude 没调用过（${s.last ? `上次 ${s.last.slice(0, 10)}` : '有记录以来没用过'}）；Codex 的调用没有记录，先问一句再动`, '从 my-skills 的 links.tsv 去掉链接、目录挪进 my-skills/archive/；挪回来重新链接就恢复');
   for (const m of data.memory.overIndex) add('记忆索引超预算', `${m.project} MEMORY.md`, `${m.lines} 行、${n(m.bytes)} 字节，上限 ${MEMORY_LIMIT.lines} 行、${n(MEMORY_LIMIT.bytes)} 字节`, '合并重复的记忆、删掉过期的；删之前把文件挪进同目录的 _archive/');

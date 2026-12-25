@@ -7,10 +7,10 @@
     "ok": ["day: new Date(now).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }),", "const day = new Date(t + TZ_MS).toISOString().slice(0, 10);", "const day = new Date(ms).toISOString().slice(0, 10); // 北京时间：毫秒已经加过 8 小时", "return d.toISOString().slice(0, 10) === value;"]
   },
   "clock": {
-    "from": "personal-ai-os tests/image-ready-capture.test.mjs（2026-12-14）、digital-twin L-11",
+    "from": "personal-ai-os tests/image-ready-capture.test.mjs（2026-12-14）；digital-twin L-11，上限 15 秒的这一行 2026-12-25 跑出 15.307 秒",
     "file": "tests/slow.test.mjs",
-    "bad": ["assert.ok(Date.now() - t0 < 2_000, '截图出错应该马上报');", "assert.ok(took > 2400 && took < 4500);", { "line": "self.assertLess(time.monotonic() - t, 5)", "file": "tests/test_slow.py" }],
-    "ok": ["assert.deepEqual(order, ['报错', '计时到点']);", "while (Date.now() - t0 < 8000) await tick();", "assert.ok(Date.now() - t0 < 2_000); // G-30：量的是假时钟", { "line": "self.assertLess(time.monotonic() - t, 15)", "file": "tests/test_slow.py" }]
+    "bad": ["assert.ok(Date.now() - t0 < 2_000, '截图出错应该马上报');", "assert.ok(took > 2400 && took < 4500);", { "line": "self.assertLess(time.monotonic() - t, 15, \"读 PR 7 只等到截止时间，不等满 20 秒\")", "file": "tests/test_slow.py" }, { "line": "self.assertLess(took, 20)", "file": "tests/test_slow.py" }],
+    "ok": ["assert.deepEqual(order, ['报错', '计时到点']);", "while (Date.now() - t0 < 8000) await tick();", "assert.ok(Date.now() - t0 < 2_000); // G-30：量的是假时钟", { "line": "self.assertGreaterEqual(time.monotonic() - t, 14)", "file": "tests/test_slow.py" }, { "line": "self.assertLess(time.monotonic(), deadline, \"车间一直没起来\")", "file": "tests/test_slow.py" }, { "line": "self.assertLess(len(rows), 15)", "file": "tests/test_slow.py" }]
   },
   "enoent": {
     "from": "niuma-home L-22；trainee-hub server/src/v4/aiWorker.ts（2026-12-22 又犯）",

@@ -15,11 +15,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntry, readPause, stateDir } from '../hooks/lib/common.mjs';
-import { PROBE } from '../hooks/lib/formal-chrome.mjs';
 import { inspect } from './global-instructions.mjs';
 import { drift, findSkill, loadRoute } from '../hooks/co-driver/core.mjs';
 import { MOUNTS, probe } from './co-driver.mjs';
-import { gatesProbe, isOurHook, ourClaudeEvents, RETIRED_HOOKS } from './install.mjs';
+import { gatesProbe, isOurHook, ourClaudeEvents, REMIND_PROBES, RETIRED_HOOKS } from './install.mjs';
 import { HOOK_NAMES } from '../git-hooks/config.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -263,32 +262,27 @@ function checkHooks({ home, run, env, dir }) {
   } catch (err) {
     leak = { code: null, stdout: '', stderr: `摆不出临时仓库：${err.message}` };
   }
-  // G-05 只在改文件时提醒（瘦身提案 S4），自检用「写一份 LaunchAgents 里的 plist」。
-  // 关掉「同一会话只提醒一次」：去重记录在状态目录里按会话号存，同一毫秒跑两次体检会撞号，第二次就收不到提醒（#162）
-  const r = runHook('lessons-remind.mjs', { session_id: `doctor-${Date.now()}`, tool_name: 'Write', tool_input: { file_path: path.join(home, 'Library', 'LaunchAgents', 'com.agent-kit.doctor.plist'), content: '<plist/>' } }, { AGENT_KIT_NO_LOG: '1', AGENT_KIT_NO_DEDUPE: '1' });
   const p = runHook('bash-precheck.mjs', { tool_name: 'Bash', tool_input: { command: 'cd /x && rm -f "$O"/*.zip' } }, { AGENT_KIT_NO_LOG: '1' });
-  // G-55：只把命令交给钩子判断，不会真的执行
-  const f = runHook('lessons-remind.mjs', { session_id: `doctor-${Date.now()}`, tool_name: 'Bash', tool_input: { command: PROBE } }, { AGENT_KIT_NO_LOG: '1', AGENT_KIT_NO_DEDUPE: '1' });
+  // G-55：只把内容交给钩子判断，不会真的执行
+  const missed = REMIND_PROBES.map(([what, tool_name, tool_input]) => [what, runHook('lessons-remind.mjs', { session_id: `doctor-${Date.now()}`, tool_name, tool_input }, { AGENT_KIT_NO_LOG: '1', AGENT_KIT_NO_DEDUPE: '1' })])
+    .filter(([, f]) => f.code !== 0 || !f.stdout.includes('"deny"'));
   const okG = g.code === 0 && g.stdout.includes('"deny"');
   const okL = leak.code === 0 && leak.stdout.includes('"deny"') && leak.stdout.includes('origin/main');
-  const okR = r.code === 0 && r.stdout.includes('G-05');
   const okP = p.code === 0 && p.stdout.includes('"deny"');
-  const okF = f.code === 0 && f.stdout.includes('"deny"');
   // 已装的 guard-git 是推送前检查（#76）之前的旧副本：只差这一项时给 ⚠ 提示重装，不报 ✗
-  const leakOnlyStale = okG && okR && okP && !okL && stale.includes(path.join('hooks', 'guard-git.mjs'));
+  const leakOnlyStale = okG && !missed.length && okP && !okL && stale.includes(path.join('hooks', 'guard-git.mjs'));
   results.push(
     leakOnlyStale
-      ? { name: 'hook 实跑自检', status: 'warn', detail: ['强推 main 被拦下；写 LaunchAgents 里的 plist 收到 G-05 提醒；rm 变量加通配符被预检拦下', '已装的 guard-git 是旧副本，还没有推送前检查（#76）：仓库在 main 上、拉到最新后重跑 node tools/install.mjs --apply'] }
-      : okG && okL && okR && okP && okF
-      ? { name: 'hook 实跑自检', status: 'ok', detail: [`强推 main 被拦下；带着本地 main 没推的提交推分支被拦下；写 LaunchAgents 里的 plist 收到 G-05 提醒；rm 变量加通配符被预检拦下；后台启动正式版 Chrome 被拦下（${hasGuard && hasRemind && hasPrecheck ? '按设置里的命令实跑' : '有没装的，用仓库里的脚本试跑'}）`] }
+      ? { name: 'hook 实跑自检', status: 'warn', detail: ['强推 main、后台启动正式版 Chrome 被拦下；rm 变量加通配符被预检拦下', '已装的 guard-git 是旧副本，还没有推送前检查（#76）：仓库在 main 上、拉到最新后重跑 node tools/install.mjs --apply'] }
+      : okG && okL && okP && !missed.length
+      ? { name: 'hook 实跑自检', status: 'ok', detail: [`强推 main 被拦下；带着本地 main 没推的提交推分支被拦下；rm 变量加通配符被预检拦下；后台启动正式版 Chrome 被拦下，写进脚本的也拦下（${hasGuard && hasRemind && hasPrecheck ? '按设置里的命令实跑' : '有没装的，用仓库里的脚本试跑'}）`] }
       : {
           name: 'hook 实跑自检',
           status: 'fail',
           detail: [
             ...(!okG ? [`guard-git 没拦下强推 main：${g.stderr || g.stdout || `退出码 ${g.code}`}`] : []),
             ...(!okL ? [`guard-git 没拦下带着本地 main 没推的提交的推送：${leak.stderr || leak.stdout || `退出码 ${leak.code}`}`] : []),
-            ...(!okR ? [`lessons-remind 没提醒：${r.stderr || r.stdout || `退出码 ${r.code}`}`] : []),
-            ...(!okF ? [`lessons-remind 没拦下后台启动正式版 Chrome：${f.stderr || f.stdout || `退出码 ${f.code}`}`] : []),
+            ...missed.map(([what, f]) => `lessons-remind 没拦下${what}：${f.stderr || f.stdout || `退出码 ${f.code}`}`),
             ...(!okP ? [`bash-precheck 没拦下 rm 变量加通配符：${p.stderr || p.stdout || `退出码 ${p.code}`}`] : []),
           ],
         },
@@ -373,10 +367,19 @@ function checkPostpaneIdentity({ home }) {
 // 按提醒次数排，每条写「提醒 X 次（Y 个会话）/ 匹配 Z 次」。
 // 7 天窗口跨过「坑提醒规则改了之后的重装」（install-manifest.json 的 remindChangedAt）时按它切开：主数只算改后的，
 // 改前的只给一个每会话条数作对照。不切的话两套规则的数混在一起，量不出改了有没有用（#133，瘦身装机后报 3.9、实测 3.1）。
+// 执行前拦下的（denied，如「G-04 shared-add」）单独数，不混进提醒的平均数。
 function tallyHits(rows) {
   const by = {};
+  const blocked = {};
   const sessions = new Set();
   for (const row of rows) {
+    if (row.denied) {
+      const e = (blocked[row.denied] ||= { times: 0, projects: new Set(), sessions: new Set() });
+      e.times += 1;
+      e.sessions.add(row.session);
+      if (row.cwd) e.projects.add(path.basename(row.cwd));
+      continue;
+    }
     sessions.add(row.session);
     for (const id of row.ids || []) {
       const e = (by[id] ||= { matched: 0, reminded: 0, projects: new Set(), sessions: new Set() });
@@ -391,7 +394,8 @@ function tallyHits(rows) {
   }
   const list = Object.entries(by).sort((x, y) => y[1].reminded - x[1].reminded || y[1].matched - x[1].matched);
   const total = list.reduce((n, [, e]) => n + e.reminded, 0);
-  return { list, total, sessions: sessions.size, perSession: (total / Math.max(sessions.size, 1)).toFixed(1) };
+  const blocks = Object.entries(blocked).sort((x, y) => y[1].times - x[1].times);
+  return { list, total, sessions: sessions.size, perSession: (total / Math.max(sessions.size, 1)).toFixed(1), blocks };
 }
 
 // doctor 和每周整理共用命中行读取、时间窗口、重装切点及计数口径。
@@ -425,6 +429,7 @@ function checkLessonHits({ now, dir }) {
   const detail = after.list.length
     ? [`${head}一共提醒 ${after.total} 次，${after.sessions} 个会话，平均每会话 ${after.perSession} 条`, after.list.map(([id, e]) => `${id} 提醒 ${e.reminded} 次（${e.sessions.size} 个会话）/ 匹配 ${e.matched} 次`).join('、')]
     : [`${head}没有命中（或 hook 还没装）`];
+  if (after.blocks.length) detail.push(`执行前拦下：${after.blocks.map(([what, e]) => `${what} ${e.times} 次（${e.sessions.size} 个会话）`).join('、')}`);
   if (beforeLine) detail.push(beforeLine);
   return { name, status: 'info', detail };
 }

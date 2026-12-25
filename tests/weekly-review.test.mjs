@@ -35,6 +35,22 @@ test('提醒统计：只算近 7 天，真正提醒和关键词匹配分开写�
   assert.deepEqual(summarizeHits(now, {}, fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-empty-'))), ['近 7 天没有命中（或 hook 还没装）。']);
 });
 
+test('执行前拦下的单独列，不混进提醒的平均数；一条提醒都没有时照样列（#342）', () => {
+  const now = Date.parse('2026-11-05T12:00:00Z');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-denied-'));
+  const blocked = [['s1', 'work-desk'], ['s1', 'work-desk'], ['s2', 'postpane']].map(([session, p]) => ({ time: '2026-11-04T10:00:00Z', session, cwd: `/w/${p}`, ids: [], reminded: [], denied: 'G-04 shared-add' }));
+  const write = rows => fs.writeFileSync(path.join(dir, 'lessons-hits.jsonl'), rows.map(r => JSON.stringify(r)).join('\n'));
+  write(blocked);
+  const table = ['执行前拦下的：', '', '| 检查 | 次数（会话数） | 项目 |', '|---|---|---|', '| G-04 shared-add | 3（2） | work-desk、postpane |'];
+  assert.deepEqual(summarizeHits(now, {}, dir), ['近 7 天没有提醒。', '', ...table]);
+  write([...blocked, { time: '2026-11-04T10:00:00Z', session: 's3', cwd: '/w/a', ids: ['G-05'], reminded: ['G-05'] }]);
+  const out = summarizeHits(now, {}, dir);
+  assert.match(out[0], /^一共提醒 1 次，1 个会话，平均每会话 1\.0 条/);
+  assert.deepEqual(out.slice(-5), table);
+  const doctor = runDoctor({ home: dir, env: {}, dir, run: () => ({ code: 0, stdout: '', stderr: '' }), config: {}, now }).find(r => r.name === '近 7 天坑提醒');
+  assert.ok(doctor.detail.includes('执行前拦下：G-04 shared-add 3 次（2 个会话）'), doctor.detail.join('\n'));
+});
+
 test('提醒统计：切点在近 7 天内时主数只算重装后，并给出重装前对照', () => {
   const now = Date.parse('2026-11-05T12:00:00Z');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-week-cut-'));

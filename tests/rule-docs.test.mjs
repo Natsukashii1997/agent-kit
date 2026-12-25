@@ -12,7 +12,7 @@ const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const budgets = JSON.parse(fs.readFileSync(path.join(KIT, 'scripts/hooks.json'), 'utf8')).checkRules.budgets;
 const docs = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '*.md'], { cwd: KIT, encoding: 'utf8' }).split('\0').filter(f => f && fs.existsSync(path.join(KIT, f)));
 // 不是规则的：登记表、当前状态、经验卡的证据归档、PR 模板。全局规则的上限在 tools/global-instructions.mjs
-const EXEMPT = /^(?:docs\/DECIDED\.md|CURRENT\.md|docs\/history\/LESSONS-证据\.md|\.github\/pull_request_template\.md|global\/.+)$/;
+const EXEMPT = /^(?:docs\/DECIDED\.md|CURRENT\.md|\.github\/pull_request_template\.md|global\/.+)$/;
 // 执行中途要查的几份：一次读得完
 const ONE_READ = ['工程流程.md', '协同/审查契约.md', '协同/routing.md', '协同/agent-profile.md', 'docs/机器执行层.md', 'docs/子agent须知.md', 'AGENTS.md', 'README.md'];
 

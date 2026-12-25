@@ -182,7 +182,7 @@ test('实跑自检含推送前检查（#76）：装的是新版就通过；装�
   assert.ok(stale.detail.some(d => d.includes('旧副本') && d.includes('install.mjs --apply')));
 });
 
-test('同一毫秒连跑两次体检：实跑自检都通过，不被「本会话已提醒过」吞掉 G-05（#162）', () => {
+test('同一毫秒连跑两次体检：实跑自检都通过（#162）', () => {
   const home = fakeHome();
   const dir = stateOf(home);
   const now = Date.now;

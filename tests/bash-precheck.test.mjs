@@ -418,15 +418,8 @@ test('G-42 真实多行假数据：排障建议只回名称存在性，不能把
   const probe = 'Object.hasOwn(process.env,"NAME")';
   // 只执行固定表达式，不执行从钩子或 Markdown 中提取的任何代码。
   const reason = JSON.parse(hookOutput(check('ps eww', ENV))).hookSpecificOutput.permissionDecisionReason;
-  const lessons = fs.readFileSync(path.join(HERE, '..', 'LESSONS.md'), 'utf8');
-  // 只查 G-27 / G-42 的建议字段。事故原文、反例、旧记录不受约束。
-  const fixes = [...lessons.matchAll(/^## (G-27|G-42) [^\n]*\n(?:(?!^## ).)*?^- 正确做法：([^\n]*(?:\n  - [^\n]*)*)/gms)];
-  assert.deepEqual(fixes.map(m => m[1]), ['G-27','G-42']);
-  for (const s of [reason, fixes[1][2]]) {
-    assert.ok(s.includes("node -p '" + probe + "'"));
-    assert.doesNotMatch(s, /\benv\s*\|\s*(?:cut|grep)/);
-  }
-  assert.doesNotMatch(fixes[0][2], /\benv\s*\|\s*grep/);
+  assert.ok(reason.includes("node -p '" + probe + "'"));
+  assert.doesNotMatch(reason, /\benv\s*\|\s*(?:cut|grep)/);
   for (const [env, expected] of [[{NAME:'line1\n'+marker}, 'true'], [{},'false'], [{NAME:''},'true']]) {
     const p = spawnSync(process.execPath, ['-p', probe], {env,encoding:'utf8'});
     assert.equal(p.status, 0);

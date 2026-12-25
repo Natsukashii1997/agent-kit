@@ -206,6 +206,12 @@ function readJson(file) {
 
 const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
 
+// lessons-remind 的自检输入，装机和体检共用：[说明, 工具, 工具输入]
+export const REMIND_PROBES = [
+  ['后台启动正式版 Chrome', 'Bash', { command: PROBE }],
+  ['写进脚本的正式版 Chrome 启动命令', 'Write', { file_path: '/x/shot.sh', content: PROBE }],
+];
+
 // 装之前先让两个 hook 各跑一次，确认在这台电脑上能用。只测脚本本身；写进设置的那条命令能不能跑，由 tools/doctor.mjs 测。
 export function selfTest(base = KIT, node = process.execPath, python = stablePython()) {
   const run = (file, input, env = {}) =>
@@ -218,12 +224,11 @@ export function selfTest(base = KIT, node = process.execPath, python = stablePyt
   const problems = [];
   const g = run('guard-git.mjs', { tool_name: 'Bash', tool_input: { command: 'git push --force origin main' } });
   if (g.status !== 0 || !String(g.stdout).includes('"deny"')) problems.push(`guard-git 没拦下强推 main（退出码 ${g.status}，${g.stderr || g.stdout}）`);
-  // G-05 只在改文件时提醒（瘦身提案 S4），自检用「写一份 LaunchAgents 里的 plist」
-  const r = run('lessons-remind.mjs', { session_id: 'selftest', tool_name: 'Write', tool_input: { file_path: '/x/Library/LaunchAgents/com.agent-kit.selftest.plist', content: '<plist/>' } });
-  if (r.status !== 0 || !String(r.stdout).includes('G-05')) problems.push(`lessons-remind 没对写 plist 给出 G-05 提醒（退出码 ${r.status}，${r.stderr || r.stdout}）`);
-  // G-55：后台启动正式版 Chrome 要拒绝。只把命令交给钩子判断，不会真的执行
-  const f = run('lessons-remind.mjs', { session_id: 'selftest', tool_name: 'Bash', tool_input: { command: PROBE } });
-  if (f.status !== 0 || !String(f.stdout).includes('"deny"')) problems.push(`lessons-remind 没拦下后台启动正式版 Chrome（退出码 ${f.status}，${f.stderr || f.stdout}）`);
+  // G-55：后台启动正式版 Chrome 要拒绝，写进脚本的也要拒绝（写文件走的是另一条判断）。只把内容交给钩子判断，不会真的执行
+  for (const [what, tool_name, tool_input] of REMIND_PROBES) {
+    const f = run('lessons-remind.mjs', { session_id: 'selftest', tool_name, tool_input });
+    if (f.status !== 0 || !String(f.stdout).includes('"deny"')) problems.push(`lessons-remind 没拦下${what}（退出码 ${f.status}，${f.stderr || f.stdout}）`);
+  }
   const s = run('skill-usage.mjs', { session_id: 'selftest', tool_name: 'Skill', tool_input: { skill: 'selftest' } });
   if (s.status !== 0) problems.push(`skill-usage 跑不起来（退出码 ${s.status}，${s.stderr || s.stdout}）`);
   const b = run('bash-precheck.mjs', { tool_name: 'Bash', tool_input: { command: 'cd /x && rm -f "$O"/*.zip' } });
@@ -628,7 +633,7 @@ function install(argv, home, env) {
       console.error(`自检没通过，什么都没改：\n- ${problems.join('\n- ')}`);
       return 1;
     }
-    plan.push('自检通过：guard-git 拦下了强推 main，lessons-remind 对写 plist 给出了 G-05 提醒、拦下了后台启动正式版 Chrome，skill-usage 能跑，bash-precheck 拦下了 rm 变量加通配符，wrapup-guard 拦下了写着「未验证」的〔已结束〕，首轮整理钩子用 Python 跑通，领航员给出第 1 步并拦下了提前写的网页，共用 git 钩子拦下了没写「同类：」的修复提交、规则检查抓到了截取 ISO 时间。');
+    plan.push('自检通过：guard-git 拦下了强推 main，lessons-remind 拦下了后台启动正式版 Chrome（直接跑的、写进脚本的都拦），skill-usage 能跑，bash-precheck 拦下了 rm 变量加通配符，wrapup-guard 拦下了写着「未验证」的〔已结束〕，首轮整理钩子用 Python 跑通，领航员给出第 1 步并拦下了提前写的网页，共用 git 钩子拦下了没写「同类：」的修复提交、规则检查抓到了截取 ISO 时间。');
     plan.push(`hook 脚本和 LESSONS.md 复制到 ${runtime}，设置里指向那里；共用 git 钩子复制到 ${path.join(runtime, 'git-hooks')}，各仓库 scripts/hooks/ 的转发找的是这里。`);
   }
 

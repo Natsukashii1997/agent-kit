@@ -13,11 +13,11 @@ import { checkPitfalls } from './lib/pitfalls.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const LESSONS_FILE = path.resolve(HERE, '..', 'LESSONS.md');
 
-// 「升级」一行开头的层级词，从强到弱（LESSONS「怎么升级」，#57）
+// 各项目 docs/LESSONS.md「升级」一行开头的层级词，从强到弱（#57）
 export const LEVELS = ['结构', '机检', '体检', '文字', '提醒'];
 
 // 「升级」一行标签后面的状态词；不是这几个开头的都算「已升级」。
-// 「关闭」：坑本身已被代码消除，不再需要升级（LESSONS「怎么升级」）。
+// 「关闭」：坑本身已被代码消除，不再需要升级。
 // 「并入」：条目合并进了另一条（「并入 G-xx」），编号留着，旧的「再犯：G-xx」照样能对上（瘦身提案 S3、S5、S6）。
 const STATUSES = ['未升级', '不升级', '部分升级', '关闭', '并入'];
 
@@ -207,17 +207,18 @@ function logHits(input, found, reminded, denied) {
   fs.appendFileSync(path.join(dir, 'lessons-hits.jsonl'), `${JSON.stringify(row)}\n`);
 }
 
-export function run(input, lessonsText) {
-  const found = findHits(parseLessons(lessonsText), input);
+// readLessons 只在没拦下时才调用：LESSONS.md 读不了、写坏了，不影响拦
+export function run(input, readLessons) {
   const pitfall = checkPitfalls(input);
   if (pitfall) {
     try {
-      logHits(input, found, [], pitfall);
+      logHits(input, [], [], pitfall);
     } catch {}
     return JSON.stringify({
       hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: pitfall.reason },
     });
   }
+  const found = findHits(parseLessons(readLessons()), input);
   if (!found.length) return '';
   const fresh = filterUnseen(input.session_id, found.map(h => h.entry));
   try {
@@ -232,7 +233,7 @@ export function run(input, lessonsText) {
 if (isEntry(import.meta.url)) {
   try {
     const input = parseJson(readStdin()) || {};
-    const out = run(input, fs.readFileSync(LESSONS_FILE, 'utf8'));
+    const out = run(input, () => fs.readFileSync(LESSONS_FILE, 'utf8'));
     if (out) process.stdout.write(out);
   } catch (err) {
     process.stderr.write(`agent-kit lessons-remind 出错，本次未提醒：${err.message}\n`);

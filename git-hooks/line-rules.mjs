@@ -20,11 +20,11 @@ export const LINE_RULES = [
     test: line => {
       if (/\bwhile\s*\(/.test(line)) return false; // 轮询等到什么为止，不是断言
       const js = /(?:Date\.now\(\)|performance\.now\(\))\s*-\s*\w+\s*<=?\s*([\d_]+)|\b(?:took|spent|elapsed)\s*<=?\s*([\d_]+)/.exec(line);
-      if (js) return num(js[1] ?? js[2]) < 10_000;
+      if (js) return num(js[1] ?? js[2]) < 30_000;
       const py = /assertLess(?:Equal)?\(\s*(?:\w+\.(?:monotonic|perf_counter|time)\(\)\s*-\s*\w+|took|spent|elapsed)\s*,\s*([\d_.]+)/.exec(line);
-      return Boolean(py) && num(py[1]) < 10;
+      return Boolean(py) && num(py[1]) < 30;
     },
-    say: '测试拿真实耗时卡了一个 10 秒以内的上限，机器一忙就偶发失败（全局坑 G-30）。验「没等满」改用假时钟，或者验先后次序、调用次数；非量真实时间不可，起进程和握手的时间不算在里面，上限给到 10 秒以上',
+    say: '测试拿真实耗时卡了一个 30 秒以内的上限，机器一忙就偶发失败，放宽几秒治不好：上限 15 秒的跑出过 15.307 秒（全局坑 G-30）。验「到时限就停」「没等满」用测试自己的钟，或者验先后次序、调用次数；起进程、等握手单给一段充足的时间，不算在被测的时限里',
   },
   {
     kind: 'enoent', id: 'G-45', files: CODE,
