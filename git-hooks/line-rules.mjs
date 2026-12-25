@@ -2,11 +2,24 @@
 // 每项的真实错误样本和改好的写法在 tests/fixtures/line-rules.json，tests/line-rules.test.mjs 逐项真跑，没有样本的规则测试会红。
 // 确实该这么写的，在那一行注释里写编号和理由，例如 `// G-30：量的就是真实截止时间，上限留了 5 倍余量`。
 const CODE = /\.(?:[cm]?[jt]sx?|py|sh|swift|rs|go|vue|svelte)$/;
-const TEST = /(?:^|\/)(?:tests?|__tests__|Tests|e2e)\/|\.(?:test|spec)\.|(?:^|\/)test_|_test\./;
+const TEST = /(?:^|\/)(?:tests?|__tests__|Tests|e2e)\/|\.(?:test|spec)\.|(?:^|\/)test_|_test\.|(?:^|[/_])tests?(?:_\w+)?\.rs$/;
 const TEST_CODE = new RegExp(`^(?=.*(?:${TEST.source})).*${CODE.source}`);
 
-// 一行里写死的毫秒数、秒数：`5_000` → 5000
-const num = s => Number(s.replaceAll('_', ''));
+// 测试拿真实耗时卡上限的写法，一种语言一条：[写法, 里面的数字按几秒算]
+const SPENT = String.raw`\b(?:took|spent|elapsed)`;
+const PY_SPENT = String.raw`(?:\w+\.(?:monotonic|perf_counter|time)\(\)\s*-\s*\w+|${SPENT})\s*,\s*([\d_.]+)`;
+const WALL_CLOCK = [
+  [String.raw`(?:\b(?:Date|performance)\.now\(\)\s*-\s*\w+|${SPENT})\s*<=?\s*([\d_]+)`, 0.001],
+  [String.raw`assertLess(?:Equal)?\(\s*${PY_SPENT}`, 1],
+  [String.raw`\belapsed(?:\(\))?\s*<=?\s*(?:\w+::)*Duration::from_millis\(([\d_]+)`, 0.001],
+  [String.raw`\belapsed(?:\(\))?\s*<=?\s*(?:\w+::)*Duration::from_secs\(([\d_]+)`, 1],
+  [String.raw`\btimeIntervalSince\w*(?:\([^()]*\))?\s*<=?\s*([\d_.]+)`, 1],
+].map(([re, unit]) => [new RegExp(re), unit]);
+// Python 的断言常拆成两行，数字在第二行：上一行停在 assertLess( 的，接回来再看
+const SECOND_HALF = new RegExp(String.raw`^\s*${PY_SPENT}`);
+const rejoin = (line, src) => (SECOND_HALF.test(line) && src.split('\n').some((l, i, all) => l === line && /assertLess(?:Equal)?\(\s*$/.test(all[i - 1] ?? '')) ? `assertLess(${line.trim()}` : line);
+// 只给被测程序几秒：替身启动慢一点，时限就先到了
+const SHORT_BUDGET = /_(?:BUDGET|TIMEOUT|DEADLINE)(?:_S(?:EC(?:OND)?S?)?)?["']?\s*[:=]\s*["']?[1-9](?:\.\d+)?(?:["',})\s]|$)/;
 
 // 每项 { kind, id, files, test(line, ctx), say }，exempt 是另外认的行内说明。ctx = { file, src: 这个文件现在的全文, has(正则文本, 看哪些文件): 仓库别的代码文件里有没有 }
 export const LINE_RULES = [
@@ -17,14 +30,13 @@ export const LINE_RULES = [
   },
   {
     kind: 'clock', id: 'G-30', files: TEST_CODE,
-    test: line => {
-      if (/\bwhile\s*\(/.test(line)) return false; // 轮询等到什么为止，不是断言
-      const js = /(?:Date\.now\(\)|performance\.now\(\))\s*-\s*\w+\s*<=?\s*([\d_]+)|\b(?:took|spent|elapsed)\s*<=?\s*([\d_]+)/.exec(line);
-      if (js) return num(js[1] ?? js[2]) < 30_000;
-      const py = /assertLess(?:Equal)?\(\s*(?:\w+\.(?:monotonic|perf_counter|time)\(\)\s*-\s*\w+|took|spent|elapsed)\s*,\s*([\d_.]+)/.exec(line);
-      return Boolean(py) && num(py[1]) < 30;
+    test: (line, ctx) => {
+      if (/^\s*while\b|\bwhile\s*\(/.test(line)) return false; // 轮询等到什么为止，不是断言
+      if (SHORT_BUDGET.test(line)) return true;
+      const text = rejoin(line, ctx.src);
+      return WALL_CLOCK.some(([re, unit]) => Number(re.exec(text)?.[1].replaceAll('_', '')) * unit < 30);
     },
-    say: '测试拿真实耗时卡了一个 30 秒以内的上限，机器一忙就偶发失败，放宽几秒治不好：上限 15 秒的跑出过 15.307 秒（全局坑 G-30）。验「到时限就停」「没等满」用测试自己的钟，或者验先后次序、调用次数；起进程、等握手单给一段充足的时间，不算在被测的时限里',
+    say: '测试拿真实耗时卡了一个 30 秒以内的上限，或者只给被测程序几秒，机器一忙就偶发失败，放宽几秒治不好：上限 15 秒的跑出过 15.307 秒（全局坑 G-30）。验「到时限就停」「没等满」用测试自己的钟，或者验先后次序、调用次数；起进程、等握手单给一段充足的时间，不算在被测的时限里',
   },
   {
     kind: 'enoent', id: 'G-45', files: CODE,
