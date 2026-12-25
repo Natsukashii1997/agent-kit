@@ -345,6 +345,42 @@ test('检查配置和测试入口被削弱也要送审：缩小扫描范围、�
   assert.ok(behaviorChanges(gitIn(r.root), head, head2).some(i => i.kind === 'test-infra' && i.text === '测试或 CI 配置被删除'));
 });
 
+test('篇幅上限按合并默认值之后的生效值逐个文件比：调高、去掉才算削弱，调低、给没有上限的文件新加不算；报文只写变了的文件（#330）', t => {
+  const r = repo(t);
+  let n = 0;
+  const at = checkRules => { // 每版的「说明」不同，前后两版配置一样也提交得了
+    r.write('scripts/hooks.json', JSON.stringify({ 说明: `第 ${n += 1} 版`, checkRules }));
+    return r.commit('budgets');
+  };
+  const cases = [
+    ['第一次登记，比默认的 20000 低', { off: ['listen'] }, { off: ['listen'], budgets: { 'AGENTS.md': 5000 } }, []],
+    ['调低', { budgets: { 'AGENTS.md': 5000 } }, { budgets: { 'AGENTS.md': 4000 } }, []],
+    ['给原来没有上限的文件新加', {}, { budgets: { 'LESSONS.md': 126_000 } }, []],
+    ['把默认值写出来', {}, { budgets: { 'CLAUDE.md': 20_000 } }, []],
+    ['调高', { budgets: { 'AGENTS.md': 5000 } }, { budgets: { 'AGENTS.md': 30_000 } }, ['调高了：AGENTS.md 5000 → 30000']],
+    ['比默认值高', {}, { budgets: { 'CLAUDE.md': 30_000 } }, ['调高了：CLAUDE.md 20000 → 30000']],
+    ['删掉自己写的更低的上限，退回默认值', { budgets: { 'AGENTS.md': 5000 } }, {}, ['调高了：AGENTS.md 5000 → 20000']],
+    ['去掉原来有的上限', { budgets: { 'LESSONS.md': 126_000 } }, { budgets: {} }, ['去掉了：LESSONS.md 126000 → 没有上限']],
+    ['有升有降有去掉，只报放松的', { budgets: { 'AGENTS.md': 5000, 'LESSONS.md': 126_000 } }, { budgets: { 'AGENTS.md': 6000, 'CLAUDE.md': 4000 } }, ['调高了：AGENTS.md 5000 → 6000', '去掉了：LESSONS.md 126000 → 没有上限']],
+    // 写坏的（config.mjs 不认的）比不出高低，照旧报，不能当成调低或新加放过去
+    ['写成 0', { budgets: { 'AGENTS.md': 5000 } }, { budgets: { 'AGENTS.md': 0 } }, ['写法不对：AGENTS.md 5000 → 0']],
+    ['写成 null', { budgets: { 'AGENTS.md': 5000 } }, { budgets: { 'AGENTS.md': null } }, ['写法不对：AGENTS.md 5000 → null']],
+    ['写成字符串', { budgets: { 'AGENTS.md': 5000 } }, { budgets: { 'AGENTS.md': '4000' } }, ['写法不对：AGENTS.md 5000 → "4000"']],
+    ['写成小数', { budgets: { 'AGENTS.md': 5000 } }, { budgets: { 'AGENTS.md': 4999.5 } }, ['写法不对：AGENTS.md 5000 → 4999.5']],
+    ['新加的写坏了', {}, { budgets: { 'LESSONS.md': -1 } }, ['写法不对：LESSONS.md 没有上限 → -1']],
+    ['原来写坏的改对', { budgets: { 'AGENTS.md': '9000' } }, { budgets: { 'AGENTS.md': 5000 } }, ['写法不对：AGENTS.md "9000" → 5000']],
+    ['文件名用了通配', {}, { budgets: { 'docs/*.md': 5000 } }, ['写法不对：docs/*.md 没有上限 → 5000']],
+    ['文件名不在仓库里，数字调低', { budgets: { '../AGENTS.md': 5000 } }, { budgets: { '../AGENTS.md': 4000 } }, ['写法不对：../AGENTS.md 5000 → 4000']],
+    ['整个写成数组', { budgets: { 'AGENTS.md': 5000 } }, { budgets: [] }, ['从 {"AGENTS.md":5000,"CLAUDE.md":20000} 改成 []']],
+    ['整个写成 null', { budgets: { 'AGENTS.md': 5000 } }, { budgets: null }, ['从 {"AGENTS.md":5000,"CLAUDE.md":20000} 改成 null']],
+  ];
+  for (const [name, before, after, want] of cases) {
+    const [base, head] = [at(before), at(after)];
+    const got = behaviorChanges(gitIn(r.root), base, head).map(i => `${i.kind} ${i.file} ${i.text}`);
+    assert.deepEqual(got, want.map(text => `rule-off scripts/hooks.json 规则检查的 budgets ${text}`), name);
+  }
+});
+
 test('新加的文件也能削弱原有测试：新 conftest.py 把用例全部跳过、新测试文件里 .only、package.json 加测试框架设置（#214 第 3 轮 P1-07、P1-04）', t => {
   const r = repo(t);
   r.write('tests/test_price.py', 'def test_price():\n    assert price(100) == 100\n');

@@ -19,7 +19,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isEntry, readPause, stateDir } from '../hooks/lib/common.mjs';
-import { DEFAULTS } from './config.mjs';
+import { DEFAULTS, isBudget } from './config.mjs';
 
 export const UNTESTED_MIN = 20;
 // 认得的代码文件（不止 JS：各仓库技术栈不同，Python、Go、Swift、shell 都有）
@@ -238,11 +238,26 @@ function inTestFunc(lines, line, ext) {
 }
 
 // scripts/hooks.json（共用钩子的仓库设置）：关掉规则检查、缩小检查范围、换掉推送前测试，都算削弱检查，要送审。
-// 按生效值比（没写的键取默认值）：清单类的键，往哪个方向改算削弱见 WEAKEN（多跳过的目录、少扫的目录）；其他键改了就算
+// 按生效值比（没写的键取默认值）：清单类的键，往哪个方向改算削弱见 WEAKEN（多跳过的目录、少扫的目录）；
+// 篇幅上限（budgets）逐个文件比，见 budgetChanges；其他键改了就算
 function hooksConfig(git, rev) {
   try { return JSON.parse(git('show', `${rev}:${HOOKS_JSON}`)); } catch { return {}; }
 }
 const WEAKEN = { off: 'add', skipDirs: 'add', allowedDeps: 'add', mobileOk: 'add', scan: 'remove', scanSh: 'remove', exts: 'remove' };
+// 篇幅上限放松的地方（#330）：调高，或去掉一个原来有的上限。调低、给原来没有上限的文件新加是收紧，不算。
+// 写法不对的（config.mjs 读到会报错）比不出高低，改了就算
+const isObject = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+function budgetChanges(before, after) {
+  const [b, a] = [new Map(Object.entries(before)), new Map(Object.entries(after))];
+  const show = n => (n === undefined ? '没有上限' : JSON.stringify(n));
+  return [...new Set([...b.keys(), ...a.keys()])].flatMap(file => {
+    const [from, to] = [b.get(file), a.get(file)];
+    const tighter = isBudget(file, to) && (from === undefined || (isBudget(file, from) && to < from));
+    if (tighter || show(from) === show(to)) return [];
+    const what = to === undefined ? '去掉了' : isBudget(file, from) && isBudget(file, to) ? '调高了' : '写法不对';
+    return [`规则检查的 budgets ${what}：${file} ${show(from)} → ${show(to)}`];
+  });
+}
 export function ruleChanges(git, base, head, files) {
   if (!files.some(f => f.path === HOOKS_JSON || f.old === HOOKS_JSON)) return [];
   const [before, after] = [hooksConfig(git, base), hooksConfig(git, head)];
@@ -250,7 +265,11 @@ export function ruleChanges(git, base, head, files) {
   const items = [];
   if (before.checkRules !== false && after.checkRules === false) items.push(item('关掉了规则检查：全部规则检查'));
   else if (after.checkRules !== false) {
-    const eff = c => ({ ...DEFAULTS.checkRules, ...(c.checkRules && typeof c.checkRules === 'object' ? c.checkRules : {}) });
+    const eff = c => {
+      const all = { ...DEFAULTS.checkRules, ...(c.checkRules && typeof c.checkRules === 'object' ? c.checkRules : {}) };
+      if (isObject(all.budgets)) all.budgets = { ...DEFAULTS.checkRules.budgets, ...all.budgets }; // 和 config.mjs 的 readConfig 一样合并
+      return all;
+    };
     const [b, a] = [eff(before), eff(after)];
     for (const key of new Set([...Object.keys(b), ...Object.keys(a)])) {
       if (key === '说明' || JSON.stringify(b[key]) === JSON.stringify(a[key])) continue;
@@ -258,7 +277,8 @@ export function ruleChanges(git, base, head, files) {
       if (dir && Array.isArray(b[key]) && Array.isArray(a[key])) {
         const moved = dir === 'add' ? a[key].filter(x => !b[key].includes(x)) : b[key].filter(x => !a[key].includes(x));
         if (moved.length) items.push(item(key === 'off' ? `关掉了规则检查：${moved.join('、')}` : `规则检查的 ${key} ${dir === 'add' ? '加了' : '去掉了'}：${moved.join('、')}`));
-      } else items.push(item(`规则检查的 ${key} 从 ${JSON.stringify(b[key])} 改成 ${JSON.stringify(a[key])}`));
+      } else if (key === 'budgets' && isObject(b[key]) && isObject(a[key])) items.push(...budgetChanges(b[key], a[key]).map(item));
+      else items.push(item(`规则检查的 ${key} 从 ${JSON.stringify(b[key])} 改成 ${JSON.stringify(a[key])}`));
     }
   }
   if ((before.prePushTests ?? null) !== (after.prePushTests ?? null))

@@ -55,6 +55,8 @@ const NOTE = '说明';
 const isNote = v => typeof v === 'string' || (Array.isArray(v) && v.every(x => typeof x === 'string'));
 const isList = v => Array.isArray(v) && v.every(x => typeof x === 'string');
 const isRelative = p => Boolean(p) && !p.startsWith('/') && !p.split('/').includes('..');
+// 一条篇幅上限写得对不对。改动门禁（change-guard.mjs 的 budgetChanges）也按它认，不另写一份
+export const isBudget = (file, n) => isRelative(file) && !/[*?]/.test(file) && Number.isInteger(n) && n > 0;
 
 // 读 <root>/scripts/hooks.json，和默认值合并。没有这个文件就全用默认值；写错了抛出带文件名的错误。
 // ruleNames：check-rules 的规则名，用来查 off 里有没有写错的
@@ -88,7 +90,7 @@ export function readConfig(root, ruleNames = []) {
       if (key === NOTE) continue;
       if (!(key in DEFAULTS.checkRules)) throw bad(`checkRules 里不认识的键「${key}」，能写的只有 ${Object.keys(DEFAULTS.checkRules).join('、')}`);
       if (key === 'budgets') {
-        const ok = value && typeof value === 'object' && !Array.isArray(value) && Object.entries(value).every(([f, n]) => isRelative(f) && !/[*?]/.test(f) && Number.isInteger(n) && n > 0);
+        const ok = value && typeof value === 'object' && !Array.isArray(value) && Object.entries(value).every(([f, n]) => isBudget(f, n));
         if (!ok) throw bad('checkRules.budgets 要写成 { "相对仓库根目录的文件": 字节数 }：文件写完整路径（不支持 * ? 通配），字节数是正整数');
         checkRules.budgets = { ...DEFAULTS.checkRules.budgets, ...value };
         continue;
