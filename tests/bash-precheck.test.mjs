@@ -365,6 +365,9 @@ test('ps 显示环境变量的各种写法、读 /proc/<pid>/environ：拦下', 
     'X=$(ps eww -p 1 | grep -c PATH); echo $X',
     'echo "$(echo "$(ps eww -p 1)")"',
     'echo $(echo a; X=$(ps eww -p 1)', // 外面那层没收尾，里面的也要看
+    '# 找 $( 的写法\nX=$(ps eww -p 1)', // 注释、引号里提到的，不耽误看后面的
+    '# 找 ` 的写法\nX=$(ps eww -p 1)',
+    "grep -c '$(' a.sh; X=$(ps eww -p 1)",
     'cat /proc/1/environ',
     "tr '\\0' '\\n' < /proc/$PID/environ",
     'xargs -0 -n1 </proc/self/environ',
@@ -393,6 +396,7 @@ test('平常看进程的写法、只是提到的命令：不管', () => {
     'ps -t ttys001',
     'env | cut -d= -f1',
     'echo "不要用 ps eww"',
+    "echo '$('; echo '不要用 ps eww'",
     'git commit -m "拦下 ps eww 和 /proc/1/environ"',
     'grep -n environ notes.md',
     "cat > /w/note.md <<'EOF'\nps eww -p 1\nEOF",

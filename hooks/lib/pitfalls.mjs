@@ -199,7 +199,8 @@ const gitHit = (cmds, bad, where) => cmds.find(s => { const g = gitCall(s); retu
 const onClaude = input => /\/\.claude\//.test(input.transcript_path ?? '');
 
 // 拿编出来的模型名跑 hermes、写进它的配置。自己起了 HERMES_HOME 的是另一套身份，记不到真凭证上，不算
-const MADE_UP = /(?:^|[-_./:])(?:fake|bogus|dummy|invalid|missing-?model|no-?such|not-?exist\w*|non-?exist\w*|does-?not-?exist)(?=$|[-_./:\d])|不存在|假模型/i;
+// fake、dummy 后面还跟着别的词的，是真模型的名字（fake-news-detector），不算
+const MADE_UP = /(?:^|[-_./:])(?:(?:fake|bogus|dummy|invalid)(?:$|[-_./:]?(?:\d|(?:model|name|test|gpt|llm)(?![a-z])))|(?:missing-?model|no-?such|not-?exist\w*|non-?exist\w*|does-?not-?exist)(?=$|[-_./:\d]))|不存在|假模型/i;
 const modelsNamed = ({ words }) => {
   const set = words.indexOf('set');
   const [key = '', value] = words[set - 1] === 'config' ? words.slice(set + 1).filter(w => !w.startsWith('-')) : [];

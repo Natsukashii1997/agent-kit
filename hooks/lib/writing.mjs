@@ -1,6 +1,6 @@
 // 这次在执行什么、写什么代码、写进哪些文件（agent-kit#342）。pitfalls.mjs 拦、lessons-remind.mjs 提醒，都用这一套。
-// 代码多半不是用改文件的工具写的：2026-12-11 起 14 天，项目里用命令写代码（cat > x <<EOF、python 读出来替换再写回）3,334 次，
-// Edit、Write 只有 510 次。只看改文件的工具，八成多看不见。
+// 代码多半不是用改文件的工具写的：2026-12-11 起 14 天，项目里的代码文件用命令写了（cat > x <<EOF、python 读出来替换再写回）3,351 次，
+// Edit、Write 只有 243 次。只看改文件的工具，九成多看不见。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
