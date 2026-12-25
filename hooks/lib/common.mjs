@@ -99,8 +99,9 @@ function read(s, i, into = {}, one = false) {
       shut = i < s.length;
     } else if (top?.kind === '{') continue;
     else if (ch === '#' && was) {
-      const stop = s.indexOf('\n', i) < 0 ? s.length : s.indexOf('\n', i);
-      into.doubt ||= was === 2 || (levels.length > 0 && /['"`()\\]/.test(s.slice(i, stop))); // bash 3.2 不认 $( ) 里的注释
+      let stop = i;
+      while (stop < s.length && s[stop] !== '\n' && !(tick >= 0 && s[stop] === '`')) stop++; // 反引号里的注释到收尾的反引号为止
+      into.doubt ||= was === 2 || (levels.length > 0 && /['"`()\\]/.test(s.slice(i, stop + 1))); // bash 3.2 不认 $( ) 里的注释
       into.cuts?.push([i, stop]);
       i = stop - 1;
     } else {
@@ -146,6 +147,7 @@ function passBodies(s, i, docs, levels, into) {
       end = s.indexOf('\n', start) < 0 ? s.length : s.indexOf('\n', start);
       line = s.slice(start, end);
       if (dash) line = line.replace(/^\t+/, '');
+      into.doubt ||= levels.length > 0 && line.startsWith(word) && /[)`]/.test(line[word.length]); // $( … ) 里写成 `EOF)` 的，bash 3.2 当收尾，zsh 不当
     }
     into.docs.push({ opener: s.slice(from, opener), body: s.slice(i + 1, Math.max(start - 1, i + 1)), cut: [i, end] });
     i = end;
@@ -230,16 +232,20 @@ export function flow(command) {
   return events;
 }
 
-// 不管引号、括号、注释，每个分隔符后面都当成一条命令的开头；再从每个 git、gh、rm（只看前 200 处，再多就慢了）起，认着引号切一遍。
+// 不管引号、括号、注释，每个分隔符后面都当成一条命令的开头，前面剩半截引号的去掉；再从每个 git、gh、rm（只看前 200 处，再多就慢了）起，
+// 认着引号切一遍。行尾反斜杠接着写的，接上和不接各算一遍：注释里的反斜杠不接行。
 // 后一种里的 $( … ) 换成占位词：有的钩子会往里一层层看，这些片段又互相重叠，层层相乘会跑不完
 const HEAD = /(?<![\w.-])(?:git|gh|rm)(?=\s)/g;
 function rough(s) {
-  const out = new Set(s.split(/[;&|(){}\n`]+/).map(seg => seg.trim()));
-  for (const { index } of [...s.matchAll(HEAD)].slice(0, 200)) {
-    const rest = s.slice(index, index + 2000);
-    const found = { seps: [] };
-    read(rest, 0, found);
-    out.add(blankSubst(rest.slice(0, found.seps.find(i => !plainAmp(rest, i)))).trim());
+  const out = new Set();
+  for (const text of new Set([s, s.replaceAll('\\\n', '')])) {
+    for (const seg of text.split(/[;&|(){}\n`]+/)) out.add(seg.replace(/^[^\s'"]*['"]\s+/, '').trim());
+    for (const { index } of [...text.matchAll(HEAD)].slice(0, 200)) {
+      const rest = text.slice(index, index + 2000);
+      const found = { seps: [] };
+      read(rest, 0, found);
+      out.add(blankSubst(rest.slice(0, found.seps.find(i => !plainAmp(rest, i)))).trim());
+    }
   }
   return out;
 }

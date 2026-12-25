@@ -47,6 +47,8 @@ const RUNS = [`zsh -f -c 'test "$(echo a --jq '\\''[.a]|join(" ")'\\'')" = "x y"
   `l='# x'; [[ $l =~ ^(//|#) ]] && git push \\\n  --force origin main`, `l='# x'; [[ $l =~ ^(//|#) ]] && GIT_X="a(b)" ${PUSH}`, `l='# x'; [[ $l =~ ^(//|#) ]] && git -c x.y=\${HOME} push --force origin main`, `cat =(${PUSH})`,
   // 逐处改坏时测不出来的，各补一条：$$ 后面的单引号、断行拆开的 $[、数组里的分隔符、收尾词拼起来的 heredoc、粗切时的 2>&1、当参数用的圆括号里的 #
   `echo $$'\\'\n${PUSH}\n'`, `c=a; echo $\\\n[ #c ]; ${PUSH}`, `x=(;'\n${PUSH}\n')`, `cat <<EO'F'\nEOF\n${PUSH}\nEO`, `l='# x'; [[ $l =~ ^(//|#) ]] && git push 2>&1 --force origin main`, `$ ( # it's\n:)\t#it's; ${PUSH}`,
+  // 收尾词后面紧跟 )、粗切时跨行的 git、制表符后面的注释（#343 审查 P2-16、P3-16、P3-19）
+  `git commit -m "$(cat <<'EOF'\nmsg\nEOF)"\n${PUSH}\ngit commit -m "$(cat <<'EOF'\nmsg2\nEOF\n)"`, `cat <<!\nit's\n!\ngit \\\n  push --force origin main`, `cat <<!\nit's\n!\n# a\\\n${PUSH}`, `echo a\t# it's\n${PUSH}`, `\`\n${PUSH}\n# \``,
 ];
 // 强推只是文字，不会执行的
 const TEXT = [
@@ -72,7 +74,8 @@ test('真的 bash、zsh 会执行的强推都拦得下，只是文字的不拦',
 });
 
 // 上面的样本是一条条想出来的，总有想不到的。这里把零件随便接，中间夹一条强推：钩子放行、shell 却真推了，就是读错了。
-// 种子固定，每次都是同一批。拿以前的读法跑这一批：#342 之前漏 409 条，返修中间的两版漏 24 条和 10 条
+// 种子固定，每次都是同一批。拿以前的读法跑这一批：#342 之前漏 409 条，返修中间的两版漏 24 条和 10 条。
+// 换种子、改零件会碰上两类已知的漏，不是读错：重定向写在命令前面（<<<\; git push）、命令名前面贴着空变量（${x} git push）
 const PARTS = [
   "'", '"', '`', '$(', '$((', '((', '(', ')', '))', ' =(', 'x=(', '{ ', '; }', '${x:-', '${x//', '}', '$[', ']', "$'", '$$', '\\', '\\\n', "\\'", '\\"', '#', ' # ', "# it's\n", "'a b'", '"a"', '"$(', ')"', "$(echo 'a)')", '`echo a`', `'"'`,
   '$?', '1<<2', '<<EOF', "<<'EOF'", '<<-EOF', '<<1', '<<<', '\nEOF\n', '\n1\n', '\n1) ', 'case a in ', 'a) ', ';; esac', '[[ a =~ ^(#|b) ]]', 'if :; then ', '; fi', 'echo ', ' a ', '; ', ' && ', ' | ', '\n', '\n',
@@ -127,7 +130,10 @@ test('读得准的只交真有的几段；拿不准的才在后面补上粗切�
   }
   assert.deepEqual(segments('diff <(a "x; y" | b) c'), ['diff <', 'a "x; y"', 'b', 'c']);
   assert.ok(segments('{#\ngit commit -m "$(git status)" -q; ls').includes('git commit -m "_" -q'), '粗切出来的片段不留 $( … )，留着的话钩子会一层层看，看不完');
-  assert.equal(closeOf('`echo (a "` b', 0), 10); // 反引号到下一个反引号为止，里面没收尾的不管
+  assert.equal(closeOf('`echo (a "` b', 0), 10); // 反引号到下一个反引号为止，里面没收尾的、注释都不管
+  assert.equal(closeOf('`echo a # b` c', 0), 11);
+  const pieces = segments('cat <<!\nit\'s\n!\ngit log -1 "(a)" -s; gh pr merge 1 --body "(b)" -s; rm -rf "c (d)" e; X="a(b)" pkill -f node'); // it's 的引号把后面全吞了，只能靠粗切
+  for (const x of ['git log -1 "(a)" -s', 'gh pr merge 1 --body "(b)" -s', 'rm -rf "c (d)" e', 'pkill -f node']) assert.ok(pieces.includes(x), `粗切少了 ${x}`);
   for (const before of ['{', 'a |', 'a=(x)']) assert.ok(segments(`${before}# a; b\nls`).includes('b'), `${before}# 是不是注释，bash 和 zsh 说法不一`);
   for (const q of ['"', "'"]) assert.deepEqual(segments(`ls; echo ${q}a; b`), ['ls', `echo ${q}a; b`, `echo ${q}a`, 'b']);
 });

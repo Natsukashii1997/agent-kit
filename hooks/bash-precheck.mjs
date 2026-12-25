@@ -189,7 +189,7 @@ export function checkKill(command) {
 }
 
 // 命令替换 $( … ) 和 ` … ` 里面的命令（含嵌套），segments 把它们整段算在一个词里，这里单独拿出来看。
-// 没收尾的（多半是引号、注释里提到的）只取后面一截，接着往下找；一条命令总共容忍 20 处：
+// 没收尾的多半是引号、注释里提到的，跳过去接着往下找；一条命令总共容忍 20 处：
 // 每处都要读到末尾才知道，几千处会把钩子拖到超时。
 function substBodies(command, left = { unclosed: 20 }) {
   const out = [];
@@ -201,12 +201,12 @@ function substBodies(command, left = { unclosed: 20 }) {
     if ((command[i] === '$' && command[i + 1] === '(') || command[i] === '`') {
       const open = command[i] === '`' ? i : i + 1;
       const end = closeOf(command, open);
-      const closed = end < command.length;
-      if (!closed && --left.unclosed < 0) break;
-      const body = command.slice(open + 1, closed ? end : open + 500);
-      out.push(body);
-      if (!closed) continue;
-      out.push(...substBodies(body, left));
+      if (end === command.length) {
+        if (--left.unclosed < 0) break;
+        continue;
+      }
+      const body = command.slice(open + 1, end);
+      out.push(body, ...substBodies(body, left));
       i = end;
     }
   }
