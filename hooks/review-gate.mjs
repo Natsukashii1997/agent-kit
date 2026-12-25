@@ -227,7 +227,7 @@ export function scopeText({ chain, n, id = '0000', mode, open = [], from = '', h
 }
 
 // 哪一家在审。一家审过、清零了，换另一家再审是流程要求的，不算重复送审。
-// 只看子 agent 的类型，不在简报里找 codex、chatgpt 这些词：工作目录就叫 Documents/ChatGPT，找词认错过 21 次（#336）
+// 只看子 agent 的类型，不在简报里找 codex、chatgpt 这些词：工作目录就叫 Documents/ChatGPT，找词认错过二十来次（#336）
 export const familyOf = input => (/^codex\b/i.test(input.subagent_type || '') ? 'other' : 'claude');
 // 重发时去掉上次由程序加的那一段。只认完整的开头，到固定的最后一句为止：引用一下记号的、写在那一段后面的话，都不能丢
 const strip = body => body.replace(/\n*〔审查闸 rg-[0-9a-f]{8} 第 \d+ 轮 #[0-9a-f]{4}〕(?:基线|复核)。这一段由程序加上[\s\S]*?(?:还有未决 P0\/P1 时，出口不能是通过。|$)/, '');
@@ -255,9 +255,10 @@ export function dispatch(d, { dir, home, now = Date.now() } = {}) {
   if (st) {
     const verdicts = [...st.verdicts.values()];
     const mine = verdicts.some(v => (v.family || 'claude') === family);
-    const minor = st.clear && scope ? [...new Set(scope.match(/\bP[23]-\d+/g))] : [];
+    // 这一家审过、清零了，「新范围」点的只有小意见，不用再审。同一行还点了 P0/P1 的，是通过之后又改了那几处，照契约重审
+    const minor = st.clear && mine && scope && !/\bP[01]-\d+/.test(scope) ? [...new Set(scope.match(/\bP[23]-\d+/g))] : [];
     if (minor.length) {
-      return deny('minor', `已拦下：「新范围」写的是 ${minor.join('、')}。P2/P3 改完不再送审：直接改，在 PR 里写明「补改未复审」和提交号。还有新要求一起改的，「新范围」只写那条新要求。`);
+      return deny('minor', `已拦下：「新范围」写的是 ${minor.join('、')}。P2/P3 改完不再送审：直接改，在 PR 里写明「补改未复审」和提交号。另有新要求，或者又改了 P0/P1 那几处的，「新范围」只写那件事（P0/P1 带上编号）再派。`);
     }
     if (scope && (verdicts.length || st.late.length)) n = st.n + 1;
     else if (st.clear && !mine) n = st.n; // 另一家还没审过这一版

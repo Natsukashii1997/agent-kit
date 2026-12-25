@@ -131,11 +131,24 @@ test('谁在审只看子 agent 的类型：路径里有 ChatGPT、简报提到�
   }
 });
 
-test('以前按词认错、写进日志的标签不作数', t => {
-  const { state, agent, stop, rows } = setup(t);
-  stop('a1', prompt(agent(brief)), PASS);
-  fs.writeFileSync(path.join(state, 'review-gate', 'log.jsonl'), rows().map(({ family, ...r }) => `${JSON.stringify({ ...r, by: 'other' })}\n`).join(''));
-  assert.match(denied(agent(brief)) || '', /已经收口/);
+test('以前按词认错、写进日志的标签不作数：升级前派出的、交过结论的、还没交的，都按 Claude 算', t => {
+  const old = ({ state, rows }) => fs.writeFileSync(path.join(state, 'review-gate', 'log.jsonl'), rows().map(({ family, ...r }) => `${JSON.stringify({ ...r, by: 'other' })}\n`).join(''));
+  const a = setup(t); // 旧闸派出、旧闸收工
+  a.stop('a1', prompt(a.agent(brief)), PASS);
+  old(a);
+  assert.match(denied(a.agent(brief)) || '', /已经收口/, '新派一位');
+  assert.match(denied(a.send('a1', '第 2 轮复审，受审提交 1234abc')) || '', /已经收口/, '找原来那位续审');
+  const b = setup(t); // 旧闸派出、新闸收工
+  const sent = prompt(b.agent(brief));
+  old(b);
+  b.stop('a1', sent, PASS);
+  assert.equal(b.rows().at(-1).family, 'claude');
+  assert.match(denied(b.agent(brief)) || '', /已经收口/);
+  const c = setup(t); // 旧闸并行派了两位，只回来一位
+  const [first] = [prompt(c.agent(brief)), prompt(c.agent(brief))];
+  old(c);
+  c.stop('a1', first, PASS);
+  assert.equal(denied(c.agent(brief)), null, '还有一位没交结论，重派仍算这一轮');
 });
 
 test('收口之后拿上一轮的 P2/P3 当新范围：拦下，叫它直接改；写的是新要求就放行', t => {
@@ -145,7 +158,16 @@ test('收口之后拿上一轮的 P2/P3 当新范围：拦下，叫它直接改�
   assert.match(why || '', /P2-01、P3-02.*补改未复审/s);
   assert.ok(denied(agent('新范围：改了 PP12-P2-01\n请审查 PR #12 的改动，只读。受审提交 1234abc')), '编号带前缀的也认');
   assert.deepEqual(rows().filter(r => r.ev === 'deny').map(r => r.why), ['minor', 'minor']);
-  assert.match(prompt(agent('新范围：issue #15 加导出\n请审查 PR #12 新增的导出代码，只读。受审提交 1234abc')), /第 2 轮 #[0-9a-f]{4}〕基线/);
+  assert.match(prompt(agent('新范围：issue #15 加导出\n请审查 PR #12 新增的导出代码，只读。P2-01 已写进遗留栏。受审提交 1234abc')), /第 2 轮 #[0-9a-f]{4}〕基线/, '只看「新范围」那一行');
+});
+
+test('通过之后又改了 P1 那处、顺手带上 P2 的，照契约第 4 节重审；换另一家头一次审，也不算拿小意见再审', t => {
+  const { agent, stop } = setup(t);
+  stop('a1', prompt(agent(brief)), PASS);
+  assert.equal(denied(agent('新范围：改了 P2-01\n请 Codex 只读审查 PR #12。受审提交 1234abc', { subagent_type: 'codex:codex-rescue' })), null);
+  const again = setup(t);
+  again.stop('a1', prompt(again.agent(brief)), PASS);
+  assert.match(prompt(again.agent('新范围：通过之后又改了 P1-01 那处，还改了 P2-03\n请审查 PR #12，只读。受审提交 1234abc')), /第 2 轮 #[0-9a-f]{4}〕基线/);
 });
 
 test('还没收口时，他同意再审的原话里带着 P2 编号，照常放行', t => {
