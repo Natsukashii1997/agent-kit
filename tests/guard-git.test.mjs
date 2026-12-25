@@ -49,6 +49,32 @@ test('循环、条件、花括号里的强推 main：拦下；里面的正常推
 });
 
 // #270 审查 P1-02：条件里的 cd 不一定执行过，括号里的带不出来，不能把后面命令的目录带偏
+// 38 天真实命令里约 200 条有这几种写法，后面的命令原来一条都看不见：撇号、引号、括号把它们吞进了前一个词
+test('注释里的引号、行尾的反斜杠、$( ) 里引号中的括号，藏不住后面的强推；写在注释里的不拦（#342）', () => {
+  const push = 'git push --force origin main';
+  for (const cmd of [
+    `# don't stop\n${push}`,
+    `git status # it's fine\n${push}`,
+    `# 说明写到行尾 \\\n${push}`,
+    `cd repo && \\\n  ${push}`,
+    'git push --fo\\\nrce origin main',
+    'git push "--fo\\\nrce" origin main',
+    `n=$(grep -c 'test(' a.mjs); ${push}`,
+    `n=$(echo a | sed 's/)//'); ${push}`,
+    `n=$(printf "%s)" "$(echo ')')"); ${push}`,
+    `n=$(echo "$(sed 's/")//' a)"); ${push}`,
+    `n=$(ls # 数一数 (\n); ${push}`,
+    `sleep 1 &# it's fine\n${push}`,
+    `# 用 cat <<EOF 写\n${push}`,
+    `echo $((1<<n))\n${push}`,
+    `gh pr edit 3 --body "$(python3 -c 'print("说明 #3 改了")' | sed "s/ #3 / /")"; ${push}`,
+    `s=$(gh pr view 3 --json state,url -q '"\\(.state) \\(.url)"'); echo "$s"; ${push}`,
+  ])
+    assert.ok(denied(cmd), cmd);
+  for (const cmd of [`# 不要 ${push}`, `git status # 再 && ${push}`, `echo '# ${push}'`, "echo a#b\\ #c 'x'", `echo "$(echo ')' # ${push}\n)"`]) assert.ok(!denied(cmd), cmd);
+  assert.ok(denied(`echo a\\ #b; ${push}`), '反斜杠空格后面的 # 是词的一部分，不是注释');
+});
+
 test('条件、循环、括号、&& 串里的 cd 之后强推：两边目录都查，有一边在 main 上就拦', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-dirs-'));
   const [main, feat] = ['main', 'feat'].map(n => {

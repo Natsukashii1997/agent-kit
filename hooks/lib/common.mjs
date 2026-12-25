@@ -70,7 +70,10 @@ export function splitHeredocs(command) {
     for (const m of line.matchAll(HEREDOC)) pending.push({ end: m[2], opener: line });
     cur = [];
   }
-  if (pending.length) bodies.push({ opener: pending[0].opener, body: cur.join('\n') });
+  if (pending.length) {
+    bodies.push({ opener: pending[0].opener, body: cur.join('\n') });
+    out.push(...cur); // 等不到收尾行的，多半是注释、引号或 $((1<<n)) 里的 <<：后面照样是命令，不能当正文吞掉（#342）
+  }
   return { text: out.join('\n'), bodies };
 }
 
@@ -134,6 +137,17 @@ export function flow(command) {
   let quote = null;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
+    // 行尾的反斜杠是接着写：shell 连同换行一起去掉，单引号里除外
+    if (ch === '\\' && command[i + 1] === '\n' && quote !== "'") {
+      i++;
+      continue;
+    }
+    if (quote === '"' && ch === '$' && command[i + 1] === '(') {
+      const end = closeOf(command, i + 1); // "$( … )" 里面的引号另算，和外面这一对不相干
+      cur += command.slice(i, end + 1);
+      i = end;
+      continue;
+    }
     if (quote) {
       cur += ch;
       if (ch === '\\' && quote === '"') cur += command[++i] ?? '';
@@ -142,6 +156,10 @@ export function flow(command) {
     }
     if (ch === '\\') {
       cur += ch + (command[++i] ?? '');
+      continue;
+    }
+    if (startsComment(command, i)) {
+      while (i + 1 < command.length && command[i + 1] !== '\n') i++;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -189,8 +207,43 @@ export function flow(command) {
   return events;
 }
 
+// 注释从这里开始，到行尾都不执行。不跳过，`# don't` 的撇号会被当成引号开头，后面几行命令全被吞掉，哪个钩子都看不见（#342）。
+// 括号后面的 # 不算，zsh 的 (#i) 是通配开关；`\ #` 的空格是转义过的，# 还在词里
+const startsComment = (s, i) => s[i] === '#' && (i === 0 || (/[\s;&|]/.test(s[i - 1]) && s[i - 2] !== '\\'));
+
 // 从 open（指向 ( { 或 `）找到配对的收尾位置；找不到就到末尾。
+// 圆括号里引号中的括号不算数：$(sed 's/)//')、$(grep -c 'f(' x)。不认引号，前一种早收尾、后一种收不了尾，都会吞掉后面的命令（#342）
 export function closeOf(s, open) {
+  const end = s[open] === '(' ? closeParen(s, open) : -1;
+  return end < 0 ? closePlain(s, open) : end;
+}
+
+function closeParen(s, open) {
+  let depth = 0;
+  for (let j = open; j < s.length; j++) {
+    const ch = s[j];
+    if (ch === '\\') j++;
+    else if (ch === "'") {
+      j = s.indexOf("'", j + 1);
+      if (j < 0) return -1;
+    } else if (ch === '"') {
+      for (j++; j < s.length && s[j] !== '"'; j++) {
+        if (s[j] === '\\') j++;
+        else if (s[j] === '$' && s[j + 1] === '(') {
+          j = closeParen(s, j + 1);
+          if (j < 0) return -1;
+        }
+      }
+    } else if (startsComment(s, j)) {
+      j = s.indexOf('\n', j);
+      if (j < 0) return -1;
+    } else if (ch === '(') depth++;
+    else if (ch === ')' && --depth === 0) return j;
+  }
+  return -1;
+}
+
+function closePlain(s, open) {
   const o = s[open];
   if (o === '`') {
     const j = s.indexOf('`', open + 1);
