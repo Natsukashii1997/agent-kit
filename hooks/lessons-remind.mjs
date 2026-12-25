@@ -23,21 +23,22 @@ export const LEVELS = ['结构', '机检', '体检', '文字', '提醒'];
 const STATUSES = ['未升级', '不升级', '部分升级', '关闭', '并入'];
 
 // 没有正文的条目只剩标题一行，括号里写它现在归谁管（agent-kit#342）。编号留着：别的项目按编号引用，再犯也按编号统计。
-// 「执行前」是 lib/pitfalls.mjs 和 bash-precheck.mjs，「推送前」是 git-hooks/，其余写文件路径；tests/lesson-contract.test.mjs 核对写的那几项真的在。
+// 「执行前」是 lib/pitfalls.mjs 和 bash-precheck.mjs，「推送前」是 git-hooks/，其余写文件路径；只守住一部分的，后面写「守不到：…」。
+// tests/lesson-contract.test.mjs 核对写的那几项真的在。
 const FATES = [
-  [/^改由检查守：(.+)$/, m => ({ level: '机检', status: '已升级', guards: m[1].split('；') })],
+  [/^改由检查守：(.+?)(?:；守不到：(.+))?$/, m => ({ level: '机检', status: m[2] ? '部分升级' : '已升级', guards: m[1].split('；'), gap: m[2] ?? '' })],
   [/^删：/, () => ({ status: '关闭' })],
   [/^并入 (G-\d+)$/, m => ({ status: '并入', mergedInto: m[1] })],
 ];
 
-// 解析 LESSONS.md：每条 { id, title, line, fix（没有正文的是空串）, level: LEVELS 之一或 null, status, mergedInto, guards }
+// 解析 LESSONS.md：每条 { id, title, line, fix（没有正文的是空串）, level: LEVELS 之一或 null, status, mergedInto, guards, gap }
 export function parseLessons(text) {
   const entries = [];
   let cur = null;
   text.split(/\r?\n/).forEach((raw, i) => {
     const head = raw.match(/^## (G-\d+) (.+?)(?:（\d{4}-\d{2}-\d{2} ?([^）]*)）)?\s*$/);
     if (head) {
-      cur = { id: head[1], title: head[2].trim(), line: i + 1, fix: '', level: null, status: null, mergedInto: null, guards: [] };
+      cur = { id: head[1], title: head[2].trim(), line: i + 1, fix: '', level: null, status: null, mergedInto: null, guards: [], gap: '' };
       for (const [re, fate] of FATES) { const m = re.exec(head[3] || ''); if (m) Object.assign(cur, fate(m)); }
       entries.push(cur);
       return;

@@ -25,6 +25,7 @@ test('新写的代码碰到了就提醒，照着做的不提醒', () => {
     ['G-39', 'store.mjs', "const list = await readFile(file, 'utf8').then(JSON.parse).catch(() => []);", "const list = await readFile(file, 'utf8').then(JSON.parse);"],
     ['G-39', 'store.py', 'try:\n    data = json.loads(P.read_text())\nexcept Exception:\n    data = {}\n', 'try:\n    data = json.loads(P.read_text())\nexcept FileNotFoundError:\n    raise\n'],
     ['G-39', 'store.py', 'try:\n    with open(p) as f:\n        return json.load(f)\nexcept Exception:\n    return None\n', 'with open(p) as f:\n    return json.load(f)\n'],
+    ['G-39', 'store.py', 'try:\n    rows = (DIR / name).read_text(encoding="utf-8").splitlines()\nexcept OSError:\n    return []\n', 'rows = (DIR / name).read_text(encoding="utf-8").splitlines()\n'],
     ['G-39', 'Store.swift', '(try? JSONDecoder().decode(Settings.self, from: Data(contentsOf: url))) ?? Settings()', 'try JSONDecoder().decode(Settings.self, from: Data(contentsOf: url))'],
     ['G-39', 'store.rs', 'let s: Settings = serde_json::from_str(&text).unwrap_or_default();', 'let s: Settings = serde_json::from_str(&text)?;'],
     ['G-39', 'store.rs', 'let text = fs::read_to_string(&path).ok();', 'let text = fs::read_to_string(&path)?;'],
@@ -52,6 +53,11 @@ test('要改的文件本来就吞掉读错误、又写回同一个文件：改�
     assert.deepEqual(edit(name, load + save), ['G-39'], name);
     assert.deepEqual(edit(name, load + elsewhere), [], `${name}：写到别处`);
   }
+  for (const [name, code] of [
+    ['g.py', 'def save(f, d):\n    tmp = f.with_name("x")\n    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT, 0o600)\n    try:\n        os.write(fd, d)\n    except OSError:\n        return None\n    os.replace(tmp, f)\n'],
+    ['h.py', 'def rows(path):\n    try:\n        with path.open(encoding="utf-8") as f:\n            return list(f)\n    except OSError:\n        return []\ndef report(x):\n    OUT.write_text(x, encoding="utf-8")\n'],
+    ['i.py', 'def save(p, d):\n    try:\n        with open(p, "w") as f:\n            f.write(d)\n    except OSError:\n        pass\n'],
+  ]) assert.deepEqual(edit(name, code), [], `${name}：打开是为了写，或者 encoding 是参数名`);
   assert.deepEqual(hits('Bash', { command: 'cat a.mjs && node a.mjs' }), [], '只是看看、跑跑，不提醒');
   assert.deepEqual(hits('Bash', { command: `osascript -e 'tell application "Finder" to activate'` }), [], '自己跑一下，不是写进项目');
 });

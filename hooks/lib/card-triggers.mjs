@@ -2,14 +2,15 @@
 // 每张卡都要有会碰到的样例和盲测成绩（tests/fixtures/lesson-cards.json），tests/lesson-contract.test.mjs 核对。
 import { contents } from './writing.mjs';
 
-// 读文件出了错又当没事：JS、Python、Swift、Rust。第一组括号是读的那个路径，写在里面时才有
-const JS = String.raw`\}\s*catch\s*(?:\(\w*\))?\s*\{\s*(?:\/\/[^\n]*\s*)*(?:return\b[^\n;]{0,60};?)?\s*(?:\/\/[^\n]*\s*)*\}|\.catch\(\s*\(?\w*\)?\s*=>\s*(?:null|undefined|\[\]|''|\(?\{)`;
+// 读文件出了错又当没事：JS、Python、Swift、Rust。第一组括号是读的那个路径，写在里面时才有。
+// 重复的部分都要有唯一的断法，不然碰上一长串斜杠、一行几万字的文件会算到钩子超时，这一次的检查就全跳过了（#343 审查 P2-05）
+const JS = String.raw`\}\s*catch\s*(?:\(\w*\))?\s*\{\s*(?:\/\/[^\n]*\n\s*)*(?:return\b[^\n;]{0,60};?\s*(?:\/\/[^\n]*\n\s*)*)?\}|\.catch\(\s*\(?\w*\)?\s*=>\s*(?:null|undefined|\[\]|''|\(?\{)`;
 const PY = String.raw`except[^\n]*:\s*(?:return\b[^\n]{0,30}|pass\b|\w+\s*=\s*(?:\{\}|\[\]|None))`;
 const RS = String.raw`[^\n;]{0,120}(?:\.ok\(\)|unwrap_or)`;
 const SWALLOWS = [
   String.raw`readFile(?:Sync)?\(\s*([\w$.]+(?:\([^()\n]*\))?)?[\s\S]{0,300}?(?:${JS})`,
-  String.raw`(?<![\w.])([\w.]+)\.read_text\([\s\S]{0,300}?${PY}`,
-  String.raw`open\(\s*([\w.]+)?[^\n]*\)[\s\S]{0,300}?${PY}`,
+  String.raw`(?:(?<![\w.])([\w.]+)|\))\.read_text\([\s\S]{0,300}?${PY}`,
+  String.raw`(?<!\bos\.|\w)open\(\s*(?:([\w.]+)(?![\w.]|\s*=))?(?![^\n()]{0,60}['"][wax][bt+]*['"])[\s\S]{0,300}?${PY}`, // 为写而打开的、参数名（encoding=）不算
   String.raw`try\?\s*(?=Data\(contentsOf|JSONDecoder|PropertyListDecoder)(?:[^\n]{0,120}?contentsOf:\s*([\w.]+))?`,
   String.raw`read_to_string\(&?([\w.]+(?:\(\))?)?${RS}`,
   String.raw`from_(?:str|slice|reader)\(${RS}`,

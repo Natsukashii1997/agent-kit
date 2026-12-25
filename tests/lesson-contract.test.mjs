@@ -1,6 +1,6 @@
 // 经验卡（LESSONS.md）和它指向的检查对得上；机器判不了的卡，盲测证明有用才许留正文（agent-kit#342）
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -35,12 +35,19 @@ const KINDS = {
   执行前: [...PITFALLS.map(p => p.kind), ...[...read('hooks/bash-precheck.mjs').matchAll(/\bkind: '([\w-]+)'/g)].map(m => m[1])],
   推送前: Object.keys(RULES),
 };
-const ELSEWHERE = /^(?:digital-twin|my-skills)\//; // 别的仓库，这里核对不了
+// 别的仓库里的检查：那边的代码要写着本条编号，或者本条写明守不到什么。不在这台电脑上的（CI）核对不了，跳过
+const ELSEWHERE = /^(?:digital-twin|my-skills)\//;
+const WORK = path.resolve(execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: ROOT, encoding: 'utf8' }).trim(), '../..');
+const cites = (g, id) => !fs.existsSync(path.join(WORK, g.split('/')[0], '.git')) || spawnSync('grep', ['-rqw', id, path.join(WORK, g)]).status === 0;
 
 test('写着归检查守的，那几项检查真的在', () => {
   for (const c of cards) for (const g of c.guards) {
     const [where, kinds = ''] = g.split(' ');
-    if (!KINDS[where]) { assert.ok(ELSEWHERE.test(g) || fs.existsSync(path.join(ROOT, g)), `${c.id}：没有 ${g}`); continue; }
+    if (!KINDS[where]) {
+      if (ELSEWHERE.test(g)) assert.ok(c.gap || cites(g, c.id), `${c.id}：${g} 里没提到本条，守没守住说不准；只守一部分的写「守不到：…」`);
+      else assert.ok(fs.existsSync(path.join(ROOT, g)), `${c.id}：没有 ${g}`);
+      continue;
+    }
     for (const k of kinds.split('、')) assert.ok(KINDS[where].includes(k), `${c.id}：${where}没有「${k}」这项检查`);
   }
 });

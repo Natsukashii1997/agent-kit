@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { checkEnv, checkKill, reasonFor } from '../bash-precheck.mjs';
 import { REASON as CHROME_REASON, checkTool as checkChrome } from './formal-chrome.mjs';
-import { absolute, checkout, inside, isScratch, nearby, sources, writing } from './writing.mjs';
+import { RUNS_CODE, absolute, checkout, inOrder, inside, isScratch, nearby, sources, writing, writtenBy } from './writing.mjs';
 
 const KIT = path.join(os.homedir(), 'Documents/ChatGPT/个人/work/agent-kit');
 const HOUR = 3600;
@@ -29,7 +29,7 @@ function gitCall({ words, dir }) {
 const EVERYTHING = ['.', ':/', '*'];
 const isBroadAdd = ({ sub, args }) =>
   sub === 'add'
-    ? args.some(a => ['-A', '--all', '-u', '--update', ...EVERYTHING].includes(a)) && args.every(a => a.startsWith('-') || EVERYTHING.includes(a))
+    ? !args.some(a => a === '-n' || a === '--dry-run') && args.some(a => ['-A', '--all', '-u', '--update', ...EVERYTHING].includes(a)) && args.every(a => a.startsWith('-') || EVERYTHING.includes(a))
     : sub === 'commit' && args.some(a => a === '--all' || /^-[^-mFCct]*a/.test(a));
 
 const isBareStash = ({ sub, args: [verb, ...rest] }) => {
@@ -40,37 +40,71 @@ const isBareStash = ({ sub, args: [verb, ...rest] }) => {
   return verb === 'save' && rest.every(a => a.startsWith('-'));
 };
 
-// 「改坏、测、还原」写在一条命令里。只认三种还原：把备份拷回原处、git checkout / restore、sed 或 perl 对同一个文件再改一次。
-// 返回被改的那个文件；在副本、临时目录里改的不算
-const TESTS = /(?:^|\s)--test(?:[\s=]|$)|\btest\.sh\b|\b(?:npm|pnpm|yarn|bun|cargo|swift|go|make)\s(?:run\s)?(?:-\S+\s)*test\b|\b(?:pytest|unittest|vitest|jest|playwright test)\b/;
-function mutatedInPlace(cmds) {
-  const backup = new Map(); // 备份 → 原文件
-  const edited = new Set();
-  let changed = false;
-  let tested = false;
-  const real = f => f && !isScratch(f);
-  for (const s of cmds) {
+// 「改坏、测、还原」写在一条命令里，返回被改的那个文件；在副本、临时目录里改的不算。
+// 按先后记账：同一个文件改过、改过之后测过，才轮到还原。前面先改了别的、先跑过测试，都不影响（#343 审查 P1-02）。
+// 认四种还原：备份拷回原处；拿临时目录里的一份盖掉刚改过的；git checkout / restore；sed、perl 再改一次正好改回去
+const TESTS = /(?:^|\s)--test(?:[\s=]|$)|\btest\.sh\b|\b(?:npm|pnpm|yarn|bun|cargo|swift|go|make)\s+(?:(?:--prefix|--dir|--cwd|--filter|-C|-w|-F)\s+\S+\s+|-\S+\s+)*(?:run\s+)?(?:-\S+\s+)*test\b|\b(?:pytest|unittest|vitest|jest|playwright test)\b/;
+const SUBST = /(?:^|[^\w\\])s([|/#,@!%~:])((?:\\.|(?!\1)[^\\])*)\1((?:\\.|(?!\1)[^\\])*)\1/s;
+const plain = x => x.replace(/\\(.)/gs, '$1').replace(/^\^|\$$/g, '');
+const undoes = (e, [, , was, now] = []) => Boolean(e.sub && was) && plain(e.sub[3]).replace(plain(was), () => plain(now)) === plain(e.sub[2]);
+const isDir = p => fs.statSync(p, { throwIfNoEntry: false })?.isDirectory();
+function mutatedInPlace({ cmds, command }) {
+  const backups = new Map(); // 备份 → 原文件
+  const clean = new Map(); // 文件 → 第几步还是原样：刚备份、刚还原
+  const edits = []; // { at, file }。用完就扔的脚本改的，不知道是哪个文件，file 是 null，seen 指脚本内容在不在这条命令里
+  let testedAt = -1;
+  let at = -1;
+  const real = f => Boolean(f) && !isScratch(f) && !f.startsWith('/dev/');
+  const tried = (file, match) => real(file) && edits.some(e => e.at > (clean.get(file) ?? -1) && e.at < testedAt && match(e));
+  const backUp = (file, copy, when) => {
+    if (backups.get(copy) === file) return;
+    backups.set(copy, file);
+    clean.set(file, when);
+  };
+  for (const s of inOrder(cmds)) {
+    at += 1;
     const name = path.basename(s.words[0] ?? '');
-    const files = s.words.slice(1).filter(w => !w.startsWith('-')).map(w => absolute(w, s.dir));
-    if ((name === 'cp' || name === 'mv') && files.length === 2 && files[0] && files[1]) {
-      const [from, to] = files;
-      if (tested && real(to) && backup.get(from) === to) return to;
-      if (!tested) backup.set(to, from);
-    }
-    if (/^(?:sed|perl)$/.test(name) && s.words.some(w => /^-\w*i/.test(w))) {
-      const file = files.at(-1);
-      if (tested && edited.has(file) && real(file)) return file;
-      edited.add(file);
-      changed = true;
-    }
-    // 跟在备份后面的内联脚本（python - <<EOF、node -e）多半就是在改文件
-    if (/^(?:python[\d.]*|node|perl|ruby)$/.test(name) && !TESTS.test(s.seg)) changed = true;
-    if (changed && TESTS.test(s.seg)) tested = true;
-    const git = tested && gitCall(s);
-    if (git && ((git.sub === 'restore' && !git.args.includes('--staged')) || (git.sub === 'checkout' && git.args.includes('--')))) {
-      const file = absolute(git.args.filter(a => !a.startsWith('-') && a !== 'HEAD').at(-1) ?? '$', git.dir);
-      if (real(file)) return file;
-    }
+    const args = s.words.slice(1).filter((w, i, all) => !/^-|^\d*[<>]/.test(w) && !/^\d*[<>]{1,2}$/.test(all[i - 1] ?? ''));
+    const files = args.map(w => absolute(w, s.dir));
+    const git = gitCall(s);
+    if (/^(?:cp|mv)$/.test(name) && files.length > 1) {
+      const to = files.pop();
+      const into = files.length > 1 || args.at(-1).endsWith('/') || (to && isDir(to));
+      for (const from of files.filter(f => f && to)) {
+        const dest = into ? path.join(to, path.basename(from)) : to;
+        if (backups.get(from) === dest) {
+          if (tried(dest, e => !e.file || e.file === dest)) return dest;
+          clean.set(dest, at);
+        } else {
+          if (isScratch(from) && tried(dest, e => e.file === dest && !e.swap)) return dest;
+          backUp(from, dest, at);
+          edits.push({ at, file: dest, swap: true });
+        }
+      }
+    } else if (/^(?:g?sed|perl)$/.test(name) && s.words.some(w => /^-\w*i/.test(w))) {
+      const sub = s.words.map(w => SUBST.exec(w)).find(Boolean);
+      const kept = s.words.map(w => /^-i(\.\S+)$/.exec(w)?.[1]).find(Boolean);
+      for (const file of files.filter(Boolean)) {
+        if (tried(file, e => e.file === file && undoes(e, sub))) return file;
+        if (kept) backUp(file, `${file}${kept}`, at - 1);
+        edits.push({ at, file, sub });
+      }
+    } else if (git && /^(?:checkout|restore)$/.test(git.sub)) {
+      const cut = git.args.indexOf('--');
+      const from = cut < 0 ? [] : git.args.slice(0, cut).filter(a => !a.startsWith('-') && a !== 'HEAD');
+      const other = from.length > 0 || git.args.some(a => /^(?:-s|--source)/.test(a)); // 换成别的提交里的样子，是改，不是还原
+      const rest = command.replace(/\\\n/g, '').replace(s.seg, '');
+      for (const file of git.args.slice(cut + 1).filter(a => !/^-|^\d*[<>]/.test(a)).map(a => absolute(a, git.dir)).filter(Boolean)) {
+        if (other) edits.push({ at, file });
+        else if (git.args.includes('--staged')) continue;
+        else if (tried(file, e => (e.file ? inside(e.file, file) : (cut >= 0 || git.sub === 'restore') && (!e.seen || rest.includes(path.basename(file)))))) return file;
+        else clean.set(file, at);
+      }
+    } else if (TESTS.test(s.seg)) testedAt = at;
+    else if (RUNS_CODE.test(name)) {
+      const seen = /<</.test(s.seg) || s.words.some(w => /^-(?:c|e|-eval)?$/.test(w));
+      if (seen || (args.length && !real(files[0]))) edits.push({ at, file: null, seen });
+    } else edits.push(...writtenBy([s], []).map(file => ({ at, file })));
   }
   return null;
 }
@@ -92,7 +126,7 @@ function bootstrapTooSoon(cmds) {
 
 // 等一小时以上才往下走。只认写死的时长和时刻，算出来的（$end 之类）不认
 function waitsPastAnHour(text, now) {
-  for (const m of text.matchAll(/(?:^|[;&|(]|\bdo)\s*sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=[\s;&|)]|$)/gm)) if (Number(m[1]) * { '': 1, s: 1, m: 60, h: HOUR, d: 24 * HOUR }[m[2]] >= HOUR) return m[0];
+  for (const m of text.matchAll(/(?:^|[;&|(]|\bdo)\s*sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=[\s;&|)]|$)(?!\s*&(?!&))/gm)) if (Number(m[1]) * { '': 1, s: 1, m: 60, h: HOUR, d: 24 * HOUR }[m[2]] >= HOUR) return m[0];
   for (const m of text.matchAll(/\b(?:until|while)\s+(\[[^\n]*?\]|\(\([^\n]*?\)\)|test\s[^\n;]*);?\s*do\b/g)) {
     if (!/\bdate\b/.test(m[1])) continue;
     const stamp = /(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)/.exec(m[1]);
@@ -211,8 +245,8 @@ export const PITFALLS = [
   },
   {
     id: 'G-40', kind: 'mutate-in-place',
-    find: c => mutatedInPlace(c.cmds),
-    say: `在真源码上改坏、测、再还原，写在一条命令里：中途超时会转到后台，源码就停在改坏的状态（38 天 490 次里有 11 次）。\n怎么改：用 \`node ${KIT}/tools/mutate.mjs '<测试命令>'\`，要改坏的写成 JSON 从标准输入给它：\`[{"file":"…","from":"原文","to":"改成"}]\`。它在副本里逐条改、逐条测，报哪条没测出来，真源码不动`,
+    find: mutatedInPlace,
+    say: `在真源码上改坏（或换回旧版）、测、再还原，写在一条命令里：中途超时会转到后台，源码就停在改过的状态（38 天 490 次里有 11 次）。\n怎么改：用 \`node ${KIT}/tools/mutate.mjs '<测试命令>'\`，要改坏的写成 JSON 从标准输入给它：\`[{"file":"…","from":"原文","to":"改成"}]\`；拿旧代码跑新测试写 \`[{"files":["…"],"rev":"origin/main"}]\`。它在副本里逐条改、逐条测，报哪条没测出来，真源码不动`,
   },
   {
     id: 'G-51', kind: 'eval-in-home',

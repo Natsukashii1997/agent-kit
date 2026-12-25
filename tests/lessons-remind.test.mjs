@@ -1,6 +1,6 @@
 // 坑提醒（hooks/lessons-remind.mjs）：读卡片、送提醒、记日志。真卡片由 lesson-contract.test.mjs 查，什么时候送由 card-triggers.test.mjs 查
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +16,8 @@ test('只剩标题一行的条目：括号里读出归哪几条检查守、已�
     '- 正确做法：做对。',
   ].join('\n'));
   assert.deepEqual([guarded.title, guarded.level, guarded.status, guarded.guards, guarded.fix], ['甲', '机检', '已升级', ['执行前 a、b', 'tools/c.mjs'], '']);
+  const [part] = parseLessons('## G-05 戊（2026-12-25 改由检查守：执行前 a；git-hooks/b.mjs；守不到：丙；丁）');
+  assert.deepEqual([part.status, part.guards, part.gap], ['部分升级', ['执行前 a', 'git-hooks/b.mjs'], '丙；丁'], '只守住一部分的写明缺口');
   assert.deepEqual([removed.title, removed.status, removed.guards], ['乙（带括号）的标题', '关闭', []]);
   assert.deepEqual([merged.status, merged.mergedInto], ['并入', 'G-01']);
   assert.deepEqual([card.title, card.level, card.status, card.fix], ['丁', '提醒', '未升级', '做对。'], '有正文的就是还靠提醒的');
@@ -76,4 +78,30 @@ test('作为 hook 真跑：同一会话同一条只提醒一次，并记一行�
   fs.rmSync(path.join(tmp, 'kit/LESSONS.md'));
   assert.equal(JSON.parse(hook("pkill -f 'pnpm test'").stdout).hookSpecificOutput.permissionDecision, 'deny');
   assert.match(hook('open claude://x').stderr, /本次未提醒/);
+});
+
+// #343 审查 P2-05：catch 里一行 40 个斜杠，正则就算到钩子超时，那一次的检查全部跳过。没修好时下面这几样半分钟都算不完
+test('怪内容也算得完：一长串斜杠、没有断点的长词、几万字挤在一行、成片的空白', async () => {
+  const read = 'const load = () => { try { return JSON.parse(fs.readFileSync(p)); } catch {\n';
+  const odd = [
+    `${read}${'/'.repeat(80)}\nthrow x; } }`,
+    `${read}${'// a\n'.repeat(5000)}throw x; } }`,
+    `${read}${' '.repeat(60000)}throw x; } }`,
+    'x'.repeat(300000),
+    'a.b/'.repeat(60000),
+    `s = open(p)${'(a)'.repeat(80000)}`,
+    'open(a)'.repeat(40000),
+  ];
+  const hook = (tool_name, tool_input) => new Promise(done => {
+    const p = execFile(process.execPath, [path.resolve(import.meta.dirname, '../hooks/lessons-remind.mjs')], { timeout: 30_000, env: { ...process.env, AGENT_KIT_NO_LOG: '1' } }, e => done(e ? `${e.signal ?? e.code}` : 'ok'));
+    p.stdin.end(JSON.stringify({ session_id: 's', cwd: path.resolve(import.meta.dirname, '..'), tool_name, tool_input }));
+  });
+  for (const content of odd) {
+    const got = await Promise.all([
+      hook('Write', { file_path: path.resolve(import.meta.dirname, '../odd.js'), content }),
+      hook('Bash', { command: `cat > odd.py <<'EOF'\n${content}\nEOF\n` }),
+      hook('Bash', { command: `python3 - <<'EOF'\nopen('odd.txt', 'w')\n${content}\nEOF\n` }),
+    ]);
+    assert.deepEqual(got, ['ok', 'ok', 'ok'], content.slice(0, 90));
+  }
 });

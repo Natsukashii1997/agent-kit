@@ -16,15 +16,22 @@ export const absolute = (p, dir) => {
 // 用完就扔的地方：系统和会话的临时目录、试验目录（~/Sandbox）
 export const isScratch = p => /^\/(?:private\/)?(?:tmp|var\/folders)\//.test(p) || inside(p, path.join(os.homedir(), 'Sandbox'));
 
-// 把命令拆成一段段，跟着 cd 换目录，前面赋过的值代进变量。返回 [{ words, raw, seg, dir }]：
-// words 去掉了开头的赋值和 sudo 之类的包装，raw 没去；dir 推不出来是 null
+// 把命令拆成一段段，跟着 cd 换目录，前面赋过的值代进变量。返回 [{ words, raw, seg, dir, fn }]：
+// words 去掉了开头的赋值和 sudo 之类的包装，raw 没去；dir 推不出来是 null；fn 是写在哪个 shell 函数里，不在函数里是 null
 export function steps(command, cwd) {
-  const vars = new Map([['HOME', os.homedir()], ['PWD', cwd]]);
-  const fill = w => w.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (all, a, b) => vars.get(a ?? b) ?? all);
+  let vars = new Map([['HOME', os.homedir()], ['PWD', cwd], ['TMPDIR', os.tmpdir()]]);
+  const fill = w => w.replace(/\$\{([A-Za-z_]\w*)(?::-[^{}$`]*)?\}|\$([A-Za-z_]\w*)/g, (all, a, b) => vars.get(a ?? b) ?? all);
   let dir = cwd ?? null;
   const out = [];
-  for (const { type, seg } of flow(stripHeredocBodies(command))) {
-    if (type !== 'cmd') continue;
+  const outer = []; // 括号里换的目录、赋的变量，出了括号就不算数
+  const fns = []; // 一层花括号一个：函数体记名字，别的花括号跟外面一样
+  const events = flow(stripHeredocBodies(command));
+  events.forEach(({ type, kind, seg }, i) => {
+    if (kind === '(' && type === 'open') outer.push([dir, new Map(vars)]);
+    if (kind === '(' && type === 'close') [dir, vars] = outer.pop();
+    if (kind === '{' && type === 'open') fns.push(defines(events, i) ?? fns.at(-1) ?? null);
+    if (kind === '{' && type === 'close') fns.pop();
+    if (type !== 'cmd') return;
     const raw = stripControl(tokenize(seg)).map(fill);
     for (const w of raw[0] === 'export' ? raw.slice(1) : raw) {
       const m = /^([A-Za-z_]\w*)=(.*)$/s.exec(w);
@@ -33,9 +40,30 @@ export function steps(command, cwd) {
     }
     const words = stripWrappers([...raw]);
     if (words[0] === 'cd') vars.set('PWD', (dir = absolute(words[1] ?? '~', dir)) ?? undefined);
-    out.push({ words, raw, seg, dir });
-  }
+    out.push({ words, raw, seg, dir, fn: fns.at(-1) ?? null });
+  });
   return out;
+}
+
+// 第 i 个事件的花括号是不是函数体：前面是 `名字 ( )` 或 `function 名字`。是就返回名字
+function defines(events, i) {
+  const [name, open, close] = events.slice(Math.max(i - 3, 0), i);
+  if (i >= 3 && name.type === 'cmd' && open.kind === '(' && open.type === 'open' && close.kind === '(' && close.type === 'close') return name.seg.split(/\s+/).at(-1);
+  return /^function\s+(\S+)$/.exec(events[i - 1]?.seg ?? '')?.[1];
+}
+
+// 按真正执行的先后排：函数体排到调用它的地方，$1 换成调用时给的参数；没调用过的不算
+export function inOrder(cmds) {
+  const bodies = new Map();
+  for (const s of cmds) if (s.fn) bodies.set(s.fn, [...(bodies.get(s.fn) ?? []), s]);
+  let room = 2000; // 函数套函数会越展越多，展到这么多就不再展
+  const call = (s, depth) => {
+    const body = depth < 4 && bodies.get(s.words[0]);
+    if (!body || (room -= body.length) < 0) return [s];
+    const given = w => w.replace(/\$\{?([1-9])\}?/g, (all, n) => s.words[n] ?? all);
+    return [s, ...body.flatMap(b => call({ ...b, words: b.words.map(given) }, depth + 1))];
+  };
+  return cmds.filter(s => !s.fn).flatMap(s => call(s, 0));
 }
 
 // dir 所在的检出：{ root, worktree, shared }。worktree 的 .git 是个文件；shared 指同一个仓库还有别的检出。
@@ -66,7 +94,7 @@ export const contents = files =>
   });
 
 // 要看的东西可能在文件里别处：这次改的、代码里提到的源文件，读出来一起看
-const SOURCE = /[^\s"'`()=,;<>]+\.(?:swift|rs|[cm]?[jt]sx?|py|sh)\b/g;
+const SOURCE = /(?<![^\s"'`()=,;<>])[^\s"'`()=,;<>]+\.(?:swift|rs|[cm]?[jt]sx?|py|sh)\b/g;
 export const sources = c => [c.file, ...(c.code.match(SOURCE) ?? [])].filter(Boolean);
 export const nearby = c => contents([...new Set(sources(c))].map(f => absolute(f, c.input.cwd)).filter(Boolean)).join('\n');
 
@@ -102,10 +130,10 @@ export function writing(input) {
 const nearest = dir => (fs.existsSync(dir) || dir === path.dirname(dir) ? dir : nearest(path.dirname(dir)));
 
 // 命令要写哪些文件：重定向和 tee 写到的、sed -i 和 perl -i 改的，内联脚本里点了名、又有写文件动作的
-const RUNS_CODE = /^(?:python[\d.]*|node|ruby|perl)$/;
+export const RUNS_CODE = /^(?:python[\d.]*|node|ruby|perl)$/;
 const inlineArg = ({ words }) => (RUNS_CODE.test(path.basename(words[0] ?? '')) ? words.filter((_, i) => /^-(?:c|e|p|-eval)$/.test(words[i - 1] ?? '')) : []);
 const WRITES = /open\([^\n)]*,\s*['"][wa]|\bwrite_text\(|\bwriteFile(?:Sync)?\(/;
-function writtenBy(cmds, inline) {
+export function writtenBy(cmds, inline) {
   const named = inline.filter(b => WRITES.test(b)).flatMap(code => sources({ code }));
   return cmds.flatMap(({ words, dir }) => {
     const name = path.basename(words[0] ?? ''), rest = words.slice(1).filter(w => !w.startsWith('-'));
