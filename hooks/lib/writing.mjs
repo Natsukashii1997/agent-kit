@@ -70,14 +70,15 @@ const SOURCE = /[^\s"'`()=,;<>]+\.(?:swift|rs|[cm]?[jt]sx?|py|sh)\b/g;
 export const sources = c => [c.file, ...(c.code.match(SOURCE) ?? [])].filter(Boolean);
 export const nearby = c => contents([...new Set(sources(c))].map(f => absolute(f, c.input.cwd)).filter(Boolean)).join('\n');
 
+const PATCH = /^\*\*\* Begin Patch/m;
+const strings = x => [x].flat().filter(s => typeof s === 'string');
+
 // 返回：
 //   command 命令原文；cmds 拆成一段段的命令；script 命令加上写进 shell 脚本的内容
 //   code    正在写或正在跑的代码：命令、内联脚本、写进文件的内容，文档不算
 //   file    改文件的工具正在改的那个文件
 //   files   这次要写的项目文件（在某个 git 检出里的，绝对路径，文档不算）；临时脚本不在里面
 //   added   写进这些文件的内容
-const PATCH = /^\*\*\* Begin Patch/m;
-const strings = x => [x].flat().filter(s => typeof s === 'string');
 export function writing(input) {
   const ti = input?.tool_input ?? {};
   // Codex 的补丁放在 command、input 还是 patch 里，各版本不一样；也有写成 shell 命令的。命令也可能是一串参数
