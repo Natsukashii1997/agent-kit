@@ -200,13 +200,9 @@
 
 ## G-15 Safari「添加到程序坞」网页应用：改包内文件再重签就打不开；打开时用磁盘里的旧首页，发布后黑屏（2026-10-28 新增，2026-11-20 并入 G-16）
 
-- 现象：想换 macOS 程序坞里某个网页应用的图标，替换 `~/Applications/<名字>.app/Contents/Resources/ApplicationIcon.icns` 后用 `codesign --force --sign -` 重签，`codesign --verify --strict` 也通过，但点开弹「你不能打开应用程序……因为它可能已损坏或不完整」。（全文见归档）
+- 现象：替换程序坞网页应用包内的 `ApplicationIcon.icns` 后重签，`codesign --verify --strict` 通过，点开却弹「你不能打开应用程序……」。（全文见归档）
 - 根因：两层。（全文见归档）
-- 正确做法：
-  - 不改包内文件，也不重签。换图标用「自定义图标」：Finder 显示简介里贴图，或 `NSWorkspace setIcon:forFile:options:`。签名 CDHash 不变，应用照常打开；撤销时在显示简介里选中图标按删除键。
-  - 自定义图标会原样显示、系统不再切圆角，要先做成和系统图标一样的版式：1024 画布、824 圆角方形居中、外围留边加阴影，可以直接拿原图标的 alpha 当遮罩。
-  - 要彻底换，就改网站清单里的图标并发布，再在 Safari 里删掉旧应用、重新「添加到程序坞」（这个网页应用自己的登录状态和本地存储可能要重来）。
-  - 动包之前先整份 `ditto` 备份；改完必须实际打开一次，`codesign --verify` 通过不代表能启动。
+- 正确做法：不改包内文件，也不重签。换图标用 Finder 显示简介贴图或 `NSWorkspace setIcon:forFile:options:`，改完实际打开一次。（全文见归档）
 - 来源：personal-ai-workbench 2026-10-28（证据见归档）
 - 并入的 G-16「Safari「添加到程序坞」网页应用打开时用磁盘里的旧首页：发布换了哈希就黑屏，刷新才好」（2026-10-28 新增）：
   - 现象：打开程序坞里的网页应用是一片空白（只有背景色），按 ⌘R 就正常。（全文见归档）
@@ -707,3 +703,13 @@
 - 出现过的项目：postpane（2 次）。
 - 升级：〔提醒〕未升级：只有关键词提醒；postpane 的 `chromium.test.mjs` 只管本项目。
 - 触发：`/(globalThis|window)\.chrome\s*=/`、`/const chrome\s*=\s*\{/`、`/--load-extension/`
+
+## G-55 脚本在后台启动用户日常用的 Chrome，用户点图标时弹「已不能再打开」（2026-12-25 新增）
+
+- 现象：脚本用 `/Applications/Google Chrome.app` 加 `--headless` 截图；用户这时点 Chrome，弹窗打不开。
+- 根因：macOS 把后台实例也登记成 Chrome，打开请求发给了正在退出的它。
+- 正确做法：用 Playwright 的 `chrome-headless-shell`，或不带 channel 的 `chromium.launch()`；找不到就报安装命令，不退回正式版。见 niuma-home `scripts/headless-shell.mjs`。
+- 来源：niuma-home#138（证据见归档）
+- 出现过的项目：niuma-home、my-skills、carvomoto、personal-ai-os。
+- 升级：〔机检〕部分升级（2026-12-25，#340）：`hooks/lib/formal-chrome.mjs` 在写文件、执行命令（lessons-remind）和推送前（check-rules 的 chrome 规则）拦；缺口：Antigravity 不跑这些钩子，已有脚本内部启动的看不到。
+- 触发：`Google Chrome.app/Contents/MacOS`

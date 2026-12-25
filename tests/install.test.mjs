@@ -168,7 +168,7 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   const runtimeAfter = path.join(state, 'runtime');
   assert.deepEqual(fs.readdirSync(runtimeAfter).sort(), ['git-hooks', 'hooks']);
   assert.deepEqual(fs.readdirSync(path.join(runtimeAfter, 'hooks')), ['lib']);
-  assert.deepEqual(fs.readdirSync(path.join(runtimeAfter, 'hooks', 'lib')), ['common.mjs']);
+  assert.deepEqual(fs.readdirSync(path.join(runtimeAfter, 'hooks', 'lib')), ['common.mjs', 'formal-chrome.mjs']);
   const load = spawnSync(process.execPath, ['--input-type=module', '-e',
     "await import('./git-hooks/pre-push.mjs'); await import('./git-hooks/commit-msg.mjs')"],
     { cwd: runtimeAfter, encoding: 'utf8' });
@@ -295,7 +295,7 @@ test('没有 Python 3 固定入口：卸载照样完成并删干净，安装照�
   const runtime = path.join(state, 'runtime');
   assert.deepEqual(fs.readdirSync(runtime).sort(), ['git-hooks', 'hooks'], '运行目录只留 git 钩子和它依赖的共用模块');
   assert.deepEqual(fs.readdirSync(path.join(runtime, 'hooks')), ['lib']);
-  assert.deepEqual(fs.readdirSync(path.join(runtime, 'hooks', 'lib')), ['common.mjs']);
+  assert.deepEqual(fs.readdirSync(path.join(runtime, 'hooks', 'lib')), ['common.mjs', 'formal-chrome.mjs']);
 });
 
 test('isOurHook 按规范化后的脚本位置识别，不认别处同名脚本', () => {

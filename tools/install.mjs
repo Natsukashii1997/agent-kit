@@ -523,7 +523,7 @@ export function releaseInstallLock(sd, token, name = 'install.lock') {
   if (mine) fs.rmSync(lock, { recursive: true, force: true });
 }
 
-// pre-push → change-guard → hooks/lib/common.mjs。保留整条导入链。
+// pre-push → change-guard、check-rules → hooks/lib/ 的 common.mjs、formal-chrome.mjs。保留整条导入链。
 function runtimeCleanupPlan(runtime) {
   const current = fs.lstatSync(runtime, { throwIfNoEntry: false });
   if (!current) return [];
@@ -539,7 +539,7 @@ function runtimeCleanupPlan(runtime) {
     if (!fs.lstatSync(dir).isDirectory()) throw Error('运行目录不完整，未清理');
   }
   if (!fs.lstatSync(path.join(lib, 'common.mjs')).isFile()) throw Error('Git 共用模块异常，未清理');
-  return [[lib, ['common.mjs']], [hooks, ['lib']], [root, ['git-hooks', 'hooks']]];
+  return [[lib, ['common.mjs', 'formal-chrome.mjs']], [hooks, ['lib']], [root, ['git-hooks', 'hooks']]];
 }
 
 export function removeRuntimeKeepGitHooks(runtime) {
@@ -719,7 +719,7 @@ function install(argv, home, env) {
     if (!doClaude || !doCodex) plan.push(`只卸了一边，${runtime} 保留给另一边用。`);
     else {
       removeRuntimeKeepGitHooks(runtime);
-      plan.push(`保留 ${path.join(runtime, 'git-hooks')} 和 hooks/lib/common.mjs。仓库的转发入口仍依赖它们。`);
+      plan.push(`保留 ${path.join(runtime, 'git-hooks')} 和 hooks/lib/ 的 common.mjs、formal-chrome.mjs。仓库的转发入口仍依赖它们。`);
     }
     if (nextManifest.claude) fs.writeFileSync(manifestFile, `${JSON.stringify(nextManifest, null, 2)}\n`);
     else fs.rmSync(manifestFile, { force: true });

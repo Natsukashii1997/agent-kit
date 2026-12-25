@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // 第 2 件：LESSONS 按关键词提醒（命令执行前、改文件前的 hook，Claude Code 与 Codex 共用）。
 // 读 agent-kit/LESSONS.md 里每条 G-xx 的「触发」行（可限定「改文件」「主目录」），命令或要写的内容里出现触发词时，
-// 把这几条坑的标题和正确做法的第一句提示给模型。只提醒，从不拦截；同一会话同一条只提醒一次。
+// 把这几条坑的标题和正确做法的第一句提示给模型；同一会话同一条只提醒一次。
+// 提醒从不拦截。唯一会拦的是 G-55（后台启动正式版 Chrome，lib/formal-chrome.mjs）：放在这里是因为只有这个钩子在两家的写文件和执行命令时都会跑。
 // 每次命中都追加一行到状态目录的 lessons-hits.jsonl，供每周整理统计「哪条坑被碰到了几次」。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntry, parseJson, readStdin, stateDir } from './lib/common.mjs';
+import { REASON, checkTool } from './lib/formal-chrome.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const LESSONS_FILE = path.resolve(HERE, '..', 'LESSONS.md');
@@ -195,6 +197,15 @@ function logHits(input, found, reminded) {
 
 export function run(input, lessonsText) {
   const found = findHits(parseLessons(lessonsText), input);
+  const chrome = checkTool(input);
+  if (chrome) {
+    try {
+      logHits(input, found, []);
+    } catch {}
+    return JSON.stringify({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `agent-kit 已拦下：\`${chrome.trim().slice(0, 160)}\`。${REASON}` },
+    });
+  }
   if (!found.length) return '';
   const fresh = filterUnseen(input.session_id, found.map(h => h.entry));
   try {
