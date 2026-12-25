@@ -12,6 +12,8 @@
 //   --timeout <秒>：每跑一次测试最多等多久，默认 300；到点没跑完按「测出来了」算
 //   --no-sandbox：平时跑得过、套上沙箱就红的测试才用，前提是看过它不会装东西、写家目录、动正式服务
 //
+// 沙箱防的是失手，不防存心绕：测试自己再调一次 sandbox-exec 就跑到外面去了（swift 要用，只能放行），ps 也在外面跑。
+//
 // 先跑一遍没改过的，不是绿的就停。from 要在文件里正好出现一次，没找到、有好几处都报错，不会拿没改成的当「没测出来」。
 // 全部测出来退出码 0；有没测出来的 1；用法不对、没改之前就跑不过的 2。
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -50,6 +52,7 @@ export function copyRepo(root, to) {
 
 // 连它起的子进程一起停。只停最外面那个，测试和它开的浏览器就成了没人管的进程，接着跑
 function stopTree(pid) {
+  if (!pid) return; // 没起来的没有进程号，拿它去配父进程会配上全机的进程
   const rows = spawnSync('ps', ['-Ao', 'pid=,ppid='], { encoding: 'utf8' }).stdout?.split('\n').map(l => l.trim().split(/\s+/).map(Number)) ?? [];
   const all = [pid];
   for (const p of all) all.push(...rows.filter(([, parent]) => parent === p).map(([id]) => id));

@@ -620,9 +620,9 @@ function codeWith(git, args) {
 
 // 一行就认得出来的坑（line-rules.mjs）；特别长的行是压缩过的产物，不看
 function checkLines(root, hit, git, base, config, on) {
-  addedWithSource(root, git, base, config, f => LINE_RULES.some(r => r.files.test(f)), (file, line, text, src) => {
+  addedWithSource(root, git, base, config, f => LINE_RULES.some(r => r.files.test(f)), (file, line, text, src, before) => {
     if (text.length > 3000) return;
-    const ctx = { file, src, has: (re, want = () => true) => codeWith(git, ['-E', '-e', re]).some(f => f !== file && want(f)) };
+    const ctx = { file, src, before, has: (re, want = () => true) => codeWith(git, ['-E', '-e', re]).some(f => f !== file && want(f)) };
     for (const r of brokenBy(text, ctx, on)) hit(path.join(root, file), line, r.kind, text);
   });
 }
@@ -673,9 +673,11 @@ function addedWithSource(root, git, base, { skipDirs }, want, check) {
   });
   for (const [file, lines] of added) {
     const at = path.join(root, file);
-    let source = lines.map(l => l.text).join('\n');
-    try { if (fs.lstatSync(at).isFile()) source += `\n${fs.readFileSync(at, 'utf8')}`; } catch { /* 只凭新加的行判断 */ }
-    for (const { line, text } of lines) check(file, line, text, source);
+    let now = '';
+    try { if (fs.lstatSync(at).isFile()) now = fs.readFileSync(at, 'utf8'); } catch { /* 只凭新加的行判断 */ }
+    const source = `${lines.map(l => l.text).join('\n')}\n${now}`;
+    const all = now.split('\n');
+    for (const { line, text } of lines) check(file, line, text, source, all[line - 2] ?? '');
   }
 }
 

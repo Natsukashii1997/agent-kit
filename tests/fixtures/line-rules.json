@@ -20,7 +20,11 @@
       { "line": "r, calls = self.run_turn([self.dispatch_event(tid)], FAKE_MODE=\"sleep\", DT_WORKTREE_BUDGET=\"5\")", "file": "tests/test_slow.py" },
       { "line": "        began.elapsed() < Duration::from_millis(300),", "file": "src/crates/messaging/src/tests.rs" },
       { "line": "    assert!(began.elapsed() < Duration::from_secs(5));", "file": "src/windows/tests.rs" },
-      { "line": "        #expect(Date().timeIntervalSince(start) < 4)", "file": "tests/DiskSlimCoreTests/LoginShellTests.swift" }
+      { "line": "        #expect(Date().timeIntervalSince(start) < 4)", "file": "tests/DiskSlimCoreTests/LoginShellTests.swift" },
+      "expect(Date.now() - t0).toBeLessThan(2000);",
+      { "line": "    assert time.monotonic() - t < 15", "file": "tests/test_slow.py" },
+      { "line": "    assert!(began.elapsed().as_secs() < 5);", "file": "src/windows/tests.rs" },
+      { "line": "X_READ_TIMEOUT=2 node a.mjs", "file": "tests/run.sh" }
     ],
     "ok": [
       "assert.deepEqual(order, ['报错', '计时到点']);",
@@ -37,7 +41,13 @@
       { "line": "self.assertLess(f.stat().st_mtime, time.time() - 600)", "file": "tests/test_slow.py" },
       { "line": "        while began.elapsed() < Duration::from_secs(5) {", "file": "src/crates/messaging/src/tests.rs" },
       { "line": "        server.set_timeout(Duration::from_secs(3));", "file": "src/crates/platform/src/delivery/tests.rs" },
-      { "line": "                .is_some_and(|at| at.elapsed() < Duration::from_secs(5))", "file": "src/crates/platform/src/service.rs" }
+      { "line": "                .is_some_and(|at| at.elapsed() < Duration::from_secs(5))", "file": "src/crates/platform/src/service.rs" },
+      "const E2E_TIMEOUT = 5 * 60 * 1000;",
+      "const RETRY_BUDGET = 3;",
+      "if (Date.now() - t0 < 500) return retry();",
+      { "line": "        } while Date().timeIntervalSince(start) < 5", "file": "tests/DiskSlimCoreTests/LoginShellTests.swift" },
+      { "line": "        if began.elapsed() < Duration::from_millis(300) { continue; }", "file": "src/crates/messaging/src/tests.rs" },
+      { "line": "EXIT_TIMEOUT = 4", "file": "tests/test_slow.py" }
     ]
   },
   "enoent": {

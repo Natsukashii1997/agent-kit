@@ -127,7 +127,7 @@ function bootstrapTooSoon(cmds) {
 
 // 等一小时以上才往下走。只认写死的时长和时刻，算出来的（$end 之类）不认
 function waitsPastAnHour(text, now) {
-  for (const m of text.matchAll(/(?:^|[;&|(]|\bdo)\s*sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=[\s;&|)]|$)(?!\s*&(?!&))/gm)) if (Number(m[1]) * { '': 1, s: 1, m: 60, h: HOUR, d: 24 * HOUR }[m[2]] >= HOUR) return m[0];
+  for (const m of text.matchAll(/(?:^|[;&|(]|\bdo)[ \t]*sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=[\s;&|)]|$)(?!\s*&(?!&))/gm)) if (Number(m[1]) * { '': 1, s: 1, m: 60, h: HOUR, d: 24 * HOUR }[m[2]] >= HOUR) return m[0];
   for (const m of text.matchAll(/\b(?:until|while)\s+(\[[^\n]*?\]|\(\([^\n]*?\)\)|test\s[^\n;]*);?\s*do\b/g)) {
     if (!/\bdate\b/.test(m[1])) continue;
     const stamp = /(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)/.exec(m[1]);
@@ -198,6 +198,15 @@ function observerChangesPage(c) {
 const gitHit = (cmds, bad, where) => cmds.find(s => { const g = gitCall(s); return g && bad(g) && where(checkout(g.dir)); })?.seg;
 const onClaude = input => /\/\.claude\//.test(input.transcript_path ?? '');
 
+// 拿编出来的模型名跑 hermes、写进它的配置。自己起了 HERMES_HOME 的是另一套身份，记不到真凭证上，不算
+const MADE_UP = /(?:^|[-_./:])(?:fake|bogus|dummy|invalid|missing|no-?such|not-?exist\w*|non-?exist\w*|does-?not-?exist)(?=$|[-_./:\d])|不存在|假模型/i;
+const modelsNamed = ({ words }) => {
+  const set = words.indexOf('set');
+  return [...words.flatMap((w, i) => (/^(?:-m|--model)$/.test(w) ? [words[i + 1]] : /^--model=/.test(w) ? [w.slice(8)] : [])), ...(words[set - 1] === 'config' && /model/.test(words[set + 1] ?? '') ? [words[set + 2]] : [])];
+};
+const triesFakeModel = cmds =>
+  !cmds.some(s => s.raw.some(w => w.startsWith('HERMES_HOME='))) && cmds.find(s => path.basename(s.words[0] ?? '') === 'hermes' && modelsNamed(s).some(m => MADE_UP.test(m ?? '')))?.seg;
+
 // find(c) 命中时返回出问题的那段文字。c 是 { input, command: 命令原文, script: 命令加上写进 shell 脚本的内容, code: 正在写的代码（命令、内联脚本、写进文件的内容，文档不算）, file: 正在改的文件, cmds: steps() 的结果, now }
 export const PITFALLS = [
   {
@@ -248,6 +257,11 @@ export const PITFALLS = [
     id: 'G-40', kind: 'mutate-in-place',
     find: mutatedInPlace,
     say: `在真源码上改坏（或换回旧版）、测、再还原，写在一条命令里：中途超时会转到后台，源码就停在改过的状态（38 天 490 次里有 11 次）。\n怎么改：用 \`node ${KIT}/tools/mutate.mjs '<测试命令>'\`，要改坏的写成 JSON 从标准输入给它：\`[{"file":"…","from":"原文","to":"改成"}]\`；拿旧代码跑新测试写 \`[{"files":["…"],"rev":"origin/main"}]\`。它在副本里逐条改、逐条测，报哪条没测出来，真源码不动`,
+  },
+  {
+    id: 'G-13', kind: 'fake-model',
+    find: c => triesFakeModel(c.cmds),
+    say: 'Hermes 会把「没有这个模型」记在真凭证上，一记一年：主对话照常，标题生成、上下文压缩从此全走备用（2026-10-26 一天多没人发现）。\n怎么改：让主模型连不上就行，只对这一条命令生效，`HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 NO_PROXY=127.0.0.1,<备用模型的域名> no_proxy=<同上> hermes -z "…"`；非要用假名字，先 `HERMES_HOME=<空目录>` 换一套身份。试完分别核对主对话和辅助任务都回到主模型',
   },
   {
     id: 'G-51', kind: 'eval-in-home',
