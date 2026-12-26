@@ -77,6 +77,23 @@
     "bad": ["WHEN=\"<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>\"", { "line": "    \"RunAtLoad\": True, \"KeepAlive\": True,", "file": "ops/service.py" }],
     "ok": ["WHEN=\"<key>KeepAlive</key><true/><key>ProcessType</key><string>Background</string>\""]
   },
+  "launchdapp": {
+    "from": "postpane L-129：scripts/self-check-agent.sh，2026-12-23 至 12-26 换了 9 次新包，9 次都弹「意外退出」",
+    "file": "scripts/agent.sh",
+    "bad": [
+      { "line": "  <array><string>${app}</string><string>--self-check</string></array>", "src": "app=\"/Applications/PostPane.app/Contents/MacOS/PostPane\"\n[ -x \"${app}\" ] || exit 1\n  <key>ProgramArguments</key>\n" },
+      { "line": "    <string>$APP/Contents/MacOS/Server</string>", "src": "  <key>Label</key><string>$LABEL</string>\n  <key>ProgramArguments</key>\n  <array>\n" },
+      { "line": "  <key>ProgramArguments</key><array><string>${xml(app)}</string></array>", "file": "ops/install.mjs", "src": "const app = join(home, 'Applications/Demo.app/Contents/MacOS/Demo');\n" },
+      { "line": "  <key>Program</key><string>/Applications/Demo.app/Contents/MacOS/Demo</string>", "file": "ops/demo.plist" }
+    ],
+    "ok": [
+      { "line": "  <array><string>/usr/bin/env</string><string>${app}</string><string>--self-check</string></array>", "src": "app=\"/Applications/PostPane.app/Contents/MacOS/PostPane\"\n  <key>ProgramArguments</key>\n" },
+      { "line": "  <array><string>/bin/sh</string><string>-c</string><string>exec $bin</string></array>", "src": "bin=\"$APP/Contents/MacOS/Server\"\n  <key>ProgramArguments</key>\n" },
+      { "line": "  <array><string>$NODE</string><string>server.mjs</string></array>", "src": "NODE=\"$(command -v node)\"\n  <key>ProgramArguments</key>\n" },
+      { "line": "    <string>$APP/Contents/MacOS/Server</string> <!-- G-56：每次发布都重装这个任务 -->", "src": "  <key>ProgramArguments</key>\n  <array>\n" },
+      { "line": "<key>ProgramArguments</key><array><string>/Applications/Demo.app/Contents/MacOS/Demo</string></array>", "file": "tests/agent.test.mjs" }
+    ]
+  },
   "profiledir": {
     "from": "personal-ai-os 截图脚本：两天 424 个目录、14.8 GB",
     "file": "scripts/shot.mjs",

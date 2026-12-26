@@ -30,6 +30,16 @@ const WAITS = /^\s*(?:\}\s*)?(?:else\s+)?(?:while|if|until|guard)\b|\bwhile\s*\(
 const LIMIT = String.raw`_(?:BUDGET|TIMEOUT|DEADLINE)(?:_S(?:EC(?:OND)?S?)?)?`;
 const SHORT_BUDGET = new RegExp(String.raw`${LIMIT}(?:["']?\s*[:=]\s*(["'])[1-9](?:\.\d+)?\1|=[1-9](?:\.\d+)?(?=\s|$))|\benv\s*[:=]\s*\{.*${LIMIT}["']?\s*:\s*[1-9](?:\.\d+)?(?=\s*[,}])`);
 
+// 会写 launchd 任务的文件
+const LAUNCHD = /\.(?:plist|sh|py|[cm]?[jt]s|swift)$/;
+// launchd 起的第一个程序：ProgramArguments 的第一项，或者 Program
+const FIRST_PROGRAM = /<key>Program(?:Arguments<\/key>\s*<array>|<\/key>)\s*<string>([^<\n]*)<\/string>/g;
+// 是不是应用包里的程序：路径直接写着，或者写成变量（可以套一层转义函数）、同一个文件里给它赋的值是
+const inBundle = (program, src) => {
+  const name = program.startsWith('/') ? null : /^\W*(?:\w+\()?([A-Za-z_]\w*)/.exec(program)?.[1];
+  return /\/Contents\/MacOS\//.test(program) || Boolean(name) && new RegExp(`\\b${name}\\s*=.*/Contents/MacOS/`).test(src);
+};
+
 // 每项 { kind, id, files, test(line, ctx), say }，exempt 是另外认的行内说明。ctx = { file, src: 这个文件现在的全文, before: 上一行, has(正则文本, 看哪些文件): 仓库别的代码文件里有没有 }
 export const LINE_RULES = [
   {
@@ -63,9 +73,14 @@ export const LINE_RULES = [
     say: '整包引入的西文字体自带一套窄版全角标点，会盖掉中文字体的「，。」（全局坑 G-44）。引它的 latin 子集，或自己写 `@font-face` 并限定 `unicode-range`',
   },
   {
-    kind: 'keepalive', id: 'G-50', files: /\.(?:plist|sh|py|[cm]?[jt]s|swift)$/,
+    kind: 'keepalive', id: 'G-50', files: LAUNCHD,
     test: (line, ctx) => /<key>KeepAlive<\/key>\s*<(?:true|dict)|["']KeepAlive["']\s*:\s*(?:True|true|\{)/.test(line) && !TEST.test(ctx.file) && !/ProcessType/.test(ctx.src),
     say: '常驻服务没写 `ProcessType`，launchd 会限它的 CPU 和磁盘，机器一忙就超时（全局坑 G-50）。有人等着它响应的写 `Interactive`，后台跑的写 `Background`',
+  },
+  {
+    kind: 'launchdapp', id: 'G-56', files: LAUNCHD,
+    test: (line, ctx) => /<string>/.test(line) && !TEST.test(ctx.file) && [...ctx.src.matchAll(FIRST_PROGRAM)].some(m => line.includes(m[0].split('\n').at(-1).trim()) && inBundle(m[1], ctx.src)),
+    say: 'launchd 直接起应用包里的程序：登录后它给起的程序记一条启动规则，自签的只能按哈希记，应用换一次新版就对不上，第一次启动被系统结束，屏幕上弹「意外退出」（全局坑 G-56）。第一项写 `/usr/bin/env`，应用的路径放第二项；有开发者签名的、每次换新版都重装任务的不受影响',
   },
   {
     kind: 'profiledir', id: 'G-52', files: CODE,
