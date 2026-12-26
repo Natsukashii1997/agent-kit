@@ -40,7 +40,7 @@ test('合并 hook：保留别人的 hook，重复安装不会叠加', () => {
   assert.equal(once.model, 'x');
   assert.deepEqual(once.hooks.Stop, start.hooks.Stop);
   assert.deepEqual(once.hooks.PreToolUse.slice(0, 2), [theirs, empty], '别人空着的组也不动');
-  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(h => isOurHook(h))).length, 5, 'guard-git、lessons-remind、bash-precheck、review-gate、pr-gate');
+  assert.equal(once.hooks.PreToolUse.filter(g => g.hooks.some(h => isOurHook(h))).length, 6, 'guard-git、lessons-remind、bash-precheck、review-gate、pr-gate、skill-gate');
   assert.equal(mergeHooks(start, ourHookGroups('codex', '/n')).hooks.PreToolUse.filter(g => g.hooks.some(h => isOurHook(h))).length, 2, 'Codex 没有 bash-precheck');
   const removed = mergeHooks(once, [], { remove: true });
   assert.deepEqual(removed, start);
@@ -93,7 +93,7 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.deepEqual(after.permissions.ask, ['Bash(git reset --hard *)'], '#27 起不加先问规则，原有的不动');
   assert.ok(after.permissions.deny.includes('Bash(git push --force * main)'));
   const counts = Object.fromEntries(Object.entries(after.hooks).map(([event, groups]) => [event, groups.length]));
-  assert.deepEqual(counts, { PreToolUse: 7, PostToolUse: 4, SessionStart: 2, UserPromptSubmit: 2, UserPromptExpansion: 1, SubagentStop: 1, Stop: 2 }, '只挂这几处（#314），领航员占 8 处（#315），审查闸和 PR 正文检查占 4 处（#326）');
+  assert.deepEqual(counts, { PreToolUse: 8, PostToolUse: 4, SessionStart: 2, UserPromptSubmit: 2, UserPromptExpansion: 1, SubagentStop: 1, Stop: 2 }, '只挂这几处（#314），领航员占 8 处（#315），审查闸和 PR 正文检查占 4 处（#326），skill 的闸占 1 处（#354）');
   for (const f of RETIRED_HOOKS) assert.ok(!JSON.stringify(after.hooks).includes(path.basename(f)), `${f} 不再挂`);
   assert.equal(after.hooks.PreToolUse[2].matcher, 'Bash');
   assert.ok(after.hooks.PreToolUse[2].hooks[0].command.endsWith('bash-precheck.mjs"'));
@@ -111,7 +111,7 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   assert.ok(!fs.existsSync(path.join(state, 'runtime', 'hooks', 'session-organize-once', '__pycache__')));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(organizeDir, 'config.json'), 'utf8')), JSON.parse(fs.readFileSync(new URL('../config/session-organize-once.example.json', import.meta.url), 'utf8')), '没有旧配置时拷示例');
   const cmds = after.hooks.PreToolUse.flatMap(g => g.hooks);
-  assert.ok(cmds.every(h => h.command.includes(path.join(state, 'runtime', 'hooks')) && h.timeout === (h.command.includes('guard-git.mjs') ? 30 : h.command.includes('gate.sh') ? 20 : 10)), '合并前核对要读 PR、重算改动，guard-git 给 30 秒；领航员要读会话记录，给 20 秒');
+  assert.ok(cmds.every(h => h.command.includes(path.join(state, 'runtime', 'hooks')) && h.timeout === (h.command.includes('guard-git.mjs') ? 30 : h.command.includes('gate.sh') ? 20 : 10)), '合并前核对要读 PR、重算改动，guard-git 给 30 秒；领航员和 skill 的闸要读会话记录，给 20 秒');
   assert.ok(fs.existsSync(path.join(state, 'runtime', 'LESSONS.md')));
   assert.ok(fs.existsSync(path.join(state, 'runtime', 'hooks', 'lib', 'common.mjs')));
   assert.equal(fs.readdirSync(path.dirname(settings)).filter(f => f.includes('bak')).length, 0, '备份不留在 ~/.claude 里');
@@ -128,7 +128,7 @@ test('整套安装：预览不写；--apply 写入、备份到状态目录、hoo
   const precheck = spawnSync('/bin/sh', ['-c', cmds.find(c => c.command.includes('bash-precheck.mjs')).command], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'cd /x && rm -f "$O"/*.zip' } }), encoding: 'utf8', env: { ...process.env, ...env, AGENT_KIT_NO_LOG: '1' } });
   assert.match(precheck.stdout, /"deny"/);
   // 领航员（#315）：脚本用 runtime 副本，进度记在状态目录；没有领航任务的会话什么都不说、什么都不写
-  const gates = Object.values(after.hooks).flat().flatMap(g => g.hooks).filter(h => h.command.includes('gate.sh'));
+  const gates = Object.values(after.hooks).flat().flatMap(g => g.hooks).filter(h => h.command.includes('co-driver/gate.sh'));
   assert.equal(gates.length, 8);
   for (const h of gates) {
     assert.ok(h.command.startsWith(`sh "${path.join(state, 'runtime', 'hooks', 'co-driver', 'gate.sh')}" "`) && h.command.includes(` "${path.join(state, 'co-driver')}" `), h.command);
