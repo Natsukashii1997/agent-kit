@@ -23,14 +23,14 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { flow, isEntry, parseJson, readStdin, segments, splitHeredocs, stripWrappers, tokenize } from './lib/common.mjs';
+import { flow, heredocSubstitutions, isEntry, once, parseJson, readStdin, readings, segments, splitHeredocs, stripWrappers, substitutions, tokenize } from './lib/common.mjs';
 import { fileURLToPath } from 'node:url';
 import { gitIn, logEvent, repoId } from '../git-hooks/change-guard.mjs';
 
 const PROTECTED = new Set(['main', 'master']);
 const isProtected = ref => PROTECTED.has(String(ref).replace(/^refs\/heads\//, ''));
 
-// git 的全局选项：跳过它们才能找到子命令（git -C <目录> push …）
+// git 的全局选项：跳过它们才能找到子命令（git -C <目录> push …）。夹在中间的变量多半装的也是选项（git $P push …），一样跳过
 const GIT_OPTS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path']);
 
 function gitArgs(tokens) {
@@ -38,7 +38,7 @@ function gitArgs(tokens) {
   let i = 1;
   let dir = null;
   const configs = []; // git -c 键=值、--config-env 键=变量：只记键名，判断有没有改钩子路径
-  while (i < tokens.length && tokens[i].startsWith('-')) {
+  while (i < tokens.length && /^[-$`]/.test(tokens[i])) {
     const tok = tokens[i];
     if (tok === '-C') dir = tokens[i + 1];
     if (tok === '-c' || tok === '--config-env') configs.push(String(tokens[i + 1] ?? '').split('=')[0].toLowerCase());
@@ -75,12 +75,17 @@ function parsePush(args) {
   return { force, del, all, tags, refspecs };
 }
 
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash']);
+const isShell = tokens => tokens.length > 0 && ['bash', 'sh', 'zsh', 'dash'].includes(path.basename(tokens[0]));
+const scriptFlag = tokens => tokens.findIndex((t, k) => k > 0 && /^-[a-z]*c[a-z]*$/.test(t));
+// bash -c "…"、sh -lc "…" 要执行的那段脚本
+const shellScript = tokens => {
+  const at = isShell(tokens) ? scriptFlag(tokens) : -1;
+  return at < 0 ? [] : tokens.slice(at + 1, at + 2);
+};
 // 这一段是不是从标准输入读命令的 shell（bash、sh -s；bash -c "…" 读的是参数，不算）
-const REDIRECT = /\d*(?:<<-?|<<<|>>|<|>)&?[ \t]*(?:'[^']*'|"[^"]*"|[^\s<>]+)/g;
 const feedsShell = seg => {
-  const t = stripWrappers(tokenize(seg.replace(REDIRECT, ' ')));
-  return t.length > 0 && SHELLS.has(path.basename(t[0])) && !t.slice(1).some(a => /^-[a-z]*c[a-z]*$/.test(a)) && !t.slice(1).some(a => !a.startsWith('-'));
+  const t = readings(seg).at(-1);
+  return isShell(t) && scriptFlag(t) < 0 && t.slice(1).every(a => a.startsWith('-'));
 };
 
 // 跳过仓库钩子：git push --no-verify、git commit --no-verify / -n（commit 的 -n 就是 --no-verify；push 的 -n 是演练，不管）、
@@ -220,12 +225,12 @@ function cdTarget(tokens, cwd) {
 // 每条命令可能在哪些目录里执行。cd 在条件、循环、括号里时不一定执行过、也不一定带得出来：里面照 cd 之后的算，
 // 出来以后「进去之前」和「里面到过的」都留着，后面的命令两边各查一遍，有一边该拦就拦（#270 审查 P1-02）。
 // 子 shell `( … )` 里的 cd 一定带不出来，出来就回到进去之前。`a && cd b` 在这一串 && 里照 cd 之后的算，
-// 这一串结束后两边都留着（a 失败时没有 cd）。
-function withDirs(text, cwd) {
+// 这一串结束后两边都留着（a 失败时没有 cd）。from 是进来时可能在的几个目录。
+function withDirs(text, from) {
   const union = (...lists) => [...new Set(lists.flat())];
   const out = [];
   const stack = [];
-  let dirs = [cwd];
+  let dirs = from;
   let skipped = null; // 这一串 && 里 cd 之前的目录
   for (const e of flow(text)) {
     if (skipped && !(e.type === 'cmd' && e.op === '&&')) {
@@ -241,6 +246,7 @@ function withDirs(text, cwd) {
       const top = stack.pop();
       dirs = e.kind === '(' ? top.before : union(top.before, top.seen, dirs);
     } else {
+      out.push({ segment: e.seg, dirs });
       const tokens = stripWrappers(tokenize(e.seg));
       if (tokens[0] === 'cd') {
         const moved = dirs.map(d => cdTarget(tokens, d));
@@ -248,7 +254,7 @@ function withDirs(text, cwd) {
         if (e.op === '&&' || e.bg) skipped = union(skipped || [], dirs);
         // `x || cd y`：前面成功时不会 cd；`cd y | …`、`… | cd y` 在子 shell 里切，带不出来
         dirs = union(e.op === '||' || e.op === '|' || e.next === '|' ? dirs : [], moved);
-      } else out.push({ segment: e.seg, dirs });
+      }
     }
   }
   return out;
@@ -268,34 +274,42 @@ function leakReason(verb, src, leak) {
 
 // 返回 { decision: 'deny', reason } 或 null（不管）。deny：强推或删除 main/master；推送会带出本地 main 没推的提交（#76）。
 // currentBranch(dir) 用来判断没写分支名、或写 HEAD 时推的是哪个分支；leakedCommits(dir, src) 查 src 带着本地 main 的哪些没推的提交。
-export function decide(command, { cwd, currentBranch = defaultCurrentBranch, leakedCommits = defaultLeakedCommits, checkMerge = defaultCheckMerge, hooksDrift = defaultHooksDrift, depth = 0 } = {}) {
-  // 只看真正会执行的命令（挂起 8，2026-11-20）：heredoc 正文、引号里的提交说明和 PR 正文是文本，
-  // 里面写着 git push -f 也不拦。heredoc 喂给 shell 的（cat <<EOF | bash、bash <<EOF）正文就是命令，照样判断。
-  const { text, bodies } = splitHeredocs(command);
-  if (depth < 3)
-    for (const { opener, body } of bodies) {
-      if (!segments(opener).some(feedsShell)) continue;
-      const inner = decide(body, { cwd, currentBranch, leakedCommits, checkMerge, hooksDrift, depth: depth + 1 });
-      if (inner) return inner;
-    }
-  const envConfig = GIT_CONFIG_ENV.test(text);
-  for (const { segment, dirs } of withDirs(text, cwd)) {
-    const tokens = stripWrappers(tokenize(segment));
-    for (const dirNow of dirs) {
-      const hit = judge(tokens, dirNow);
-      if (hit) return hit;
+// 只看真正会执行的命令（挂起 8，2026-11-20）：heredoc 正文、引号里的提交说明和 PR 正文是文本，里面写着 git push -f 也不拦。
+// 藏在里面照样会执行的，一层层往里看（#344）：命令替换、bash -c 的脚本、喂给 shell 的 heredoc（cat <<EOF | bash、bash <<EOF），
+// 还有收尾词没加引号的 heredoc 正文里的命令替换。到第 DEEPEST 层还有，就不管引号粗切一遍
+// 仍然看不见的：命令名整个装在变量里（$G push …）、eval、喂给 bash 的 <<<。真实命令里没有推送和合并这么写，靠猜会误拦别的脚本
+const DEEPEST = 8;
+export function decide(command, { cwd, currentBranch = defaultCurrentBranch, leakedCommits = defaultLeakedCommits, checkMerge = defaultCheckMerge, hooksDrift = defaultHooksDrift } = {}) {
+  // 同一处会从几条路走到（两种读法、几个目录、bash -c "…$( … )…"），查过的不再查：核对一次合并最多 27 秒，核对两次就超时放行了
+  [currentBranch, leakedCommits, checkMerge, hooksDrift] = [currentBranch, leakedCommits, checkMerge, hooksDrift].map(once);
+  const feeds = once(opener => segments(opener).some(feedsShell));
+  const seen = new Set();
+  const todo = []; // 排队看，外层看完再看里层：同一段只看头一遍，那一遍套得最浅，往里看得最深
+  const add = (code, from, env, depth, whole) => { // whole：完整的脚本，heredoc 还没拆走
+    const key = JSON.stringify([code, from, env, whole]);
+    if (!seen.has(key)) todo.push({ code, from, env, depth, whole });
+    seen.add(key);
+  };
+  add(command, [cwd], false, 0, true);
+  for (const { code, from, env, depth, whole } of todo) {
+    const last = depth === DEEPEST;
+    const { text, bodies } = whole && !last ? splitHeredocs(code) : { text: code, bodies: [] };
+    const envConfig = env || GIT_CONFIG_ENV.test(text);
+    for (const doc of bodies) for (const inner of [...(feeds(doc.opener) ? [doc.body] : []), ...heredocSubstitutions(doc)]) add(inner, from, envConfig, depth + 1, true);
+    for (const { segment, dirs } of withDirs(last ? `${text}\n(` : text, from)) { // 补一个收不了尾的括号，flow 就会粗切
+      const all = readings(segment);
+      for (const tokens of all) for (const dir of dirs) {
+        const hit = judge(tokens, dir, envConfig, tokens === all.at(-1));
+        if (hit) return hit;
+      }
+      if (last) continue;
+      for (const inner of substitutions(segment)) add(inner, dirs, envConfig, depth + 1, false);
+      for (const inner of all.flatMap(shellScript)) add(inner, dirs, envConfig, depth + 1, true);
     }
   }
   return null;
 
-  function judge(tokens, dirNow) {
-    // bash -c "…"、sh -c "…"：拆出里面那条命令再判断
-    if (tokens.length && SHELLS.has(path.basename(tokens[0])) && depth < 3) {
-      const i = tokens.findIndex((t, k) => k > 0 && /^-[a-z]*c[a-z]*$/.test(t));
-      const inner = i > 0 && tokens[i + 1] !== undefined ? decide(tokens[i + 1], { cwd: dirNow, currentBranch, leakedCommits, checkMerge, hooksDrift, depth: depth + 1 }) : null;
-      if (inner) return inner;
-      return null;
-    }
+  function judge(tokens, dirNow, envConfig, exact) {
     const merging = mergeTarget(tokens);
     const GRAPHQL_DENY = '已拦下合并：GraphQL 合并接口认不出 PR、锁不了版本，没法做合并前核对。改用 gh pr merge <号> --match-head-commit <完整 SHA>，或交合并执行器';
     if (merging?.graphql) return { decision: 'deny', reason: GRAPHQL_DENY };
@@ -325,7 +339,7 @@ export function decide(command, { cwd, currentBranch = defaultCurrentBranch, lea
     }
     const git = gitArgs(tokens);
     if (git && (skipsHooks(git.sub, git.args, git.configs) || (envConfig && ['push', 'commit'].includes(git.sub)))) return { decision: 'deny', reason: NO_VERIFY_REASON };
-    const write = git && hooksPathWrite(git.sub, git.args);
+    const write = exact && git && hooksPathWrite(git.sub, git.args); // 读配置常带 2>/dev/null，只有准的那种读法不会把它当成要写的值
     if (write) return { decision: 'deny', reason: `已拦下：${write}，之后推送、提交就不跑仓库的转发钩子（规则检查和测试）。装钩子用 git config core.hooksPath scripts/hooks；确需改别处请常浩本人在终端里操作。` };
     if (git && (git.sub === 'push' || git.sub === 'commit')) {
       const drift = hooksDrift(git.dir ? path.resolve(dirNow || '.', git.dir) : dirNow, git.sub);
