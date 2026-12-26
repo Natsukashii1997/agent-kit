@@ -814,8 +814,13 @@ test('skill 的闸重开后接着管（#354）：没装、换了匹配范围、�
   assert.equal(check((g, s) => (s.hooks.PreToolUse = s.hooks.PreToolUse.filter(x => x !== g))).status, 'warn');
   assert.equal(check(g => (g.matcher = 'Bash')).status, 'warn');
   assert.equal(check(g => (g.hooks[0].command = 'echo hooks/skill-gate.sh')).status, 'warn');
-  fs.writeFileSync(path.join(dir, 'runtime', 'hooks', 'skill-gate.sh'), 'exit 0\n');
-  const broken = check();
-  assert.equal(broken.status, 'fail');
-  assert.match(broken.detail[0], /没照条子叫闸/);
+  assert.equal(check(g => (g.hooks[0].command = g.hooks[0].command.replace('/runtime/', '/别处/'))).status, 'warn');
+  const script = path.join(dir, 'runtime', 'hooks', 'skill-gate.sh');
+  const good = fs.readFileSync(script, 'utf8');
+  for (const [text, why] of [['exit 0\n', /没照条子叫闸/], [good.replace(/exit 0\n$/, 'exit 2\n'), /没放过没有条子的会话（退出码 2/]]) {
+    fs.writeFileSync(script, text);
+    const broken = check();
+    assert.equal(broken.status, 'fail');
+    assert.match(broken.detail.join(), why);
+  }
 });

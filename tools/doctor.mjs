@@ -239,7 +239,10 @@ function checkHooks({ home, run, env, dir }) {
   // skill 自带的闸，会话重开后接着管（#354）：挂的事件、匹配范围和命令要和安装器写的一致，再照那条命令实跑
   const skillGate = ourHookGroups('claude', process.execPath, path.join(dir, 'runtime'), '').find(x => x.hooks[0].command.includes('hooks/skill-gate.sh'));
   const heldBy = (settings.hooks?.PreToolUse || []).flatMap(x => (x.matcher === skillGate.matcher ? x.hooks || [] : [])).find(h => /^(sh "[^"]+") "[^"]+"$/.exec(h.command || '')?.[1] === skillGate.hooks[0].command.replace(/ "[^"]*"$/, ''));
-  const gateBad = heldBy ? skillGateProblems((input, extra) => run('/bin/sh', ['-c', heldBy.command], { input, env: extra })) : [];
+  const gateBad = heldBy ? skillGateProblems((input, extra) => {
+    const r = run('/bin/sh', ['-c', heldBy.command], { input, env: extra });
+    return { ...r, status: r.code };
+  }) : [];
   results.push(!heldBy
     ? { name: 'skill 的闸重开后接着管', status: 'warn', detail: ['没装 skill-gate：会话退出重开后，自动化体检的点名闸不起作用', '装法：node tools/install.mjs --apply'] }
     : gateBad.length

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { ourHookGroups, selfTest, skillGateProblems } from '../tools/install.mjs';
 
 const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'skill-gate.sh');
 
@@ -35,6 +36,7 @@ test('没有条子、只有别的会话的条子：放过，也不启动 Python'
   note('other');
   quiet(call('mine'));
   quiet(call('mine', 'echo "other"')); // 命令里提到别的会话号，不算
+  quiet({ ...call('mine', 'x'.repeat(600)), description: 'other' }); // 只看开头那一截
   quiet('');
 });
 
@@ -51,11 +53,31 @@ test('这个会话留过条子：同一份输入原样交给闸，闸怎么判�
   assert.deepEqual(refusing.run(call('mine')), [2, '', '不行'], '用退出码 2 拦的也照算');
 });
 
-test('条子上的脚本已经不在，或不在 ~/.claude/skills 里：不跑它，也不报错', t => {
+test('条子上的脚本已经不在、读不了，或不在 ~/.claude/skills 里：不跑它，也不报错', t => {
   const { home, note, put, run } = desk(t);
   const elsewhere = put(path.join(home, 'gate.py'), 'print("跑了")\n');
-  for (const text of [path.join(home, '.claude', 'skills', '没有这个.py'), elsewhere, `${home}/.claude/skills/../../gate.py`, '']) {
+  const locked = put(path.join(home, '.claude', 'skills', '体检', '读不了.py'), 'print("跑了")\n');
+  fs.chmodSync(locked, 0);
+  for (const text of [path.join(home, '.claude', 'skills', '没有这个.py'), locked, elsewhere, `${home}/.claude/skills/../../gate.py`, '']) {
     note('mine', text);
     assert.deepEqual(run(call('mine')), [0, '', ''], text);
   }
+});
+
+test('挂的工具和体检 skill 自己声明的一样，命令里带着 Python 的位置', () => {
+  const [group] = ourHookGroups('claude').filter(g => g.hooks[0].command.includes('skill-gate.sh'));
+  assert.equal(group.matcher, 'Bash|Monitor|Edit|Write|mcp__terminal__run_in_terminal|mcp__plugin_desktop-commander_desktop-commander__start_process');
+  assert.match(group.hooks[0].command, /^sh "\/.*\/hooks\/skill-gate\.sh" "\/.*python3?[\d.]*"$/);
+});
+
+test('装机自检：闸叫不起来、把别的会话也交给闸，都不让装', t => {
+  assert.deepEqual(skillGateProblems(input => ({ status: 0, stdout: input.includes('"noted"') ? '拦 noted' : '' })), []);
+  assert.match(skillGateProblems(() => ({ status: 0, stdout: '' })).join(), /没照条子叫闸/);
+  assert.match(skillGateProblems(() => ({ status: 0, stdout: '拦 noted' })).join(), /没放过没有条子的会话/);
+  assert.match(skillGateProblems(input => ({ status: 2, stdout: input.includes('"noted"') ? '拦 noted' : '' })).join(), /没放过没有条子的会话（退出码 2/);
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-gate-base-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  fs.cpSync(path.resolve(path.dirname(HOOK), '..'), base, { recursive: true, filter: from => !/\/(\.git|\.claude|node_modules)(\/|$)/.test(from.slice(path.resolve(path.dirname(HOOK), '..').length)) });
+  fs.writeFileSync(path.join(base, 'hooks', 'skill-gate.sh'), 'exit 0\n');
+  assert.match(selfTest(base).join(), /skill-gate 没照条子叫闸/);
 });

@@ -32,7 +32,7 @@ const ORGANIZE_TIMEOUT_SEC = 5;
 const REVIEW_TOOLS = 'Agent|Task|SendMessage';
 const GH_PR = 'Bash(gh pr *)';
 // 和 my-skills 自动化体检 SKILL.md 里那条钩子管的工具一样
-const SKILL_GATE_TOOLS = 'Bash|Edit|Write|mcp__terminal__run_in_terminal|mcp__plugin_desktop-commander_desktop-commander__start_process';
+const SKILL_GATE_TOOLS = 'Bash|Monitor|Edit|Write|mcp__terminal__run_in_terminal|mcp__plugin_desktop-commander_desktop-commander__start_process';
 const CO_DRIVER_TIMEOUT_SEC = 20; // 领航要读会话记录和中间稿，skill 的闸也要读会话记录；超时等于放行
 export const ORGANIZE_LEGACY_DIR = home => path.join(home, '.claude', 'hooks', 'session-organize-once');
 // 已经拆掉的 hook（#314，2026-12-23）。设置改了，开着的会话会自己重读；还没读到的那一小段时间里仍按旧命令跑，
@@ -227,7 +227,7 @@ export function skillGateProblems(run) {
     const [mine, other] = ['noted', 'other'].map(session_id => run(JSON.stringify({ session_id, tool_name: 'Bash', tool_input: { command: 'ls' } }), { HOME: dir, PYTHONIOENCODING: 'utf-8' }));
     return [
       ...(String(mine.stdout).trim() === '拦 noted' ? [] : [`skill-gate 没照条子叫闸（${mine.stderr || mine.stdout || '没有输出'}）`]),
-      ...(String(other.stdout).trim() ? [`skill-gate 把没有条子的会话也交给闸了（${other.stdout}）`] : []),
+      ...(other.status !== 0 || String(other.stdout).trim() ? [`skill-gate 没放过没有条子的会话（退出码 ${other.status}，${other.stdout || other.stderr}）`] : []),
     ];
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

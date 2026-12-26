@@ -11,7 +11,7 @@ for note in "$HOME/Library/Application Support/my-skills/gates"/*; do
   case $head in *"\"${note##*/}\""*) ;; *) continue ;; esac
   gate=$(cat "$note")
   case $gate in *..*) exit 0 ;; "$HOME/.claude/skills/"*) ;; *) exit 0 ;; esac
-  [ -f "$gate" ] || exit 0
+  [ -f "$gate" ] && [ -r "$gate" ] || exit 0 # 打不开的文件 Python 退出码是 2，等于这个会话的命令全拦
   printf %s "$input" | "$1" "$gate"
   exit
 done
