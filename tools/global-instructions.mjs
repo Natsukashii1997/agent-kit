@@ -23,11 +23,11 @@ const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MARK = /<!-- personal:([\w-]+) -->/g;
 
 // 全局规则篇幅上限：每份单独一个数（agent-kit#314），量的是工具实际读到的那份（含本机个人段）。
-//   目标：Claude 按常浩 2026-12-22 定的「约 2,000 字」，折 4,900 字节；Codex 按当前装机大小，往上取整到百字节。
+//   目标：Claude 5,000 字节（常浩 2026-12-22 定「约 2,000 字」折 4,900，2026-12-26 批准调到 5,000）；Codex 按当前装机大小，往上取整到百字节。
 //   上沿是目标 × 1.1（常浩 2026-12-08：「规则的字数上限改成一个范围，可以稍微多或者少，而不是严格的字数，不要因为这个界限导致影响正常使用」）。
 //   超过目标、没超上沿只提示，照常合并、装机；仓库版超过上沿不让合并（tests/anti-bloat.test.mjs），要加先减。调小直接改，调大交常浩批。
 const range = target => ({ target, bytes: Math.floor((target * 1.1) / 100) * 100 });
-export const GLOBAL_RULES_LIMIT = { claude: range(4_900), codex: range(13_600) };
+export const GLOBAL_RULES_LIMIT = { claude: range(5_000), codex: range(13_600) };
 
 // 装机预览里篇幅那一行：没超目标不打；超目标没超上沿打 ℹ（不用处理）；超上沿打 ⚠（照常可装）
 export function sizeNote(tool, size, limit = GLOBAL_RULES_LIMIT[tool]) {
