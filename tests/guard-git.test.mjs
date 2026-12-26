@@ -424,6 +424,11 @@ test('命令替换和反引号里的强推、跳过钩子：一层层往里看�
     `out=$(bash -c "${FORCE}")`,
     `bash -c 'out=$(${FORCE})'`,
     `out=$(bash <<'EOF'\n${FORCE}\nEOF\n)`,
+    // 开头行里的 $( 到正文后面才收尾，半截的一行也要读得准
+    ...["bash <<'EOF' 2>&1", "bash 2>&1 <<'EOF' | tail -3", "cat <<'EOF' | bash >&2", "bash <<'EOF' >|log", `NOTE="a | b c" bash <<'EOF'`, "2>&1 bash <<'EOF'"].map(line => `echo "$(${line}\n${FORCE}\nEOF\n)"`),
+    `if ! out=\`cd x && bash -s <<'EOF' 2>&1\n${FORCE}\nEOF\n\`; then ls; fi`,
+    `echo \`2>&1 bash <<'EOF'\n${FORCE}\nEOF\n\``,
+    `echo $(echo $(2>&1 bash <<'EOF'\n${FORCE}\nEOF\n))`,
     `cat <<EOF\n推送：$(${FORCE})\nEOF`,
     `cat > a.md <<EOF\nit's \`${FORCE}\`\nEOF`,
     `cat <<EOF\n\`echo '\` it's "x \`${FORCE}\`\nEOF`, // 正文里的引号是普通字，反引号照样两两配对
@@ -454,7 +459,7 @@ test('命令替换里只读的命令、只是文字的：不拦（#344）', () =
     `git commit -m 'fix: \`${FORCE}\`'`,
     `git commit -m "fix: \\\`${FORCE}\\\`"`,
     `x=$(echo "说明; ${FORCE}")`,
-    `x=$(cat <<'EOF'\n${FORCE}\nEOF\n)`,
+    ...["cat <<'EOF'", "cat <<'EOF' 2>&1", "python3 - <<'EOF' 2>&1 | tail -3", "bash deploy.sh <<'EOF' 2>&1", "bash -c 'wc -l' 2>&1 <<'EOF'", "bash <(ls) <<'EOF'"].map(line => `x=$(${line}\n${FORCE}\nEOF\n)`),
     `bash -c "cat <<'EOF'\n${FORCE}\nEOF"`,
     `bash <<'A'\ncat <<'B'\n${FORCE}\nB\nA`,
     `cat <<'EOF'\n$(${FORCE})\nEOF`,
@@ -512,6 +517,7 @@ test('命令名前面、git 和子命令之间放了变量：照样认得出来�
     `env -i "\${E[@]}" ${FORCE}`,
     `$A $B timeout 30 ${FORCE}`,
     `P="env -u X"; $=P ${FORCE}`,
+    `P="env -u X"; $P bash <<'EOF'\n${FORCE}\nEOF`,
     `$(command -v env) ${FORCE}`,
     'P="-c http.proxy="; git $P push --force origin main',
     'git ${=P} -C ../repo push --force origin main',
@@ -529,7 +535,13 @@ test('读 core.hooksPath 时带着重定向的不算改；改的写法里混着�
 });
 
 test('原来那种读法拦得下的照样拦，哪怕新读法看着没事：只收紧，不放松（#344）', () => {
-  for (const cmd of ['git push --force origin topic > main', `bash > -c '${FORCE}'`]) assert.ok(denied(cmd), cmd);
+  for (const cmd of [
+    'git push --force origin topic > main',
+    `bash > -c '${FORCE}'`,
+    ...["bash -s <<'EOF' 200>x.lock", "cat <<'EOF' | bash -s 10>&1", "12>x bash <<'EOF'"].map(line => `${line}\n${FORCE}\nEOF`), // 两位以上的描述符
+    `out=$(2>&1 bash <<'EOF'\n${FORCE}\nEOF\n)`,
+  ])
+    assert.ok(denied(cmd), cmd);
 });
 
 test('重定向写在前面、贴着写、zsh 才有的写法：照样认得出来（#344）', () => {

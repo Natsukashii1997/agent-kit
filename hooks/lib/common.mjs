@@ -58,7 +58,8 @@ const SEPARATOR = /[;&|(){}\n]/;
 
 // 从 i 起读 shell 代码，读到末尾；one 为真时只读从 i 开始的那一对引号或括号，返回它收尾的位置，没收尾的返回末尾。
 // into 里给了哪个就记哪个：cuts 是注释和行尾接着写的反斜杠，docs 是 heredoc，都带着要挖掉的起止位置；
-// seps 是分隔符的位置，引号、$( … )、${ … }、` … ` 里面的不算；subs 是最外层的 $( … )、` … ` 里面那一截的起止
+// seps 是分隔符的位置，引号、$( … )、${ … }、` … ` 里面的不算；subs 是最外层的 $( … )、` … ` 里面那一截的起止。
+// 读完记下 rest：没收尾的 $(、(、` 里最里面那一层从哪开始
 function read(s, i, into = {}, one = false) {
   const levels = []; // 套着的双引号、反引号、圆括号、${，一层一个
   const waiting = []; // 这一行开了头、正文在下一行的 heredoc
@@ -96,7 +97,7 @@ function read(s, i, into = {}, one = false) {
     } else if (ch === '`') {
       shut = tick >= 0;
       if (shut) levels.splice(tick); // 里面没收尾的跟着一起收掉
-      tick = shut ? -1 : levels.push({ kind: ch }) - 1;
+      tick = shut ? -1 : levels.push({ kind: ch, at: i + 1 }) - 1;
     } else if (ch === '"' || (ch === '}' && top?.kind === '{')) {
       shut = ch === '}' || top?.kind === ch;
       if (shut) levels.pop();
@@ -116,7 +117,7 @@ function read(s, i, into = {}, one = false) {
       const open = !top || top.open; // 外面没有引号、$( 这些
       if (open && SEPARATOR.test(ch)) into.seps?.push(i);
       if (ch === '(') {
-        levels.push({ kind: was || /[<>]/.test(s[i - 1]) ? '(' : '=(', open }); // '=(' 是紧贴着字的：数组、函数、通配
+        levels.push({ kind: was || /[<>]/.test(s[i - 1]) ? '(' : '=(', open, at: i + 1 }); // '=(' 是紧贴着字的：数组、函数、通配
         note = 1;
       } else if (ch === ')') {
         shut = /\($/.test(top?.kind); // 没有配对的，是 case 的 `模式)`
@@ -136,6 +137,8 @@ function read(s, i, into = {}, one = false) {
     if (shut && one && !levels.length) return i;
   }
   into.doubt ||= levels.length > 0 || waiting.length > 0 || i > s.length; // 走过了头的，是单引号没收尾
+  const left = levels.findLast(l => /[(`]/.test(l.kind));
+  into.rest = left?.from ?? left?.at;
   return s.length;
 }
 
@@ -202,6 +205,13 @@ export function substitutions(s) {
   const seen = { subs: [] };
   read(s, 0, seen);
   return seen.subs.map(([from, to, escaped]) => (escaped ? s.slice(from, to).replace(escaped, '$1') : s.slice(from, to)));
+}
+
+// 没收尾的 $(、(、` 里面那一截，取最里层的；都收了尾是空串。heredoc 的开头行常常只有半截：`out=$(bash <<'EOF' 2>&1` 要从 bash 起才读得准
+export function unclosed(s) {
+  const seen = {};
+  read(s, 0, seen);
+  return seen.rest ? s.slice(seen.rest) : '';
 }
 
 // heredoc 的收尾词没加引号时，正文里的 $( … ) 和 ` … ` 照样执行：整处原样交出来，读不准的由 flow 粗切。

@@ -23,7 +23,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { flow, heredocSubstitutions, isEntry, once, parseJson, readStdin, readings, segments, splitHeredocs, stripWrappers, substitutions, tokenize } from './lib/common.mjs';
+import { flow, heredocSubstitutions, isEntry, once, parseJson, readStdin, readings, segments, splitHeredocs, stripWrappers, substitutions, tokenize, unclosed } from './lib/common.mjs';
 import { fileURLToPath } from 'node:url';
 import { gitIn, logEvent, repoId } from '../git-hooks/change-guard.mjs';
 
@@ -82,11 +82,12 @@ const shellScript = tokens => {
   const at = isShell(tokens) ? scriptFlag(tokens) : -1;
   return at < 0 ? [] : tokens.slice(at + 1, at + 2);
 };
-// 这一段是不是从标准输入读命令的 shell（bash、sh -s；bash -c "…" 读的是参数，不算）
-const feedsShell = seg => {
-  const t = readings(seg).at(-1);
-  return isShell(t) && scriptFlag(t) < 0 && t.slice(1).every(a => a.startsWith('-'));
-};
+// 这一段是不是从标准输入读命令的 shell（bash、sh -s；bash -c "…" 读的是参数，不算）。原来那种读法照旧算数，和 readings 一个道理：
+// 它用正则去重定向，几位数的描述符都认；新读法只认一位，会把 `bash 200>x.lock <<EOF` 看成去跑一个叫 200 的脚本。
+// 末尾剩个 `2>` 的，是 `2>&1`、`>|` 从中间切开了，也不是脚本名
+const REDIRECT = /\d*(?:<<-?|<<<|>>|<|>)&?[ \t]*(?:'[^']*'|"[^"]*"|[^\s<>]+)/g;
+const feedsShell = seg =>
+  [stripWrappers(tokenize(seg.replace(REDIRECT, ' '))), readings(seg).at(-1)].some(t => isShell(t) && scriptFlag(t) < 0 && t.slice(1).every(a => /^-|^\d*>$/.test(a)));
 
 // 跳过仓库钩子：git push --no-verify、git commit --no-verify / -n（commit 的 -n 就是 --no-verify；push 的 -n 是演练，不管）、
 // git -c core.hooksPath=… push / commit（换掉钩子目录，同样不跑仓库钩子，#214 审查 P1-08）。
@@ -282,7 +283,7 @@ const DEEPEST = 8;
 export function decide(command, { cwd, currentBranch = defaultCurrentBranch, leakedCommits = defaultLeakedCommits, checkMerge = defaultCheckMerge, hooksDrift = defaultHooksDrift } = {}) {
   // 同一处会从几条路走到（两种读法、几个目录、bash -c "…$( … )…"），查过的不再查：核对一次合并最多 27 秒，核对两次就超时放行了
   [currentBranch, leakedCommits, checkMerge, hooksDrift] = [currentBranch, leakedCommits, checkMerge, hooksDrift].map(once);
-  const feeds = once(opener => segments(opener).some(feedsShell));
+  const feeds = once(opener => [opener, unclosed(opener)].some(line => segments(line).some(feedsShell)));
   const seen = new Set();
   const todo = []; // 排队看，外层看完再看里层：同一段只看头一遍，那一遍套得最浅，往里看得最深
   const add = (code, from, env, depth, whole) => { // whole：完整的脚本，heredoc 还没拆走

@@ -50,7 +50,9 @@ const RUNS = [`zsh -f -c 'test "$(echo a --jq '\\''[.a]|join(" ")'\\'')" = "x y"
   `echo $$'\\'\n${PUSH}\n'`, `c=a; echo $\\\n[ #c ]; ${PUSH}`, `x=(;'\n${PUSH}\n')`, `cat <<EO'F'\nEOF\n${PUSH}\nEO`, `l='# x'; [[ $l =~ ^(//|#) ]] && git push 2>&1 --force origin main`, `$ ( # it's\n:)\t#it's; ${PUSH}`,
   // 收尾词后面紧跟 )、粗切时跨行的 git、制表符后面的注释（#343 审查 P2-16、P3-16、P3-19）
   `git commit -m "$(cat <<'EOF'\nmsg\nEOF)"\n${PUSH}\ngit commit -m "$(cat <<'EOF'\nmsg2\nEOF\n)"`, `cat <<!\nit's\n!\ngit \\\n  push --force origin main`, `cat <<!\nit's\n!\n# a\\\n${PUSH}`, `echo a\t# it's\n${PUSH}`, `\`\n${PUSH}\n# \``,
-  // 藏在命令替换、-c 的脚本、变量、重定向后面的（#344）
+  // 藏在命令替换、-c 的脚本、变量、重定向后面的（#344）；喂给 shell 的 heredoc，开头行带着重定向（#345 审查 P1-01、P1-02）
+  ...["bash -s <<'EOF' 200>x.lock", "cat <<'EOF' | bash -s 10>&1", "12>x bash <<'EOF'"].map(line => `${line}\n${PUSH}\nEOF`),
+  ...["bash <<'EOF' 2>&1", "bash 2>&1 <<'EOF' | tail -3", "cat <<'EOF' | bash >&2", "bash <<'EOF' >|a", `NOTE="a | b c" bash <<'EOF'`, "2>&1 bash <<'EOF'"].flatMap(line => [`echo "$(${line}\n${PUSH}\nEOF\n)"`, `x=\`${line}\n${PUSH}\nEOF\n\``]),
   `out=$(${PUSH} 2>&1)`, `out=\`${PUSH}\``, `echo "it's $(${PUSH})"`, `out=\`echo \\\`${PUSH}\\\`\``, `echo \${x:-$(${PUSH})}`, `echo $(( $(${PUSH}) + 1 ))`, `cd "$(${PUSH})"`, `out=$(bash -c "${PUSH}")`, `cat <<EOF\nit's $(${PUSH})\nEOF`, `cat <<-EOF\n\t\`${PUSH}\`\n\tEOF`,
   `echo \`echo 'it'\\\\''s'; ${PUSH}\``, `echo "\`echo \\"it's\\"; ${PUSH}\`"`, `echo \`echo a # it's\n${PUSH}\``, `cat <<EOF\nit's \`echo 'it'\\\\''s'; ${PUSH}\`\nEOF`, `echo "a \`echo b\` $(echo \`${PUSH}\`)"`,
   `zsh -f -c 'echo '\\''a'\\''; ${PUSH}'`, `bash -c "echo \\"a\\"; ${PUSH}"`, `bash -c $'echo \\'a\\'; ${PUSH}'`, `bash -c "bash -c \\"echo \\\\\\"a\\\\\\"; ${PUSH}\\""`,
