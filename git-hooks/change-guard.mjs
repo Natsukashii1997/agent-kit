@@ -8,6 +8,7 @@
 // 1. 动了原有测试（behavior，必须送审）：原有测试文件被删；断言或用例被删改；原有测试的其他内容（参数表、辅助函数、
 //    测试目录下的数据文件）被删改；新加跳过；快照被改；scripts/hooks.json 关掉规则或换掉推送前测试。同样的行在测试里
 //    原样出现、只是挪了位置的不算。测试是已有行为的记录，削弱它就可能放过改坏的行为。
+//    Rust 的测试多半写在源文件里，只看测试那几段，其余照旧算产品代码；认法和边界见 rust-tests.mjs（agent-kit#347）。
 //    边界：只改实现、测试一行没动的，这里认不出，靠原有测试（CI）和下面第 2 条兜。
 // 2. 没有测试保护的结构改动（untested）：一个已有代码文件在本分支删改了 UNTESTED_MIN 行及以上，而它在本分支第一次被改之前，
 //    没有测试引用它（JS / TS 看 import、require，Python 看 import，Go 看同目录有没有 _test.go，其他语言看非注释行里的名字）。
@@ -20,6 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isEntry, readPause, stateDir } from '../hooks/lib/common.mjs';
 import { DEFAULTS, isBudget } from './config.mjs';
+import { RUST_TEST_FILE, hasRustTests, rustFileGate, rustView } from './rust-tests.mjs';
 
 export const UNTESTED_MIN = 20;
 // 认得的代码文件（不止 JS：各仓库技术栈不同，Python、Go、Swift、shell 都有）
@@ -36,11 +38,12 @@ const DOC_EXTS = ['.md', '.markdown', '.txt', '.rst'];
 const DOC_MEDIA = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.pdf'];
 const DOC_DIR = /(?:^|\/)docs?\//;
 const COMMENT = /^\s*(?:\/\/|#|\/\*|\*|--\s|<!--)/;
+const RUST_COMMENT = /^\s*(?:\/\/|\/\*|\*(?:[\s/]|$))/; // Rust 里 # 开头的是属性，*x = 1 是赋值，都不是注释
 const JS_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.vue', '.svelte']);
 export const HOOKS_JSON = 'scripts/hooks.json';
-// 断言和用例声明：node:test / assert、Jest / Vitest、pytest / unittest、Go、XCTest、bats
-const ASSERT = /\bassert\w*\s*[.(]|\bexpect\s*\(|\.(?:not\.)?to(?!String|Fixed|LowerCase|UpperCase|ISOString|JSON|Locale|Precision|Sorted|Reversed|Spliced|Array)[A-Z]\w*\s*\(|\.to\.(?:be|equal|eql|have|deep|include|match|throw|not)\b|\.should\b|\bself\.assert\w*\s*\(|\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail)\w*\s*\(|\bXCTAssert\w*\s*\(|\bassert\s|\[\s*"?\$status"?\s*-eq/;
-const CASE = /^\s*(?:(?:test|it|describe|suite)(?:\.\w+)?\s*\(|(?:async\s+)?def\s+test_\w*|func\s+Test\w*\s*\(|func\s+test\w*\s*\(|@test\s)/;
+// 断言和用例声明：node:test / assert、Jest / Vitest、pytest / unittest、Go、XCTest、bats、Rust（assert_eq!、#[test]、#[tokio::test]）
+const ASSERT = /\bassert\w*!?\s*[.(]|\bexpect\s*\(|\.(?:not\.)?to(?!String|Fixed|LowerCase|UpperCase|ISOString|JSON|Locale|Precision|Sorted|Reversed|Spliced|Array)[A-Z]\w*\s*\(|\.to\.(?:be|equal|eql|have|deep|include|match|throw|not)\b|\.should\b|\bself\.assert\w*\s*\(|\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail)\w*\s*\(|\bXCTAssert\w*\s*\(|\bassert\s|\[\s*"?\$status"?\s*-eq/;
+const CASE = /^\s*(?:(?:test|it|describe|suite)(?:\.\w+)?\s*\(|(?:async\s+)?def\s+test_\w*|func\s+Test\w*\s*\(|func\s+test\w*\s*\(|@test\s|#\[(?:\w+::)*(?:rs)?test\b)/;
 // 新加的行让原有测试少跑或不跑：只跑某一个（.only、fit）、整个模块跳过（pytestmark = pytest.mark.skip）、测试里提前返回
 // 新加的行让原有测试不跑（#214 第 2、3 轮 P1-04）：FOCUS 让运行器只跑被聚焦的用例，新建的测试文件里写也算；
 // NARROW 只在原有测试文件里算（pytest 标记、测试里提前返回）。Python、Go 的 return 按所在函数认：只有写在 test_ / Test 函数里的才算
@@ -59,13 +62,25 @@ const PY_RETURN = /^\s*(?:\S[^#]*:\s*)?return\b/; // return、if …: return、e
 // JS 一行里去掉字符串内容和行尾注释，只看代码：测试数据里写着 "test.only(" 的字符串不算
 const jsCode = line => line.replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '$1$1').replace(/\/\/.*$/, '');
 const GO_RETURN = /^\s*(?:if\b.*\{\s*)?return\b/;
-const SKIP = /\b(?:test|it|describe|suite)\.(?:skip|todo)\s*\(|\bx(?:it|describe|test)\s*\(|\{\s*skip\s*:\s*(?!false)|@pytest\.mark\.(?:skip|xfail)|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.skip|\.skipTest\s*\(|\bt\.Skip\w*\s*\(|\bskip\s+["']|\bXCTSkip/;
+const SKIP = /\b(?:test|it|describe|suite)\.(?:skip|todo)\s*\(|\bx(?:it|describe|test)\s*\(|\{\s*skip\s*:\s*(?!false)|@pytest\.mark\.(?:skip|xfail)|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.skip|\.skipTest\s*\(|\bt\.Skip\w*\s*\(|\bskip\s+["']|\bXCTSkip|#\[(?:cfg_attr\(.*\b)?ignore\b/;
 const WAIVER = /^\s*无法测试[：:]\s*(\S+)\s*(.*)$/;
 // 太泛的文件名用上一级目录名去认（index.js 认成它所在目录的名字）
 const GENERIC = new Set(['index', 'main', '__init__', 'mod', 'lib', 'app']);
 
 const norm = s => s.trim().replace(/\s+/g, ' ');
-export const isTest = file => SNAPSHOT.test(file) || (TEST_FILE.test(file) && CODE_EXTS.includes(path.extname(file)));
+// 同样的参数只算一次；算到一半又问到自己的（互相声明的文件）得到 null
+const memo = f => {
+  const seen = new Map();
+  return (...args) => {
+    const k = args.join('\0');
+    if (!seen.has(k)) { seen.set(k, null); seen.set(k, f(...args)); }
+    return seen.get(k);
+  };
+};
+const isRust = file => Boolean(file) && path.extname(file) === '.rs';
+// 「没有测试保护」那条（untested）只看这一套：Rust 写在 src/ 里的测试以前不算保护，算进来等于放宽，不在 agent-kit#347 的范围
+const isGuardTest = file => SNAPSHOT.test(file) || (TEST_FILE.test(file) && CODE_EXTS.includes(path.extname(file)));
+export const isTest = file => isGuardTest(file) || RUST_TEST_FILE.test(file);
 export const isSnapshot = file => SNAPSHOT.test(file);
 export const isCode = file => CODE_EXTS.includes(path.extname(file));
 export const isDoc = file => DOC_EXTS.includes(path.extname(file).toLowerCase()) || (DOC_MEDIA.includes(path.extname(file).toLowerCase()) && DOC_DIR.test(file));
@@ -128,7 +143,7 @@ export function changedFiles(git, base, head) {
   return files;
 }
 
-// 解析 git diff -U0：[{ old, path, removed: [{ line, text }], added: [{ line, text }] }]
+// 解析 git diff -U0：[{ old, path, removed: [{ line, text }], added: [{ line, text }] }]；带上下文的 diff 另有 kept: [{ old, line, text }]（没改的行，改前改后各在第几行）
 export function parseDiff(text) {
   const out = [];
   let cur = null, inHunk = false, oldLine = 0, newLine = 0;
@@ -145,36 +160,69 @@ export function parseDiff(text) {
     if (!inHunk) continue;
     if (line.startsWith('-')) cur.removed.push({ line: oldLine++, text: line.slice(1) });
     else if (line.startsWith('+')) cur.added.push({ line: newLine++, text: line.slice(1) });
+    else if (line.startsWith(' ')) (cur.kept ??= []).push({ old: oldLine++, line: newLine++, text: line.slice(1) });
   }
   return out;
 }
 
-const diffOf = (git, base, head, files) => parseDiff(git('diff', '-U0', '--no-color', '--no-ext-diff', '--find-renames', '--src-prefix=a/', '--dst-prefix=b/', base, head, '--', ...files));
+// files 是 changedFiles 的项；context 是每处改动带几行上下文，要全文就给 WHOLE_FILE
+const WHOLE_FILE = 1e8;
+const diffOf = (git, base, head, files, context = 0) => {
+  const names = [...new Set(files.flatMap(f => [f.old, f.path].filter(Boolean)))];
+  if (!names.length) return []; // 不写文件名会变成整个仓库的 diff
+  return parseDiff(git('-c', 'diff.suppressBlankEmpty=false', 'diff', `-U${context}`, '--no-color', '--no-ext-diff', '--find-renames', '--src-prefix=a/', '--dst-prefix=b/', base, head, '--', ...names));
+};
 
 // 动了原有测试的地方。返回 [{ kind, file, line, text }]，
 // kind：deleted-test | assertion | test-change | skip | snapshot | rule-off
 export function behaviorChanges(git, base, head, files = changedFiles(git, base, head)) {
   const items = [...ruleChanges(git, base, head, files), ...infraChanges(git, base, head, files)];
-  const tests = files.filter(f => [f.old, f.path].some(p => p && isTestAsset(p)));
-  if (!tests.length) return items;
-  const diffs = diffOf(git, base, head, [...new Set(tests.flatMap(f => [f.old, f.path].filter(Boolean)))]);
+  const whole = f => [f.old, f.path].some(p => p && isTestAsset(p));
+  const rust = f => isRust(f.old) || isRust(f.path); // 测试可能写在源文件里，每个 .rs 都要看，而且要看全文；一次取全，不逐个文件读
+  const [tests, sources] = [files.filter(f => whole(f) && !rust(f)), files.filter(rust)];
+  if (!tests.length && !sources.length) return items;
+  const diffs = [...diffOf(git, base, head, tests), ...diffOf(git, base, head, sources, WHOLE_FILE).map(d => rustView(d, whole(d))).filter(d => d.old || d.path)];
   // 挪了位置的不算：删掉的行在测试文件里新加的行中原样出现（忽略缩进和多余空格）。按次数抵，一条新行只抵一条删掉的行；
   // 只认会跑的测试里的新行：原有的测试文件，或新建的、里面写了用例的测试文件；写进辅助文件、数据文件的不算挪（#214 第 2 轮 P2-02）
   // 「会跑」按运行器的发现规则认：文件名是测试文件的写法（x.test.js、test_x.py、x_test.go…），或者文件里写着用例；
   // 测试目录里没有用例的辅助文件、数据文件不算，原来就有的也不算（#214 第 3 轮 P2-02）
-  const moved = new Map();
-  const headText = new Map();
-  const textOf = d => { if (!headText.has(d.path)) headText.set(d.path, showAt(git, head, d.path) ?? ''); return headText.get(d.path); };
-  const runs = d => d.path && isTest(d.path) && (RUNNER.test(d.path) || textOf(d).split('\n').some(l => CASE.test(l)));
+  const moved = new Map(); // 行内容 → [{ to, gate, left }]：新加在哪个文件、在什么条件下编译（只有 Rust 有）、还剩几条没抵
+  const read = memo((rev, file) => showAt(git, rev, file) ?? '');
+  const textOf = d => d.text ?? read(head, d.path);
+  const runs = d => d.path && (d.part || isTest(d.path)) && (RUNNER.test(d.path) || textOf(d).split('\n').some(l => CASE.test(l)));
+  for (const d of diffs) if (runs(d)) for (const a of d.added) {
+    const k = norm(a.text);
+    if (!moved.has(k)) moved.set(k, []);
+    const same = moved.get(k).find(t => t.to === d.path && t.gate === a.gate);
+    if (same) same.left += 1; else moved.get(k).push({ to: d.path, gate: a.gate, left: 1 });
+  }
   // 只在同一个目录里抵：挪到别的目录（tests/sub/x.test.mjs）的，项目的测试命令未必跑得到（如 node --test tests/*.test.mjs），
-  // 本地不解析各项目的测试命令，按删掉算、交给审查（第 4 轮 P2-02）
-  const keyOf = (dir, text) => `${dir}\0${norm(text)}`;
-  for (const d of diffs) if (runs(d)) for (const a of d.added) { const k = keyOf(path.posix.dirname(d.path), a.text); moved.set(k, (moved.get(k) || 0) + 1); }
-  const take = (text, from) => {
-    if (!norm(text)) return true;
-    const k = keyOf(path.posix.dirname(from), text);
-    if (!moved.get(k)) return false;
-    moved.set(k, moved.get(k) - 1);
+  // 本地不解析各项目的测试命令，按删掉算、交给审查（第 4 轮 P2-02）。
+  // Rust 写在 src/ 里的测试，x.rs 和 x/ 目录（连同里面的）是同一个模块，互相拆、并也算同一处；tests/ 目录里的照旧只认同目录
+  const under = (file, of) => file.startsWith(`${noExt(of)}/`);
+  const near = (from, to) => path.posix.dirname(from) === path.posix.dirname(to)
+    || (isRust(from) && isRust(to) && !isGuardTest(from) && (under(to, from) || under(from, to)));
+  // Rust 的测试挪过去还得照样编译：所在模块、函数的条件不能变严；挪进别的文件的，那个文件要有人声明、声明上的条件也不能变严。
+  // 不满足的，测试还写着、却不跑了，按删掉算
+  const gateOf = memo((rev, file) => rustFileGate(git, rev, file, read, parent => gateOf(rev, parent)));
+  const eased = (now, was) => now === '' || (now !== null && now === was);
+  const built = (r, d, t) => !isRust(t.to) || (eased(t.gate, r.gate) && (t.to === d.path || eased(gateOf(head, t.to), gateOf(base, d.old))));
+  // 带测试的文件改了名也一样：新名字没人声明、条件变严，内容一字没改也等于删掉（查不出原来怎么编译的，也要审）
+  for (const f of sources) {
+    if (f.status !== '改名' || !(whole(f) || hasRustTests(read(base, f.old)))) continue;
+    const [now, was] = [gateOf(head, f.path), gateOf(base, f.old)];
+    if (!eased(now, was)) items.push({ kind: 'deleted-test', file: f.old, line: 0, text: `改名成 ${f.path}，${now === null ? '没人声明它' : `只在 ${now} 时编译`}，里面的测试不再照原样跑` });
+  }
+  const received = new Set();
+  const take = (r, d) => {
+    const k = norm(r.text);
+    if (!k) return true;
+    const fits = t => t.left && near(d.old, t.to) && built(r, d, t);
+    const all = moved.get(k) ?? [];
+    const t = all.find(t => t.to === d.path && fits(t)) ?? all.find(fits); // 先在同一个文件里找
+    if (!t) return false;
+    t.left -= 1;
+    received.add(t.to);
     return true;
   };
   for (const d of diffs) {
@@ -193,22 +241,25 @@ export function behaviorChanges(git, base, head, files = changedFiles(git, base,
     if (!d.old) continue; // 新建的测试文件只查聚焦：新用例自己跳过、提前返回不影响原有测试
     if (!d.path) {
       const n = d.removed.filter(r => ASSERT.test(r.text) || CASE.test(r.text)).length;
-      const left = d.removed.filter(r => !take(r.text, d.old));
-      if (left.length || !d.removed.length) items.push({ kind: 'deleted-test', file: d.old, line: 0, text: `删除测试文件（含 ${n} 条断言或用例）` });
+      const left = d.removed.filter(r => !take(r, d));
+      if (left.length || !d.removed.length) items.push(d.part ? { kind: 'test-change', file: d.old, line: 0, text: `删掉源文件里的测试模块（含 ${n} 条断言或用例）` }
+        : { kind: 'deleted-test', file: d.old, line: 0, text: `删除测试文件（含 ${n} 条断言或用例）` });
       continue;
     }
     if (isSnapshot(file)) {
-      const changed = d.removed.filter(r => !take(r.text, d.old));
+      const changed = d.removed.filter(r => !take(r, d));
       if (changed.length) items.push({ kind: 'snapshot', file, line: changed[0].line, text: `快照改了 ${changed.length} 行` });
       continue;
     }
     const other = [];
+    const comment = rust(d) ? RUST_COMMENT : COMMENT;
     for (const r of d.removed) {
-      if (take(r.text, d.old)) continue;
+      if (take(r, d)) continue;
       if (ASSERT.test(r.text) || CASE.test(r.text)) items.push({ kind: 'assertion', file: d.old, line: r.line, text: norm(r.text) });
-      else if (!COMMENT.test(r.text) && /[\p{L}\p{N}]/u.test(r.text)) other.push(r); // 只剩括号、标点的行（});）不算
+      else if (!comment.test(r.text) && /[\p{L}\p{N}]/u.test(r.text)) other.push(r); // 只剩括号、标点的行（});）不算
     }
     if (other.length) items.push({ kind: 'test-change', file: d.old, line: other[0].line, text: `删改原有测试内容 ${other.length} 行，第一行：${norm(other[0].text)}` });
+    if (rust(d)) continue; // Rust 新加的跳过放到最后看：要先知道哪些行是原样挪过来的
     const ext = path.extname(file);
     const lines = ['.py', '.go'].includes(ext) ? textOf(d).split('\n') : null;
     for (const a of d.added) {
@@ -216,6 +267,20 @@ export function behaviorChanges(git, base, head, files = changedFiles(git, base,
       const c = code(a.text);
       const narrow = lines ? ret || (NARROW.test(c) && !/\breturn\b/.test(c)) : NARROW.test(c);
       if (SKIP.test(c) || narrow) items.push({ kind: 'skip', file, line: a.line, text: norm(a.text) });
+    }
+  }
+  // Rust 的跳过和编译条件单独写在一行属性上，测试那几行可以一字不动：原有文件里新加的、挪进新文件时顺手加的都算。
+  // 原来就有、跟着挪过来的不算；写在 src/ 里的，新用例多半加在原有文件里，新用例自己的也不算（tests/ 目录里的照旧逐行算）
+  for (const d of diffs) {
+    if (!rust(d) || !(d.old || received.has(d.path))) continue;
+    const slot = a => moved.get(norm(a.text))?.find(t => t.to === d.path && t.gate === a.gate);
+    for (const a of d.added) {
+      if (!SKIP.test(a.text) && !NARROW.test(a.text) && !d.narrowed.has(a.line)) continue;
+      if (a.own && slot(a.own)?.left !== 0 && !isGuardTest(d.path)) continue;
+      const t = slot(a);
+      if (t?.left === 0) continue;
+      if (t) t.left -= 1;
+      items.push({ kind: 'skip', file: d.path, line: a.line, text: norm(a.text) });
     }
   }
   return items;
@@ -346,7 +411,7 @@ export function untestedChanges(git, base, head, { files = changedFiles(git, bas
   const out = [];
   for (const f of files) {
     if (!f.old || f.status === '删除' || f.status === '新增') continue;
-    if (!isCode(f.old) || isTest(f.old) || isTest(f.path) || (f.deleted ?? 0) < min) continue;
+    if (!isCode(f.old) || isGuardTest(f.old) || isGuardTest(f.path) || (f.deleted ?? 0) < min) continue;
     if (f.old.split('/').some(p => skipDirs.includes(p))) continue;
     if (covered(git, base, head, f)) continue;
     const w = waiverFor(list, f.path) || waiverFor(list, f.old);
@@ -388,7 +453,7 @@ function covered(git, base, head, f) {
   let all = [];
   try { all = git('ls-tree', '-r', '--name-only', at).split('\n').filter(Boolean); } catch {}
   const aliases = readAliases(name => showAt(git, at, name));
-  return hits.split('\n').map(l => l.slice(at.length + 1)).filter(p => p && p !== f.old && isTest(p))
+  return hits.split('\n').map(l => l.slice(at.length + 1)).filter(p => p && p !== f.old && isGuardTest(p))
     .some(p => { try { return refersTo(git('show', `${at}:${p}`), f.old, p, all, aliases); } catch { return false; } });
 }
 

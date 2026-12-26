@@ -653,3 +653,175 @@ test('diff 解析：hunk 里以「--- 」「+++ 」开头的源码行照常算�
   const d = parseDiff(['diff --git a/x.js b/x.js', '--- a/x.js', '+++ b/x.js', '@@ -3,2 +3,2 @@', '--- old', '-assert.ok(1)', '+++ new', '+assert.ok(2)', '\\ No newline at end of file'].join('\n'));
   assert.deepEqual(d, [{ old: 'x.js', path: 'x.js', removed: [{ line: 3, text: '-- old' }, { line: 4, text: 'assert.ok(1)' }], added: [{ line: 3, text: '++ new' }, { line: 4, text: 'assert.ok(2)' }] }]);
 });
+
+// ---- Rust（agent-kit#347）：测试多半写在源文件的 #[cfg(test)] 模块里，或者放在 src/ 下的 tests.rs、x_tests.rs ----
+
+const { RUST_TEST_FILE, rustItems, rustTests } = await import('../git-hooks/rust-tests.mjs');
+const { isTestFile } = await import('../git-hooks/line-rules.mjs');
+const ADD = 'pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n';
+const rustMod = (body, cfg = '#[cfg(test)]', name = 'tests') => `\n${cfg}\nmod ${name} {\n    use super::*;\n\n${body}}\n`;
+const rustFn = (name, body, attrs = '    #[test]\n') => `${attrs}    fn ${name}() {\n${body.map(l => `        ${l}\n`).join('')}    }\n`;
+const flat = body => `use super::*;\n\n${body.replace(/^ {4}/gm, '')}`; // 同样的测试单独放一个文件
+// 比两版仓库内容：after 里没写的文件两版一样，写 null 是删掉。两个提交用 fast-import 一次写进去，不用一步步 add、commit
+function rustRepo(t) {
+  const { root, git } = repo(t);
+  return (before, after) => {
+    const files = { 'app/Cargo.toml': '[package]\nname = "app"\n', 'app/src/lib.rs': 'mod a;\nmod b;\n', ...before };
+    const commit = (n, all) => [`commit refs/heads/x\nmark :${n}\ncommitter t <t@example.com> 0 +0000\ndata 0`, ...(n > 1 ? [`from :${n - 1}`] : []), 'deleteall',
+      ...Object.entries(all).filter(([, text]) => text !== null).map(([f, text]) => `M 100644 inline ${f}\ndata ${Buffer.byteLength(text)}\n${text}`), `\nget-mark :${n}\n`].join('\n');
+    const input = commit(1, files) + commit(2, { ...files, ...after });
+    const [base, head] = execFileSync('git', ['fast-import', '--quiet', '--force'], { cwd: root, encoding: 'utf8', input }).trim().split('\n');
+    return behaviorChanges((...args) => git(...args), base, head).map(i => `${i.kind} ${i.file}:${i.line} ${i.text}`).sort();
+  };
+}
+
+test('Rust 的测试文件名：tests.rs、x_tests.rs、tests_unix.rs 都认，和 line-rules 用同一份写法（agent-kit#347）', () => {
+  for (const f of ['src/tests.rs', 'app/src/navigation/tests.rs', 'app/src/engine_tests.rs', 'app/src/engine_tests_unix.rs', 'app/src/tests_windows.rs', 'app/src/engine_test.rs', 'app/tests/flow.rs'])
+    assert.ok(isTest(f) && isTestFile(f), f);
+  for (const f of ['app/src/latest.rs', 'app/src/contest.rs', 'app/src/attests.rs', 'app/src/testing.rs', 'app/src/lib.rs']) assert.ok(!isTest(f) && !isTestFile(f) && !RUST_TEST_FILE.test(f), f);
+});
+
+test('找出 Rust 源文件里的测试：字符串、注释、字符字面量里的括号不算数，只在测试时才编译的模块才算（agent-kit#347）', () => {
+  const at = (text, want, why) => assert.deepEqual(rustTests(rustItems(text)).map(i => [i.from, i.to]), want, why ?? text);
+  at('fn a() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn x() {}\n}\n\nfn b() {}\n', [[3, 7]]);
+  // 会把数括号的带偏的写法：字符串、原始字符串、字符、生命周期、套着写的块注释
+  at(['#[cfg(test)]', 'mod tests {', '    const A: &str = "}\\"}";', '    const B: &str = r#"}"}"#;', "    const C: [char; 3] = ['}', '\"', '\\''];", "    fn f<'a>(x: &'a str) -> &'a str { x }", '    /* } /* } */ } */ // }', '    const D: &[u8] = br"}\\";', "    const E: u8 = b'}';", '    const F: char = \'\\u{7d}\';', '    fn r#type() {}', '}', 'fn after() {}', ''].join('\n'), [[1, 12]]);
+  at('// #[cfg(test)] mod tests {\nconst S: &str = "\n#[cfg(test)]\nmod tests {\n";\n/*\n#[cfg(test)]\nmod tests {}\n*/\n', [], '写在注释、字符串里的不算');
+  at('#![allow(dead_code)]\n#[allow(dead_code)]\n#[cfg(all(test, target_os = "macos"))]\n// 说明\n#[rustfmt::skip]\npub(crate) mod tests {\n}\n', [[2, 7]], '前后夹着别的属性、带可见性');
+  at('#[cfg(all(unix, any(test)))]\nmod a {\n}\n', [[1, 3]]);
+  at('#[cfg(any(test, feature = "fixtures"))]\nmod fixtures {\n}\n#[cfg(not(test))]\nmod real {\n}\n#[cfg(feature = "test")]\nmod named {\n}\n', [], '平时也会编进去的不算测试');
+  at('#[cfg(test)]\nmod tests;\nfn a() {}\n', [[1, 2]], '测试写在别的文件里：声明那几行也算');
+  at('//! 说明\n#![cfg(test)]\nfn helper() {}\n#[test]\nfn x() {}', [[2, 5]], '整个文件只在测试时编译');
+  at('#[cfg(test)]\nfn helper() {\n}\n#[cfg(test)]\nuse x::y;\n', [], '零散的测试专用代码照旧算产品代码');
+  at('mod imp {\n    fn a() {}\n    #[cfg(test)]\n    mod tests {\n        #[test]\n        fn x() {}\n    }\n}\n#[cfg(test)]\nmod more { }\n', [[3, 7], [9, 10]], '嵌在别的模块里的、一个文件里几段的');
+  at('fn a() {}\n#[tokio::test(flavor = "multi_thread")]\nasync fn x() {\n}\n#[test]\n#[ignore]\nfn y() {\n}\n', [[2, 4], [5, 8]], '没放进测试模块的用例也算');
+  at('fn a() {}\n#[cfg(test)]\nmod tests {\n    fn x() {\n', [[2, 4]], '括号没配上：算到文末，宁可多认');
+});
+
+test('改了 Rust 源文件里的测试、tests.rs 里的断言都认出来，断言逐条列；同一文件里只改产品代码的不算（agent-kit#347）', t => {
+  const diff = rustRepo(t);
+  const src = (sum, product = ADD) => product + rustMod(rustFn('adds', [`assert_eq!(add(1, 2), ${sum});`, 'assert!(add(0, 0) == 0);']));
+  assert.deepEqual(diff({ 'app/src/a.rs': src(3) }, { 'app/src/a.rs': src(4) }), ['assertion app/src/a.rs:11 assert_eq!(add(1, 2), 3);']);
+  assert.deepEqual(diff({ 'app/src/a.rs': src(3) }, { 'app/src/a.rs': src(3, ADD.replace('a + b', 'b + a').repeat(9)) }), [], '只改产品代码');
+  const file = (sum, port = 0) => `use super::*;\n\n#[test]\nfn adds() {\n    let port = ${port};\n    assert_ne!(add(1, port), ${sum});\n}\n`;
+  for (const f of ['app/src/a/tests.rs', 'app/src/a_tests.rs', 'app/src/a_tests_unix.rs', 'app/tests/a.rs'])
+    assert.deepEqual(diff({ [f]: file(3) }, { [f]: file(4, 1) }), [`assertion ${f}:6 assert_ne!(add(1, port), 3);`, `test-change ${f}:5 删改原有测试内容 1 行，第一行：let port = 0;`], f);
+});
+
+const [ONE, TWO] = [rustFn('one', ['assert_eq!(add(1, 2), 3);']), rustFn('two', ['let n = add(2, 2);', 'assert!(n > 3);'])];
+const LIB = {
+  'app/src/lib.rs': 'mod a;\nmod b;\n#[cfg(windows)]\nmod win;\n', 'app/src/b.rs': 'pub fn b() {}\n',
+  'app/src/win.rs': `#[path = "win_io.rs"]\nmod io;\n${rustMod(ONE)}`, 'app/src/win_io.rs': `pub fn io() {}\n${rustMod(ONE)}`,
+};
+
+test('测试原样挪位置不算：在模块里换先后、拆到 x/tests.rs 或 x_tests.rs、挪到旁边文件的测试模块（agent-kit#347）', t => {
+  const diff = rustRepo(t);
+  const before = { ...LIB, 'app/src/a.rs': ADD + rustMod(ONE + TWO) };
+  const same = (after, why, from = before) => assert.deepEqual(diff(from, after), [], why);
+  same({ 'app/src/a.rs': ADD + rustMod(TWO + ONE) }, '换先后');
+  same({ 'app/src/a.rs': `${ADD}\n#[cfg(test)]\nmod tests;\n`, 'app/src/a/tests.rs': flat(ONE + TWO) }, '拆到 a/tests.rs');
+  same({ 'app/src/a.rs': `${ADD}\n#[cfg(test)]\n#[path = "a_tests.rs"]\nmod tests;\n`, 'app/src/a_tests.rs': flat(ONE + TWO) }, '拆到 a_tests.rs');
+  same({ 'app/src/a.rs': ADD + rustMod(ONE), 'app/src/b.rs': `pub fn b() {}\n${rustMod(TWO)}` }, '一半挪到旁边文件');
+  same({ 'app/src/a.rs': ADD, 'app/src/lib.rs': LIB['app/src/lib.rs'] + rustMod(ONE + TWO) }, '连模块一起挪到包的入口');
+  same({ 'app/src/win.rs': LIB['app/src/win.rs'].replace(ONE, ''), 'app/src/win_io.rs': LIB['app/src/win_io.rs'].replace(ONE, ONE + ONE) }, '两个文件都只在 Windows 编译');
+  same({ 'app/src/a.rs': ADD + rustMod('    mod more;\n'), 'app/src/a/tests/more.rs': flat(ONE + TWO) }, '拆到 a/tests/more.rs，声明写在模块里面');
+  // 用 #[path] 指到子目录里的
+  same({ 'app/src/a.rs': `${ADD}\n#[cfg(test)]\n#[path = "checks/a_tests.rs"]\nmod tests;\n`, 'app/src/checks/a_tests.rs': 'mod one;\n', 'app/src/b.rs': `pub fn b() {}\n${rustMod(ONE + TWO)}` }, '声明写明了路径');
+  // 本来就只在某个平台编译、挪过去条件一样的；属性换了先后的
+  const unix = (body, cfg = '#[cfg(all(test, unix))]') => rustMod(body, cfg, 'unix_tests');
+  same({ 'app/src/a.rs': ADD + unix(TWO), 'app/src/b.rs': `pub fn b() {}\n${unix(ONE)}` }, '条件一样', { ...LIB, 'app/src/a.rs': ADD + unix(ONE + TWO) });
+  const gated = attrs => ({ 'app/src/a.rs': ADD + rustMod(rustFn('one', ['assert!(true);'], attrs)) });
+  same(gated('    #[test]\n    #[cfg(unix)]\n    #[ignore]\n'), '属性换先后', { ...LIB, ...gated('    #[ignore]\n    #[cfg(unix)]\n    #[test]\n') });
+  // tests/ 目录里的也一样（以前认不出 Rust 的用例写法，换个先后都报）
+  same({ 'app/tests/a.rs': flat(TWO + ONE) }, 'tests/ 里换先后', { 'app/tests/a.rs': flat(ONE + TWO) });
+  same({ 'app/tests/a.rs': flat(ONE), 'app/tests/b.rs': flat(TWO) }, 'tests/ 下的新文件 cargo 自己会找', { 'app/tests/a.rs': flat(ONE + TWO) });
+});
+
+test('测试挪到不会编译、编译条件更严的地方，照样算删：没人声明、带了 feature、只在 Windows 编译、跨目录、写进产品代码（agent-kit#347）', t => {
+  const diff = rustRepo(t);
+  const windows = body => rustMod(body, '#[cfg(all(test, windows))]', 'win_tests');
+  const before = { ...LIB, 'app/src/a.rs': ADD + rustMod(ONE + TWO) + windows(''), 'app/src/x/y.rs': 'pub fn y() {}\n' };
+  const kept = ADD + rustMod(ONE);
+  const split = (decl, file = 'app/src/a/tests.rs') => ({ 'app/src/a.rs': `${ADD}${decl}${windows('')}`, [file]: flat(ONE + TWO) });
+  for (const [why, after] of Object.entries({
+    新文件没人声明: { 'app/src/a.rs': kept + windows(''), 'app/src/a/more_tests.rs': flat(TWO) },
+    '声明带了 feature': split('\n#[cfg(all(test, feature = "slow"))]\nmod tests;\n'),
+    '声明写在带 feature 的模块里面': { 'app/src/a.rs': ADD + rustMod('    mod more;\n', '#[cfg(all(test, feature = "slow"))]') + windows(''), 'app/src/a/tests/more.rs': flat(ONE + TWO) },
+    '声明只写了 feature': split('\n#[cfg(feature = "slow")]\nmod tests;\n'),
+    '新文件开头写了 #![cfg]': { ...split('\n#[cfg(test)]\nmod tests;\n'), 'app/src/a/tests.rs': `#![cfg(windows)]\n${flat(ONE + TWO)}` },
+    '同一个文件里只在 Windows 编译的模块': { 'app/src/a.rs': kept + windows(TWO) },
+    '旁边只在 Windows 编译的文件': { 'app/src/a.rs': kept + windows(''), 'app/src/win.rs': LIB['app/src/win.rs'].replace(ONE, ONE + TWO) },
+    '自己的声明没带条件、声明所在的文件只在 Windows 编译': { 'app/src/a.rs': kept + windows(''), 'app/src/win_io.rs': LIB['app/src/win_io.rs'].replace(ONE, ONE + TWO) },
+    '挪过去时给用例加了条件': { 'app/src/a.rs': kept + windows(''), 'app/src/b.rs': `pub fn b() {}\n${rustMod(TWO.replace('    #[test]', '    #[cfg(windows)]\n    #[test]'))}` },
+    别的目录: { 'app/src/a.rs': kept + windows(''), 'app/src/x/y.rs': `pub fn y() {}\n${rustMod(TWO)}` },
+    产品代码: { 'app/src/a.rs': kept + windows(''), 'app/src/b.rs': `pub fn b() {}\npub ${TWO.replace('    #[test]\n', '').trim()}\n` },
+  })) {
+    const got = diff(before, after);
+    assert.ok(got.some(l => /^assertion app\/src\/a\.rs:\d+ assert!\(n > 3\);$/.test(l)), `${why}：${got.join(' | ')}`);
+  }
+});
+
+test('测试一字没动也能关掉，都认出来：去掉 #[test]、加 #[ignore] 或编译条件、删掉 mod 声明、提前返回（agent-kit#347）', t => {
+  const diff = rustRepo(t);
+  const src = (attrs, cfg) => ADD + rustMod(rustFn('one', ['assert!(add(1, 1) == 2);'], attrs), cfg);
+  const before = { 'app/src/a.rs': src() };
+  const now = (text, want) => assert.deepEqual(diff(before, { 'app/src/a.rs': text }), want);
+  now(src(''), ['assertion app/src/a.rs:9 #[test]']);
+  now(src('    #[test]\n    #[ignore = "慢"]\n'), ['skip app/src/a.rs:10 #[ignore = "慢"]']);
+  now(src('    #[test]\n    #[cfg_attr(unix, ignore)]\n'), ['skip app/src/a.rs:10 #[cfg_attr(unix, ignore)]']);
+  now(src('    #[cfg(feature = "slow")]\n    #[test]\n'), ['skip app/src/a.rs:9 #[cfg(feature = "slow")]']);
+  now(src(undefined, '#[cfg(test)]\n#[cfg(windows)]'), ['skip app/src/a.rs:6 #[cfg(windows)]']);
+  now(src(undefined, '#[cfg(all(test, feature = "slow"))]'), ['skip app/src/a.rs:5 #[cfg(all(test, feature = "slow"))]', 'test-change app/src/a.rs:5 删改原有测试内容 1 行，第一行：#[cfg(test)]']);
+  now(ADD + rustMod(rustFn('one', ['return;', 'assert!(add(1, 1) == 2);'])), ['skip app/src/a.rs:11 return;']);
+  // 测试写在别的文件里：删掉声明，那个文件还在，却不再编译
+  const split = { 'app/src/a.rs': `${ADD}\n#[cfg(test)]\nmod tests;\n`, 'app/src/a/tests.rs': 'mod early;\nmod late;\n', 'app/src/a/tests/early.rs': flat(ONE) };
+  assert.deepEqual(diff(split, { 'app/src/a.rs': ADD }), ['test-change app/src/a.rs:0 删掉源文件里的测试模块（含 0 条断言或用例）']);
+  assert.deepEqual(diff(split, { 'app/src/a/tests.rs': 'mod late;\n' }), ['test-change app/src/a/tests.rs:1 删改原有测试内容 1 行，第一行：mod early;']);
+  assert.deepEqual(diff(split, { 'app/src/a/tests.rs': '#![cfg(windows)]\nmod early;\nmod late;\n' }), ['skip app/src/a/tests.rs:1 #![cfg(windows)]']);
+  // 拆文件时顺手关掉的
+  assert.deepEqual(diff({ 'app/src/a.rs': ADD + rustMod(ONE) }, { 'app/src/a.rs': `${ADD}\n#[cfg(test)]\nmod tests;\n`, 'app/src/a/tests.rs': flat(ONE).replace('#[test]', '#[test]\n#[ignore]') }), ['skip app/src/a/tests.rs:4 #[ignore]']);
+  // 整个文件改名，内容一字没动：tests/ 下第一层的 cargo 自己会找，挪进子目录就没人跑了；src/ 里的看有没有人声明
+  const file = { 'app/tests/a.rs': flat(ONE), ...LIB, 'app/src/a.rs': ADD, 'app/src/lib.rs': `${LIB['app/src/lib.rs']}#[cfg(test)]\nmod a_tests;\n`, 'app/src/a_tests.rs': flat(ONE) };
+  const rename = (from, to, more = {}) => diff(file, { [from]: null, [to]: file[from], ...more });
+  assert.deepEqual(rename('app/tests/a.rs', 'app/tests/b.rs'), []);
+  assert.deepEqual(rename('app/tests/a.rs', 'app/tests/old/a.rs'), ['deleted-test app/tests/a.rs:0 改名成 app/tests/old/a.rs，没人声明它，里面的测试不再照原样跑']);
+  assert.deepEqual(rename('app/tests/a.rs', 'app/tests/a.rs.off'), ['deleted-test app/tests/a.rs:0 改名成 app/tests/a.rs.off，没人声明它，里面的测试不再照原样跑']);
+  assert.deepEqual(rename('app/src/a_tests.rs', 'app/src/a/tests.rs', { 'app/src/a.rs': `${ADD}\n#[cfg(all(test, windows))]\nmod tests;\n` }), ['deleted-test app/src/a_tests.rs:0 改名成 app/src/a/tests.rs，只在 all(test, windows) 时编译，里面的测试不再照原样跑']);
+  // 源文件带着里面的测试一起改名：有人声明的照旧，改成不编译的名字要报；里面没有测试的不管
+  const inline = { 'app/src/a.rs': ADD + rustMod(ONE), 'app/src/b.rs': 'pub fn b() {}\n' };
+  assert.deepEqual(diff(inline, { 'app/src/a.rs': null, 'app/src/a/mod.rs': inline['app/src/a.rs'] }), []);
+  assert.deepEqual(diff(inline, { 'app/src/a.rs': null, 'app/src/a.rs.bak': inline['app/src/a.rs'], 'app/src/lib.rs': 'mod b;\n' }), ['deleted-test app/src/a.rs:0 改名成 app/src/a.rs.bak，没人声明它，里面的测试不再照原样跑']);
+  assert.deepEqual(diff(inline, { 'app/src/b.rs': null, 'app/src/b.rs.bak': inline['app/src/b.rs'], 'app/src/lib.rs': 'mod a;\n' }), []);
+  // #[should_panic] 这类属性是测试内容，不是注释
+  assert.deepEqual(diff({ 'app/tests/a.rs': '#[test]\n#[should_panic(expected = "满了")]\nfn full() {}\n' }, { 'app/tests/a.rs': '#[test]\n#[should_panic]\nfn full() {}\n' }), ['test-change app/tests/a.rs:2 删改原有测试内容 1 行，第一行：#[should_panic(expected = "满了")]']);
+});
+
+test('Rust 源文件里的测试整段删掉、连文件一起删掉，各算一项；只加测试、给没有测试的文件新加测试不算（agent-kit#347）', t => {
+  const diff = rustRepo(t);
+  const src = ADD + rustMod(ONE);
+  const gone = ['test-change app/src/a.rs:0 删掉源文件里的测试模块（含 2 条断言或用例）'];
+  assert.deepEqual(diff({ 'app/src/a.rs': src }, { 'app/src/a.rs': ADD }), gone);
+  assert.deepEqual(diff({ 'app/src/a.rs': src }, { 'app/src/a.rs': null }), gone);
+  assert.deepEqual(diff({ 'app/src/a.rs': ADD }, { 'app/src/a.rs': null }), [], '删掉的文件里没有测试');
+  assert.deepEqual(diff({ 'app/src/a.rs': src }, { 'app/src/a.rs': ADD + rustMod(ONE + TWO) }), []);
+  const slow = rustFn('slow', ['if cfg!(windows) {', '    return;', '}', 'assert!(true);'], '    #[cfg(unix)]\n    #[test]\n    #[ignore]\n');
+  assert.deepEqual(diff({ 'app/src/a.rs': ADD }, { 'app/src/a.rs': ADD + rustMod(slow) }), [], '新加的测试自己先跳过，不影响原有测试');
+  assert.deepEqual(diff({ 'app/src/a.rs': src }, { 'app/src/a.rs': ADD + rustMod(ONE + slow) }), [], '加在原有的测试模块里也一样');
+});
+
+test('「没有测试保护的大改」不受 Rust 这些新认法影响：以前拦的照拦，以前过的照过（agent-kit#347）', t => {
+  const body = n => Array.from({ length: 40 }, (_, i) => `pub fn f${i}() -> i32 { ${i * n} }\n`).join('');
+  const r = repo(t);
+  // legacy、split 只有写在 src/ 里的测试（以前不算保护，split/tests.rs 里写明引用了 split 也不算）；
+  // covered 有 tests/ 目录里的测试；a_tests.rs 以前按产品代码算
+  const checks = rustFn('one', ['assert_eq!(f1(), 1);']);
+  const files = n => ({
+    'app/src/legacy.rs': body(n) + rustMod(checks), 'app/src/split.rs': `${body(n)}\n#[cfg(test)]\nmod tests;\n`,
+    'app/src/covered.rs': body(n), 'app/src/a_tests.rs': body(n),
+  });
+  for (const [f, text] of Object.entries({ ...files(1), 'app/src/split/tests.rs': `use crate::split::f1;\n${flat(checks)}`, 'app/tests/flow.rs': 'use app::covered;\n\n#[test]\nfn one() {\n    assert_eq!(covered::f1(), 1);\n}\n' })) r.write(f, text);
+  const base = startBranch(r);
+  for (const [f, text] of Object.entries(files(2))) r.write(f, text);
+  r.commit('refactor');
+  assert.deepEqual(untestedChanges(gitIn(r.root), base, 'HEAD').map(u => `${u.file} ${u.deleted}`), ['app/src/a_tests.rs 39', 'app/src/legacy.rs 39', 'app/src/split.rs 39']);
+});
