@@ -1,8 +1,10 @@
 // 写进代码就认得出来的坑：只查本分支新加的行，一条一项，由 check-rules.mjs 调用（agent-kit#342）。
 // 每项的真实错误样本和改好的写法在 tests/fixtures/line-rules.json，tests/line-rules.test.mjs 逐项真跑，没有样本的规则测试会红。
 // 确实该这么写的，在那一行注释里写编号和理由，例如 `// G-30：量的就是真实截止时间，上限留了 5 倍余量`。
+import { RUST_TEST_FILE } from './rust-tests.mjs';
+
 const CODE = /\.(?:[cm]?[jt]sx?|py|sh|swift|rs|go|vue|svelte)$/;
-const TEST = /(?:^|\/)(?:tests?|__tests__|Tests|e2e)\/|\.(?:test|spec)\.|(?:^|\/)test_|_test\.|(?:^|[/_])tests?(?:_\w+)?\.rs$/;
+const TEST = new RegExp(String.raw`(?:^|\/)(?:tests?|__tests__|Tests|e2e)\/|\.(?:test|spec)\.|(?:^|\/)test_|_test\.|${RUST_TEST_FILE.source}`);
 const TEST_CODE = new RegExp(`^(?=.*(?:${TEST.source})).*${CODE.source}`);
 
 // 测试拿真实耗时卡上限的写法，一种语言一条：[写法, 里面的数字按几秒算]
