@@ -813,6 +813,7 @@ test('关掉用例的那一行每条用例都有，不拿别处新加的同样�
   check(from(ONE + TWO), { 'app/src/a.rs': `${ADD}${rustMod(ONE + TWO, '#[cfg(windows)]')}${rustMod(three, '#[cfg(test)]', 'more')}` }, ['skip app/src/a.rs:5 #[cfg(windows)]'], '模块换了条件，另加一个 #[cfg(test)] 模块');
   const ignored = body => body.replace('    #[test]\n', '    #[test]\n    #[ignore]\n');
   check(from(ignored(ONE) + TWO), from(ONE + ignored(TWO)), ['skip app/src/a.rs:14 #[ignore]'], '#[ignore] 从一条换到另一条');
+  check({ 'app/src/a.rs': ADD, 'app/src/b.rs': `pub fn b() {}\n${rustMod(ONE + TWO)}` }, { 'app/src/a.rs': ADD + rustMod(ignored(ONE)), 'app/src/b.rs': `pub fn b() {}\n${rustMod(TWO + ONE)}` }, [], '自己文件里换先后，旁边文件新写的同名用例带 #[ignore]：先认自己文件里的');
   const early = body => body.replace('() {\n', '() {\n        return;\n');
   check(from(early(ONE) + TWO), from(ONE + early(TWO)), ['skip app/src/a.rs:15 return;'], 'return; 从一条换到另一条');
   check(from(early(ONE)), from(early(early(ONE))), ['skip app/src/a.rs:11 return;'], '原来就有一处，又在前面加一处');
