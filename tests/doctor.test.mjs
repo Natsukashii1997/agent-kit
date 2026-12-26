@@ -256,7 +256,7 @@ test('领航员（#315）：装好照设置里的命令实跑；少挂一处、�
   assert.match(ok.ran.detail[0], /给出第 1 步，提前写网页被拦下/);
   assert.ok(!fs.existsSync(path.join(dir, 'co-driver')), '体检的进度落在临时目录，不进真的记录');
 
-  const gate = h => h.command.includes('gate.sh');
+  const gate = h => h.command.includes('co-driver/gate.sh');
   const missing = check(hooks => (hooks.Stop = hooks.Stop.filter(g => !g.hooks.some(gate))));
   assert.equal(missing.mounts.status, 'warn');
   assert.ok(missing.mounts.detail.some(d => d.includes('领航员缺 1 处：Stop stop')), missing.mounts.detail.join('；'));
@@ -797,4 +797,30 @@ test('Codex 脚本路径对但解释器不存在时不能报配置健康', t => 
   fs.writeFileSync(cfg, JSON.stringify(parsed));
   const result = runDoctor({ home, env:{}, dir:stateOf(home), run:realRun, config:{} });
   assert.equal(byName(result,'Codex hook').status,'warn');
+});
+
+test('skill 的闸重开后接着管（#354）：没装、换了匹配范围、跑起来不照条子叫闸，都要报', () => {
+  const home = fakeHome();
+  const dir = stateOf(home);
+  const file = path.join(home, '.claude', 'settings.json');
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const check = change => {
+    const s = structuredClone(settings);
+    change?.(s.hooks.PreToolUse.find(g => g.hooks[0].command.includes('skill-gate.sh')), s);
+    fs.writeFileSync(file, JSON.stringify(s));
+    return byName(runDoctor({ home, env: {}, dir, run: realRun, config: {} }), 'skill 的闸');
+  };
+  assert.equal(check().status, 'ok');
+  assert.equal(check((g, s) => (s.hooks.PreToolUse = s.hooks.PreToolUse.filter(x => x !== g))).status, 'warn');
+  assert.equal(check(g => (g.matcher = 'Bash')).status, 'warn');
+  assert.equal(check(g => (g.hooks[0].command = 'echo hooks/skill-gate.sh')).status, 'warn');
+  assert.equal(check(g => (g.hooks[0].command = g.hooks[0].command.replace('/runtime/', '/别处/'))).status, 'warn');
+  const script = path.join(dir, 'runtime', 'hooks', 'skill-gate.sh');
+  const good = fs.readFileSync(script, 'utf8');
+  for (const [text, why] of [['exit 0\n', /没照条子叫闸/], [good.replace(/exit 0\n$/, 'exit 2\n'), /没放过没有条子的会话（退出码 2/]]) {
+    fs.writeFileSync(script, text);
+    const broken = check();
+    assert.equal(broken.status, 'fail');
+    assert.match(broken.detail.join(), why);
+  }
 });

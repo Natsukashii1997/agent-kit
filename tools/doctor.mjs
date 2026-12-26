@@ -18,7 +18,7 @@ import { isEntry, readPause, stateDir } from '../hooks/lib/common.mjs';
 import { inspect } from './global-instructions.mjs';
 import { drift, findSkill, loadRoute } from '../hooks/co-driver/core.mjs';
 import { MOUNTS, probe } from './co-driver.mjs';
-import { gatesProbe, isOurHook, ourClaudeEvents, REMIND_PROBES, RETIRED_HOOKS } from './install.mjs';
+import { gatesProbe, isOurHook, ourClaudeEvents, ourHookGroups, REMIND_PROBES, RETIRED_HOOKS, skillGateProblems } from './install.mjs';
 import { HOOK_NAMES } from '../git-hooks/config.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -236,6 +236,18 @@ function checkHooks({ home, run, env, dir }) {
         ? { name: '审查闸和 PR 正文检查', status: 'fail', detail: gateProblems }
         : { name: '审查闸和 PR 正文检查', status: gateOff ? 'warn' : 'ok', detail: [gateOff ? '实跑正常，但状态目录里有 review-gate.off，审查闸实际已关闭；要打开就删掉这个文件' : '按设置里的命令实跑：审查范围写进简报，缺结论的打回，清零后的复审和没写全的 PR 正文被拦下'] },
   );
+  // skill 自带的闸，会话重开后接着管（#354）：挂的事件、匹配范围和命令要和安装器写的一致，再照那条命令实跑
+  const skillGate = ourHookGroups('claude', process.execPath, path.join(dir, 'runtime'), '').find(x => x.hooks[0].command.includes('hooks/skill-gate.sh'));
+  const heldBy = (settings.hooks?.PreToolUse || []).flatMap(x => (x.matcher === skillGate.matcher ? x.hooks || [] : [])).find(h => /^(sh "[^"]+") "[^"]+"$/.exec(h.command || '')?.[1] === skillGate.hooks[0].command.replace(/ "[^"]*"$/, ''));
+  const gateBad = heldBy ? skillGateProblems((input, extra) => {
+    const r = run('/bin/sh', ['-c', heldBy.command], { input, env: extra });
+    return { ...r, status: r.code };
+  }) : [];
+  results.push(!heldBy
+    ? { name: 'skill 的闸重开后接着管', status: 'warn', detail: ['没装 skill-gate：会话退出重开后，自动化体检的点名闸不起作用', '装法：node tools/install.mjs --apply'] }
+    : gateBad.length
+      ? { name: 'skill 的闸重开后接着管', status: 'fail', detail: gateBad }
+      : { name: 'skill 的闸重开后接着管', status: 'ok', detail: ['按设置里的命令实跑：留过条子的会话交给闸，别的会话放过'] });
   // 领航员（#315）：照设置里的命令走两步，进度换到临时目录；顺带看步骤单本人点过头没有、原 skill 后来改过没有
   if (!noGate.length) {
     const cmdAt = at => gates.get(MOUNTS.find(m => m[2] === at && m[0] !== 'UserPromptExpansion').join(' '));

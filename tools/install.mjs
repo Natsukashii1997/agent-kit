@@ -31,7 +31,9 @@ const GUARD_TIMEOUT_SEC = 30;
 const ORGANIZE_TIMEOUT_SEC = 5;
 const REVIEW_TOOLS = 'Agent|Task|SendMessage';
 const GH_PR = 'Bash(gh pr *)';
-const CO_DRIVER_TIMEOUT_SEC = 20; // 领航要读会话记录和中间稿；超时等于放行
+// 和 my-skills 自动化体检 SKILL.md 里那条钩子管的工具一样
+const SKILL_GATE_TOOLS = 'Bash|Monitor|Edit|Write|mcp__terminal__run_in_terminal|mcp__plugin_desktop-commander_desktop-commander__start_process';
+const CO_DRIVER_TIMEOUT_SEC = 20; // 领航要读会话记录和中间稿，skill 的闸也要读会话记录；超时等于放行
 export const ORGANIZE_LEGACY_DIR = home => path.join(home, '.claude', 'hooks', 'session-organize-once');
 // 已经拆掉的 hook（#314，2026-12-23）。设置改了，开着的会话会自己重读；还没读到的那一小段时间里仍按旧命令跑，
 // 而 python3 找不到脚本时退出码是 2，在 UserPromptSubmit 上等于拦住用户的消息。所以副本里给这几个路径各留一个空文件（退出 0、不输出）。
@@ -127,7 +129,7 @@ export function stableNode(execPath = process.execPath, exists = fs.existsSync) 
   return execPath;
 }
 
-export function ourHookGroups(tool, node = stableNode(), base = KIT) {
+export function ourHookGroups(tool, node = stableNode(), base = KIT, python = tool === 'claude' ? stablePython() : '') {
   const cmd = file => `"${node}" "${path.join(base, 'hooks', file)}"`;
   // Artifact 和 publish_files 是发网页的工具，只有 Claude 有（pitfalls.mjs 的 G-28）
   const remindMatcher = tool === 'claude' ? 'Bash|Edit|Write|MultiEdit|NotebookEdit|Artifact|mcp__claude-artifacts__publish_files' : 'Bash|apply_patch|Edit|Write';
@@ -140,6 +142,8 @@ export function ourHookGroups(tool, node = stableNode(), base = KIT) {
     ...(tool === 'claude' ? [
       { matcher: REVIEW_TOOLS, hooks: [{ type: 'command', command: cmd('review-gate.mjs'), timeout: TIMEOUT_SEC }] },
       { matcher: 'Bash', hooks: [{ type: 'command', command: cmd('pr-gate.mjs'), if: GH_PR, timeout: TIMEOUT_SEC }] },
+      // skill 自带的闸，会话重开以后接着管（#354）。撤回：删掉这一条重装
+      { matcher: SKILL_GATE_TOOLS, hooks: [{ type: 'command', command: `sh "${path.join(base, 'hooks', 'skill-gate.sh')}" "${python}"`, timeout: CO_DRIVER_TIMEOUT_SEC }] },
     ] : []),
   ];
 }
@@ -148,7 +152,7 @@ export function ourHookGroups(tool, node = stableNode(), base = KIT) {
 export function ourClaudeEvents(node = stableNode(), base = KIT, python = stablePython()) {
   const cmd = file => ({ type: 'command', command: `"${node}" "${path.join(base, 'hooks', file)}"`, timeout: TIMEOUT_SEC });
   const events = {
-    PreToolUse: ourHookGroups('claude', node, base),
+    PreToolUse: ourHookGroups('claude', node, base, python),
     // skill 调用日志（Codex 没有 Skill 工具，由 my-skills 月度体检读会话记录补）
     // PR 开成之后给出下一步（#326）
     PostToolUse: [{ matcher: 'Skill', hooks: [cmd('skill-usage.mjs')] }, { matcher: 'Bash', hooks: [{ ...cmd('pr-gate.mjs'), if: GH_PR }] }],
@@ -212,6 +216,24 @@ export const REMIND_PROBES = [
   ['写进脚本的正式版 Chrome 启动命令', 'Write', { file_path: '/x/shot.sh', content: PROBE }],
 ];
 
+// skill-gate（#354）：装机自检和体检共用。临时的家目录里放一张条子，条子上的闸一律拦；条子上的会话要拦下，别的会话放过
+export function skillGateProblems(run) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-skill-gate-'));
+  try {
+    const [notes, skill] = [['Library', 'Application Support', 'my-skills', 'gates'], ['.claude', 'skills', 'x']].map(at => path.join(dir, ...at));
+    for (const at of [notes, skill]) fs.mkdirSync(at, { recursive: true });
+    fs.writeFileSync(path.join(skill, 'gate.py'), 'import json, sys\nprint("拦 " + json.load(sys.stdin)["session_id"])\n');
+    fs.writeFileSync(path.join(notes, 'noted'), path.join(skill, 'gate.py'));
+    const [mine, other] = ['noted', 'other'].map(session_id => run(JSON.stringify({ session_id, tool_name: 'Bash', tool_input: { command: 'ls' } }), { HOME: dir, PYTHONIOENCODING: 'utf-8' }));
+    return [
+      ...(String(mine.stdout).trim() === '拦 noted' ? [] : [`skill-gate 没照条子叫闸（${mine.stderr || mine.stdout || '没有输出'}）`]),
+      ...(other.status !== 0 || String(other.stdout).trim() ? [`skill-gate 没放过没有条子的会话（退出码 ${other.status}，${other.stdout || other.stderr}）`] : []),
+    ];
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // 装之前先让两个 hook 各跑一次，确认在这台电脑上能用。只测脚本本身；写进设置的那条命令能不能跑，由 tools/doctor.mjs 测。
 export function selfTest(base = KIT, node = process.execPath, python = stablePython()) {
   const run = (file, input, env = {}) =>
@@ -233,6 +255,7 @@ export function selfTest(base = KIT, node = process.execPath, python = stablePyt
   if (s.status !== 0) problems.push(`skill-usage 跑不起来（退出码 ${s.status}，${s.stderr || s.stdout}）`);
   const b = run('bash-precheck.mjs', { tool_name: 'Bash', tool_input: { command: 'cd /x && rm -f "$O"/*.zip' } });
   if (b.status !== 0 || !String(b.stdout).includes('"deny"')) problems.push(`bash-precheck 没拦下 rm 变量加通配符（退出码 ${b.status}，${b.stderr || b.stdout}）`);
+  problems.push(...skillGateProblems((input, env) => spawnSync('sh', [path.join(base, 'hooks', 'skill-gate.sh'), python], { input, encoding: 'utf8', env: { ...process.env, ...env }, timeout: 10000 })));
   // 收尾检查（#254）：状态写〔已结束〕、正文写着未验证，应拦一次
   const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-wrapup-'));
   const wtFile = path.join(wt, 't.jsonl');
@@ -633,7 +656,7 @@ function install(argv, home, env) {
       console.error(`自检没通过，什么都没改：\n- ${problems.join('\n- ')}`);
       return 1;
     }
-    plan.push('自检通过：guard-git 拦下了强推 main，lessons-remind 拦下了后台启动正式版 Chrome（直接跑的、写进脚本的都拦），skill-usage 能跑，bash-precheck 拦下了 rm 变量加通配符，wrapup-guard 拦下了写着「未验证」的〔已结束〕，首轮整理钩子用 Python 跑通，领航员给出第 1 步并拦下了提前写的网页，共用 git 钩子拦下了没写「同类：」的修复提交、规则检查抓到了截取 ISO 时间。');
+    plan.push('自检通过：guard-git 拦下了强推 main，lessons-remind 拦下了后台启动正式版 Chrome（直接跑的、写进脚本的都拦），skill-usage 能跑，skill-gate 照条子叫闸，bash-precheck 拦下了 rm 变量加通配符，wrapup-guard 拦下了写着「未验证」的〔已结束〕，首轮整理钩子用 Python 跑通，领航员给出第 1 步并拦下了提前写的网页，共用 git 钩子拦下了没写「同类：」的修复提交、规则检查抓到了截取 ISO 时间。');
     plan.push(`hook 脚本和 LESSONS.md 复制到 ${runtime}，设置里指向那里；共用 git 钩子复制到 ${path.join(runtime, 'git-hooks')}，各仓库 scripts/hooks/ 的转发找的是这里。`);
   }
 
