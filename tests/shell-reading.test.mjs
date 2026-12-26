@@ -8,8 +8,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { check } from '../hooks/bash-precheck.mjs';
 import { decide } from '../hooks/guard-git.mjs';
-import { closeOf, segments, splitHeredocs, stripHeredocBodies } from '../hooks/lib/common.mjs';
+import { closeOf, readings, segments, splitHeredocs, substitutions } from '../hooks/lib/common.mjs';
 import { checkPitfalls } from '../hooks/lib/pitfalls.mjs';
+import { prCommands } from '../hooks/pr-gate.mjs';
 
 const PUSH = 'git push --force origin main';
 const denied = cmd => Boolean(decide(cmd, { cwd: os.tmpdir(), currentBranch: () => 'topic', leakedCommits: () => null, checkMerge: () => null, hooksDrift: () => null }));
@@ -49,12 +50,21 @@ const RUNS = [`zsh -f -c 'test "$(echo a --jq '\\''[.a]|join(" ")'\\'')" = "x y"
   `echo $$'\\'\n${PUSH}\n'`, `c=a; echo $\\\n[ #c ]; ${PUSH}`, `x=(;'\n${PUSH}\n')`, `cat <<EO'F'\nEOF\n${PUSH}\nEO`, `l='# x'; [[ $l =~ ^(//|#) ]] && git push 2>&1 --force origin main`, `$ ( # it's\n:)\t#it's; ${PUSH}`,
   // 收尾词后面紧跟 )、粗切时跨行的 git、制表符后面的注释（#343 审查 P2-16、P3-16、P3-19）
   `git commit -m "$(cat <<'EOF'\nmsg\nEOF)"\n${PUSH}\ngit commit -m "$(cat <<'EOF'\nmsg2\nEOF\n)"`, `cat <<!\nit's\n!\ngit \\\n  push --force origin main`, `cat <<!\nit's\n!\n# a\\\n${PUSH}`, `echo a\t# it's\n${PUSH}`, `\`\n${PUSH}\n# \``,
+  // 藏在命令替换、-c 的脚本、变量、重定向后面的（#344）；喂给 shell 的 heredoc，开头行带着重定向（#345 审查 P1-01、P1-02）
+  ...["bash -s <<'EOF' 200>x.lock", "cat <<'EOF' | bash -s 10>&1", "12>x bash <<'EOF'"].map(line => `${line}\n${PUSH}\nEOF`),
+  ...["bash <<'EOF' 2>&1", "bash 2>&1 <<'EOF' | tail -3", "cat <<'EOF' | bash >&2", "bash <<'EOF' >|a", `NOTE="a | b c" bash <<'EOF'`, "2>&1 bash <<'EOF'"].flatMap(line => [`echo "$(${line}\n${PUSH}\nEOF\n)"`, `x=\`${line}\n${PUSH}\nEOF\n\``]),
+  `out=$(${PUSH} 2>&1)`, `out=\`${PUSH}\``, `echo "it's $(${PUSH})"`, `out=\`echo \\\`${PUSH}\\\`\``, `echo \${x:-$(${PUSH})}`, `echo $(( $(${PUSH}) + 1 ))`, `cd "$(${PUSH})"`, `out=$(bash -c "${PUSH}")`, `cat <<EOF\nit's $(${PUSH})\nEOF`, `cat <<-EOF\n\t\`${PUSH}\`\n\tEOF`,
+  `echo \`echo 'it'\\\\''s'; ${PUSH}\``, `echo "\`echo \\"it's\\"; ${PUSH}\`"`, `echo \`echo a # it's\n${PUSH}\``, `cat <<EOF\nit's \`echo 'it'\\\\''s'; ${PUSH}\`\nEOF`, `echo "a \`echo b\` $(echo \`${PUSH}\`)"`,
+  `zsh -f -c 'echo '\\''a'\\''; ${PUSH}'`, `bash -c "echo \\"a\\"; ${PUSH}"`, `bash -c $'echo \\'a\\'; ${PUSH}'`, `bash -c "bash -c \\"echo \\\\\\"a\\\\\\"; ${PUSH}\\""`,
+  `P="env -u X"; $P ${PUSH}`, `P=env; "$P" ${PUSH}`, `$(echo env) ${PUSH}`, 'P="-c a.b=c"; git $P push --force origin main', 'P="-c a.b=c"; git ${=P} push --force origin main', `P="env -u X"; $=P ${PUSH}`,
+  `>/dev/null ${PUSH}`, `2>&1 ${PUSH}`, `<<<\\; ${PUSH}`, `\\${PUSH}`, `=${PUSH}`, `true &!${PUSH}`, `time ! ${PUSH}`, `\${x}${PUSH}`, `$x'git' push --force origin main`, 'git push --force origin main>a', 'git push --force origin \\main',
 ];
 // 强推只是文字，不会执行的
 const TEXT = [
   `cat <<'PR-BODY'\n${PUSH}\nPR-BODY`, `cat <<\\EOF\n${PUSH}\nEOF`, `cat <<"END X"\n${PUSH}\nEND X`, `cat <<-'A.B'\n\t${PUSH}\n\tA.B`, `cat <<EOF\n\tEOF\n${PUSH}\nEOF`,
   `echo a;# ${PUSH}`, `echo a \\\n# ; ${PUSH}`, `echo $'it\\'s; ${PUSH}'`, `echo "$(cat <<'EOF'\nit's\n${PUSH}\nEOF\n)"`,
   `cat > a.sh <<'EOF'\nx=$(cat <<'EOF'\nb\nEOF)\n${PUSH}\nEOF`, `echo "$(echo a # ${PUSH}\n)"`,
+  `echo '$(${PUSH})'`, `echo "\\$(${PUSH})"`, `echo "\\\`${PUSH}\\\`"`, `cat <<'EOF'\n$(${PUSH})\nEOF`, `cat <<EOF\n\\$(${PUSH})\nEOF`, `bash -c "echo \\"a; ${PUSH}\\""`, `zsh -f -c 'echo '\\''a; ${PUSH}'\\'''`, `echo >a git push --force origin main`,
 ];
 // 强推也只是文字，但前面的写法两种 shell 读得不一样，读不准就拦：多拦的代价。真实命令 20 万条里没有一条这样的
 const TOO_CAREFUL = [`( : )# ${PUSH}`, `[[ $l =~ ^(#|//) ]] || true\necho "说明（见下）(${PUSH})"`];
@@ -75,27 +85,10 @@ test('真的 bash、zsh 会执行的强推都拦得下，只是文字的不拦',
 
 // 上面的样本是一条条想出来的，总有想不到的。这里把零件随便接，中间夹一条强推：钩子放行、shell 却真推了，就是读错了。
 // 种子固定，每次都是同一批。拿以前的读法跑这一批：#342 之前漏 409 条，返修中间的两版漏 24 条和 10 条。
-// 换种子、改零件会碰上两类已知的漏，不是读错：重定向写在命令前面（<<<\; git push）、命令名前面贴着空变量（${x} git push）
 const PARTS = [
   "'", '"', '`', '$(', '$((', '((', '(', ')', '))', ' =(', 'x=(', '{ ', '; }', '${x:-', '${x//', '}', '$[', ']', "$'", '$$', '\\', '\\\n', "\\'", '\\"', '#', ' # ', "# it's\n", "'a b'", '"a"', '"$(', ')"', "$(echo 'a)')", '`echo a`', `'"'`,
   '$?', '1<<2', '<<EOF', "<<'EOF'", '<<-EOF', '<<1', '<<<', '\nEOF\n', '\n1\n', '\n1) ', 'case a in ', 'a) ', ';; esac', '[[ a =~ ^(#|b) ]]', 'if :; then ', '; fi', 'echo ', ' a ', '; ', ' && ', ' | ', '\n', '\n',
 ];
-// guard-git 不看 $( … ) 和反引号里面的命令，那是另一回事；这里替它往里看，剩下的才是读错的
-const inner = s => {
-  const out = [];
-  for (let i = 0; i < s.length; i++) {
-    if (s[i] === '\\') i++;
-    else if (s[i] === '`' || (s[i] === '$' && s[i + 1] === '(')) {
-      const open = s[i] === '`' ? i : i + 1;
-      const end = closeOf(s, open);
-      out.push(s.slice(open + 1, end));
-      i = s[i] === '`' ? end : open;
-    }
-  }
-  return out;
-};
-const seen = (cmd, deep = 0) => denied(cmd) || (deep < 3 && inner(stripHeredocBodies(cmd)).some(x => seen(x, deep + 1)));
-
 test('零件随机拼出来的两万条命令：钩子放行的，真 shell 一条都没推出去', t => {
   const ran = runner(t);
   let seed = 26;
@@ -104,11 +97,31 @@ test('零件随机拼出来的两万条命令：钩子放行的，真 shell 一�
   let passed = 0;
   for (let n = 0; n < 2e4; n++) {
     const cmd = [some(1, 6), pick(['\n', '; ']), PUSH, pick(['\n', '; ']), some(0, 4)].join('');
-    if (seen(cmd)) continue;
+    if (denied(cmd)) continue;
     passed += 1;
     assert.ok(!ran(cmd), `shell 会执行，却没拦：\n${cmd}`);
   }
   assert.ok(passed > 200, `放行的太少，这一轮等于没测：${passed} 条`);
+});
+
+test('一段命令拆成参数：和真的 bash、zsh 拆得一样', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-reading-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'git'), '#!/bin/sh\nprintf "%s\\0" "$@" > "$ARGS"\n', { mode: 0o755 });
+  const env = { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, ARGS: path.join(dir, 'args'), LANG: 'en_US.UTF-8' };
+  const shells = [['/bin/bash', '--norc', '--noprofile'], ['/bin/zsh', '-f']].filter(([bin]) => fs.existsSync(bin));
+  for (const args of [
+    'a "b c" \'d "e" f\' g', `'it'\\''s' "it's"`, 'a\\ b \\"c\\" \\\\ \\$x', '"a \\"b\\" \\\\ \\$x \\n \\` c"', `$'it\\'s\\n\\tb' c`, '"" \'\' a""b', 'a\tb  c', 'k=v --x="a b" -m"c d"',
+    '2>&1 a', 'a 2>/dev/null b', 'a >/dev/null 2>&1 b', 'a>/dev/null b', 'a2>/dev/null b', 'a &>/dev/null b', 'a <>/dev/null b', 'a <<<"x y" b', 'a 2>&- b', 'a 2 >/dev/null 3', "'>x' b", '\\>x b', '"2>&1" b', 'a >"/dev/null" b', 'a "2">/dev/null b', 'a \\2>/dev/null b',
+  ]) for (const [bin, ...opts] of shells) {
+    fs.rmSync(env.ARGS, { force: true });
+    spawnSync(bin, [...opts, '-c', `git ${args}`], { cwd: dir, env, stdio: 'ignore', timeout: 1e4 });
+    assert.deepEqual(readings(`git ${args}`).at(-1), ['git', ...fs.readFileSync(env.ARGS, 'utf8').split('\0').slice(0, -1)], `${bin}：git ${args}`);
+  }
+});
+
+test('替换只拿最外层的：里面套着的留给下一层，反引号去一层转义，单引号里和转义过的不算', () => {
+  assert.deepEqual(substitutions('a $(b $(c) `d`) "`e \\`f\\``" \'$(g)\' \\$(h)'), ['b $(c) `d`', 'e `f`']);
 });
 
 test('heredoc 拆成命令和正文；等不到收尾行的不当正文吞掉', () => {
@@ -160,6 +173,27 @@ test('硬造的长命令，三个检查都在钩子的时限里看完', () => {
       run(cmd);
       const took = performance.now() - from;
       assert.ok(took < 1e4, `${name}看 ${JSON.stringify(unit)} × 15000 用了 ${Math.round(took)} 毫秒`); // G-30：10 秒是钩子自己的时限，超时等于放行；实测最慢 0.2 秒
+    }
+  }
+});
+
+// 往替换和脚本里一层层看（#344），同一段文字会从几条路走到，没收住的话耗时逐层相乘。按 CPU 时间算：机器忙的时候，墙上时间会翻几倍
+test('替换、脚本、heredoc 并排几万处、一层套一层：守卫和开 PR 检查都看得完，最里面的强推也拦得下', () => {
+  const nest = (open, close, n) => open.repeat(n) + PUSH + close.repeat(n);
+  let quoted = PUSH; // 一层套一层的 -c，里面的引号跟着转义，长度成倍涨
+  while (quoted.length < 1e5) quoted = `bash -c '${quoted.replaceAll("'", "'\\''")}; echo $(ls)'`;
+  const docs = Array.from({ length: 1e4 }, (_, i) => `E${i}`);
+  const nested = { "bash <<'E'": [...docs.map(e => `bash <<'${e}'`), PUSH, ...docs.toReversed()].join('\n'), '$(': nest('$(', ')', 1.5e4), '"$(': nest('"$(', ')"', 1.5e4), 'bash -c "$(': nest('bash -c "$(', ')"', 5e3), 'echo $(bash -c "echo $(': nest('echo $(bash -c "echo $(', ')")', 3e3), 'bash -c': quoted };
+  const flat = ['a=$(b);', '`a`;', '"$(', "bash -c '", 'bash -c "', '$x ', '$x time ', '>a ', "'\\''", 'bash -c "$(a)";', 'cat <<EOF\n$(a)\nEOF\n'].map(unit => [unit, unit.repeat(1.5e4)]);
+  const some = docs.slice(0, 2e3); // 每一层都有两条路走到里面，看过的不记就要 10 秒
+  const twice = [...some.map(e => `bash <<${e}\n$(`), 'ls', ...some.toReversed().map(e => `)\n${e}`)].join('\n');
+  for (const [name, cmd] of [...Object.entries(nested), ...flat, ['bash <<E $(', twice], ['<<E', `cat ${'<<E '.repeat(5e3)}\n${'E\n'.repeat(5e3)}`]]) {
+    for (const [by, run] of Object.entries({ 守卫: denied, 开PR: c => prCommands(c, os.tmpdir()) })) {
+      const from = process.cpuUsage();
+      const hit = run(cmd);
+      const { user, system } = process.cpuUsage(from);
+      assert.ok(user + system < 5e6, `${by}看 ${JSON.stringify(name)} 用了 ${Math.round((user + system) / 1000)} 毫秒`);
+      if (by === '守卫' && nested[name] === cmd) assert.ok(hit, `套在最里面的强推没拦：${name}`);
     }
   }
 });

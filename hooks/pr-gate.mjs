@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isEntry, parseJson, readStdin, segments, splitHeredocs, stripWrappers, tokenize } from './lib/common.mjs';
+import { isEntry, once, parseJson, readStdin, readings, segments, splitHeredocs, substitutions } from './lib/common.mjs';
 
 const quiet = fn => {
   try {
@@ -23,9 +23,12 @@ const quiet = fn => {
 };
 const VALUE_FLAGS = new Set(['--title', '-t', '--base', '-B', '--head', '-H', '--repo', '-R', '--label', '-l', '--assignee', '-a', '--reviewer', '-r', '--milestone', '-m', '--project', '-p', '--template', '-T', '--recover']);
 
-// 命令里的 gh pr create / edit：{ action, dir, body, given }。given：给没给正文；body：读得到的正文，读不到是 null
-export function prCommand(command, cwd = process.cwd()) {
-  const { text, bodies } = splitHeredocs(command);
+// 命令里的每一条 gh pr create / edit：{ action, dir, body, given }。given：给没给正文；body：读得到的正文，读不到是 null。
+// 写在命令替换里的也算（url=$(gh pr create …)），一层层往里看；heredoc 正文在最外层就拆走了，往里传（#344）
+const isPr = t => path.basename(t[0] || '') === 'gh' && t[1] === 'pr' && ['create', 'new', 'edit'].includes(t[2]);
+export function prCommands(command, cwd = process.cwd(), docs = null, depth = 0) {
+  const { text, bodies } = docs ? { text: command, bodies: docs } : splitHeredocs(command);
+  const found = [];
   let dir = cwd;
   const at = p => path.resolve(dir, p.replace(/^~(?=\/|$)/, os.homedir()).replace(/^\$\{?HOME\}?(?=\/|$)/, os.homedir()));
   // 同一条命令里先用 heredoc 写文件、再拿它当正文的，这时文件还没写出来，直接看 heredoc
@@ -35,9 +38,11 @@ export function prCommand(command, cwd = process.cwd()) {
   })?.body;
   const fromFile = file => (/\$(?!\{?HOME\b)/.test(file) ? null : written(file) ?? quiet(() => fs.readFileSync(at(file), 'utf8')));
   for (const seg of segments(text)) {
-    const t = stripWrappers(tokenize(seg));
+    if (depth < 8) for (const inner of substitutions(seg)) found.push(...prCommands(inner, dir, bodies, depth + 1));
+    const all = readings(seg);
+    const t = all.find(isPr) ?? all[0];
     if (t[0] === 'cd' && t[1]) dir = at(t[1]);
-    if (path.basename(t[0] || '') !== 'gh' || t[1] !== 'pr' || !['create', 'new', 'edit'].includes(t[2])) continue;
+    if (!isPr(t)) continue;
     const out = { action: t[2] === 'edit' ? 'edit' : 'create', dir, given: false, body: null, head: null };
     for (let i = 3; i < t.length; i++) {
       const [, flag, inline] = t[i].match(/^(--?[\w-]+)(?:=([\s\S]*))?$/) || [];
@@ -59,10 +64,11 @@ export function prCommand(command, cwd = process.cwd()) {
         else out.body = /\$[\w({]|`/.test(value) && !/\n/.test(value) ? null : value;
       }
     }
-    return out;
+    found.push(out);
   }
-  return null;
+  return found;
 }
+export const prCommand = (command, cwd) => prCommands(command, cwd)[0] ?? null;
 
 const bare = s => s.replace(/<!--[\s\S]*?-->/g, '').trim();
 const first = s => bare(s).split('\n').find(l => l.trim())?.trim() || '';
@@ -113,9 +119,16 @@ export function branchProblem(cmd, template) {
 }
 
 export function check(d) {
-  const cmd = prCommand(d.tool_input?.command || '', d.cwd);
-  if (!cmd || (cmd.action === 'edit' && !cmd.given)) return null;
-  const template = templateOf(cmd.dir);
+  const templates = once(templateOf);
+  for (const cmd of prCommands(d.tool_input?.command || '', d.cwd)) {
+    const out = checkOne(cmd, templates);
+    if (out) return out;
+  }
+  return null;
+}
+function checkOne(cmd, templates) {
+  if (cmd.action === 'edit' && !cmd.given) return null;
+  const template = templates(cmd.dir);
   if (!template) return null;
   const branch = branchProblem(cmd, template);
   const problems = !cmd.given ? ['没给正文'] : cmd.body === null ? [] : bodyProblems(cmd.body, template.text);
@@ -132,9 +145,9 @@ export const nextSteps = (repo, pr) => `PR 开好了：${repo}#${pr}。这次任
 
 export function after(d) {
   if (d.agent_id) return null;
-  const cmd = prCommand(d.tool_input?.command || '', d.cwd);
+  const cmd = prCommands(d.tool_input?.command || '', d.cwd).find(c => c.action === 'create');
   const said = typeof d.tool_response === 'string' ? d.tool_response : `${d.tool_response?.stdout || ''}\n${d.tool_response?.stderr || ''}`;
-  const url = cmd?.action === 'create' && said.match(/github\.com\/[\w.-]+\/([\w.-]+)\/pull\/(\d+)/);
+  const url = cmd && said.match(/github\.com\/[\w.-]+\/([\w.-]+)\/pull\/(\d+)/);
   const template = url && templateOf(cmd.dir);
   return template && ours(template) ? { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: nextSteps(url[1], url[2]) } } : null;
 }

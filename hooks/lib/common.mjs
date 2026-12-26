@@ -58,12 +58,17 @@ const SEPARATOR = /[;&|(){}\n]/;
 
 // 从 i 起读 shell 代码，读到末尾；one 为真时只读从 i 开始的那一对引号或括号，返回它收尾的位置，没收尾的返回末尾。
 // into 里给了哪个就记哪个：cuts 是注释和行尾接着写的反斜杠，docs 是 heredoc，都带着要挖掉的起止位置；
-// seps 是分隔符的位置，引号、$( … )、${ … }、` … ` 里面的不算
+// seps 是分隔符的位置，引号、$( … )、${ … }、` … ` 里面的不算；subs 是最外层的 $( … )、` … ` 里面那一截的起止。
+// 读完记下 rest：没收尾的 $(、(、` 里最里面那一层从哪开始
 function read(s, i, into = {}, one = false) {
   const levels = []; // 套着的双引号、反引号、圆括号、${，一层一个
   const waiting = []; // 这一行开了头、正文在下一行的 heredoc
   let tick = -1; // 正开着的反引号是第几层；没开是 -1
   let note = 1; // # 写在这里是不是注释：1 是，0 不是，2 说不准
+  const keep = (from, to, escaped) => { // 收掉一处替换：里面套着的先收掉、已经记过，去掉
+    while (into.subs?.at(-1)?.[0] > from) into.subs.pop();
+    if (from) into.subs?.push([from, to, escaped]);
+  };
   for (; i < s.length; i++) {
     if (into.docs && into.doubt) return s.length; // 拿不准就一段正文都不挖，不用往下读了
     const ch = s[i];
@@ -82,13 +87,17 @@ function read(s, i, into = {}, one = false) {
     into.doubt ||= next === '[' || (tick >= 0 && /['"]/.test(ch)) || (top?.kind === '{' && /['\n]/.test(ch)) || (top?.kind === '=(' && /[;&|<>]/.test(ch));
     if (next === '$') i++; // $$ 是进程号，跟后面的引号、括号不相干
     else if (next === '(' || next === '{') {
-      levels.push({ kind: next });
+      levels.push({ kind: next, from: i + 2 });
       note = Number(next === '(');
       i++;
+    } else if (ch === '`' && into.subs) { // 要拿出来接着看的：配对不管里面的引号，拿出来先去掉一层转义，和 shell 一样
+      const from = i + 1;
+      i = closeTick(s, i);
+      if (i < s.length) keep(from, i, top?.kind === '"' ? /\\([$`\\"])/g : /\\([$`\\])/g);
     } else if (ch === '`') {
       shut = tick >= 0;
       if (shut) levels.splice(tick); // 里面没收尾的跟着一起收掉
-      tick = shut ? -1 : levels.push({ kind: ch }) - 1;
+      tick = shut ? -1 : levels.push({ kind: ch, at: i + 1 }) - 1;
     } else if (ch === '"' || (ch === '}' && top?.kind === '{')) {
       shut = ch === '}' || top?.kind === ch;
       if (shut) levels.pop();
@@ -108,11 +117,11 @@ function read(s, i, into = {}, one = false) {
       const open = !top || top.open; // 外面没有引号、$( 这些
       if (open && SEPARATOR.test(ch)) into.seps?.push(i);
       if (ch === '(') {
-        levels.push({ kind: was || /[<>]/.test(s[i - 1]) ? '(' : '=(', open }); // '=(' 是紧贴着字的：数组、函数、通配
+        levels.push({ kind: was || /[<>]/.test(s[i - 1]) ? '(' : '=(', open, at: i + 1 }); // '=(' 是紧贴着字的：数组、函数、通配
         note = 1;
       } else if (ch === ')') {
         shut = /\($/.test(top?.kind); // 没有配对的，是 case 的 `模式)`
-        if (shut) levels.pop();
+        if (shut) keep(levels.pop().from, i);
         note = shut ? 2 : 1;
       } else if (/[{;&|\n]/.test(ch)) {
         note = /[{|]/.test(ch) ? 2 : 1;
@@ -128,6 +137,8 @@ function read(s, i, into = {}, one = false) {
     if (shut && one && !levels.length) return i;
   }
   into.doubt ||= levels.length > 0 || waiting.length > 0 || i > s.length; // 走过了头的，是单引号没收尾
+  const left = levels.findLast(l => /[(`]/.test(l.kind));
+  into.rest = left?.from ?? left?.at;
   return s.length;
 }
 
@@ -165,6 +176,15 @@ function closeSingle(s, i) {
   return s.length;
 }
 
+// i 指向反引号，返回下一个没转义的反引号在哪
+function closeTick(s, i) {
+  for (let j = i + 1; j < s.length; j++) {
+    if (s[j] === '`') return j;
+    if (s[j] === '\\') j++;
+  }
+  return s.length;
+}
+
 // 从 open（指向 ( 或 `）找到配对的收尾位置；找不到就到末尾
 export const closeOf = (s, open) => read(s, open, {}, true);
 
@@ -176,6 +196,35 @@ export function blankSubst(seg, mark = '_') {
       i = closeOf(seg, seg[i] === '`' ? i : i + 1);
       out += mark;
     } else out += seg[i];
+  }
+  return out;
+}
+
+// 最外层的 $( … ) 和 ` … ` 里面的命令，再往里的由调用方接着看
+export function substitutions(s) {
+  const seen = { subs: [] };
+  read(s, 0, seen);
+  return seen.subs.map(([from, to, escaped]) => (escaped ? s.slice(from, to).replace(escaped, '$1') : s.slice(from, to)));
+}
+
+// 没收尾的 $(、(、` 里面那一截，取最里层的；都收了尾是空串。heredoc 的开头行常常只有半截：`out=$(bash <<'EOF' 2>&1` 要从 bash 起才读得准
+export function unclosed(s) {
+  const seen = {};
+  read(s, 0, seen);
+  return seen.rest ? s.slice(seen.rest) : '';
+}
+
+// heredoc 的收尾词没加引号时，正文里的 $( … ) 和 ` … ` 照样执行：整处原样交出来，读不准的由 flow 粗切。
+// 引号在正文里是普通字，所以不能把正文整段交给 read
+export function heredocSubstitutions({ opener, body }) {
+  const out = [];
+  for (let i = /<<-?[ \t]*[\w.-]/.test(opener) ? 0 : body.length; i < body.length; i++) {
+    if (body[i] === '\\') i++;
+    else if (body[i] === '`' || (body[i] === '$' && body[i + 1] === '(')) {
+      const end = (body[i] === '`' ? closeTick : closeOf)(body, i);
+      out.push(body.slice(i, end + 1));
+      i = end;
+    }
   }
   return out;
 }
@@ -387,6 +436,89 @@ export function stripWrappers(tokens) {
     return t;
   }
 }
+
+// 照 shell 的规矩拆成参数：反斜杠、$'…' 都认，没加引号的重定向连同目标去掉；$( … )、` … `、${ … }、$x 不展开，原样留着。
+// bare 是去掉这些以后剩下的字：它们展开出来可能是空的，`${x}git push` 执行的就是 git
+const REDIRECT = /(?:&>>?|<<<|<<-?|<>|>>|[<>])&?/y;
+const VARIABLE = /\$(?:[=~^]*(?:[A-Za-z_]\w*|\d)|[@*#?!$-])/y;
+const matchAt = (re, s, i) => ((re.lastIndex = i), re.exec(s)?.[0]);
+function words(seg) {
+  const out = [];
+  let cur = null;
+  let at = 0; // 正在看的字从哪开始
+  let quoted = false; // 在双引号里
+  let target = false; // 下一个词是重定向的目标
+  const add = (text, bare = text) => {
+    cur ??= { text: '', bare: '', at };
+    cur.text += text;
+    cur.bare += bare;
+  };
+  const end = () => {
+    if (cur && !target) out.push(cur);
+    if (cur) target = false;
+    cur = null;
+  };
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    const next = seg[i + 1];
+    let found;
+    at = i;
+    if (ch === '\\') {
+      i++;
+      if (next !== undefined && next !== '\n') add(quoted && !/[$`"\\]/.test(next) ? ch + next : next);
+    } else if (ch === '"') {
+      quoted = !quoted;
+      add('');
+    } else if (ch === '`' || (ch === '$' && (next === '(' || next === '{'))) {
+      const stop = closeOf(seg, i);
+      add(seg.slice(i, stop + 1), '');
+      i = stop;
+    } else if (ch === '$' && (found = matchAt(VARIABLE, seg, i))) {
+      add(found, '');
+      i += found.length - 1;
+    } else if (quoted) add(ch);
+    else if (ch === "'" || (ch === '$' && next === "'")) {
+      const stop = closeSingle(seg, i);
+      add(ch === "'" ? seg.slice(i + 1, stop) : seg.slice(i + 2, stop).replace(/\\(.)/gs, (_, c) => ({ n: '\n', t: '\t' })[c] ?? c));
+      i = stop;
+    } else if (/[ \t\n]/.test(ch)) end();
+    else if ((found = matchAt(REDIRECT, seg, i)) && i + found.length < seg.length) { // 落在末尾的是 <( … )、>( … )，切掉了括号，算参数
+      if (cur && !/^\d$/.test(seg.slice(cur.at, i))) end(); // 紧贴着的一位数字是文件描述符，不是参数；加了引号就是参数
+      cur = null;
+      target = true;
+      i += found.length - 1;
+    } else add(ch);
+  }
+  end();
+  return out;
+}
+
+// 一段命令执行的是什么，两种读法都给，一样的只给一份。先是 tokenize 那种：不认反斜杠，把重定向也当参数。读得不准，但守授权的钩子
+// 靠它拦下的，换了读法也得照旧拦下。后一种照 shell 的规矩读，命令名前面的变量、`!`、zsh 的 `=`、coproc 一并去掉（#344）
+export function readings(seg) {
+  const old = stripWrappers(tokenize(seg));
+  const all = words(seg);
+  let i = 0;
+  let name = '';
+  while (!name && i < all.length) {
+    const some = all.slice(i, i + 99).map(w => w.text); // 一次剥一截：变量和包装交替写几万个时，不用反复抄整段
+    const left = stripWrappers(some).length;
+    i += some.length - left;
+    if (left) name = all[i++].bare.replace(/^[!=]+|^coproc$/g, '');
+  }
+  const now = name ? [name, ...all.slice(i).map(w => w.text)] : [];
+  return JSON.stringify(old) === JSON.stringify(now) ? [now] : [old, now];
+}
+
+// 同样的参数只算一次。钩子一层层往里看时，同一处会从几条路走到
+export const once = fn => {
+  const known = new Map();
+  return (...args) => {
+    const key = JSON.stringify(args);
+    if (!known.has(key)) known.set(key, fn(...args));
+    return known.get(key);
+  };
+};
 
 // 一轮的开头：不是工具结果的 user 记录（文字、图片、附件都算）
 export function isTurnStart(d) {

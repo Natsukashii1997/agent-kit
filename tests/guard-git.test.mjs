@@ -400,6 +400,170 @@ test('真实执行的强推、--no-verify：照样拦（和文本混在一条命
     assert.ok(denied(cmd, onBranch('feature')), cmd);
 });
 
+// ---------- 藏在里面的命令（#344）：命令替换、-c 的脚本、变量和重定向后面 ----------
+
+const FORCE = 'git push --force origin main';
+
+test('命令替换和反引号里的强推、跳过钩子：一层层往里看，拦下（#344）', () => {
+  for (const cmd of [
+    `out=$(${FORCE} 2>&1)`,
+    `out=\`${FORCE}\``,
+    `echo "结果：$(${FORCE})"`,
+    `echo "it's \`${FORCE}\`"`,
+    `out=$(echo "$(${FORCE})")`,
+    `out=\`echo \\\`${FORCE}\\\`\``,
+    'echo "`git push --force origin \\"main\\"`"', // 反引号里的 \"：外面是双引号就去掉转义，不是就留着
+    `out=\`echo \\"; \\\\${FORCE}; echo \\"\``,
+    `out=$(cd repo && ${FORCE} | tail -1)`,
+    `for b in $(${FORCE}); do echo "$b"; done`,
+    `if [ -n "$(${FORCE})" ]; then ls; fi`,
+    `echo "\${out:-$(${FORCE})}"`,
+    `n=$(( $(${FORCE} | wc -l) + 1 ))`,
+    `cd "$(${FORCE})"`,
+    `git commit -m "$(${FORCE})"`,
+    `out=$(bash -c "${FORCE}")`,
+    `bash -c 'out=$(${FORCE})'`,
+    `out=$(bash <<'EOF'\n${FORCE}\nEOF\n)`,
+    // 开头行里的 $( 到正文后面才收尾，半截的一行也要读得准
+    ...["bash <<'EOF' 2>&1", "bash 2>&1 <<'EOF' | tail -3", "cat <<'EOF' | bash >&2", "bash <<'EOF' >|log", `NOTE="a | b c" bash <<'EOF'`, "2>&1 bash <<'EOF'"].map(line => `echo "$(${line}\n${FORCE}\nEOF\n)"`),
+    `if ! out=\`cd x && bash -s <<'EOF' 2>&1\n${FORCE}\nEOF\n\`; then ls; fi`,
+    `echo \`2>&1 bash <<'EOF'\n${FORCE}\nEOF\n\``,
+    `echo $(echo $(2>&1 bash <<'EOF'\n${FORCE}\nEOF\n))`,
+    `cat <<EOF\n推送：$(${FORCE})\nEOF`,
+    `cat > a.md <<EOF\nit's \`${FORCE}\`\nEOF`,
+    `cat <<EOF\n\`echo '\` it's "x \`${FORCE}\`\nEOF`, // 正文里的引号是普通字，反引号照样两两配对
+    `${'$('.repeat(20)}${FORCE}${')'.repeat(20)}`, // 套得太深，看到第 8 层就粗切
+    [...'abcdefghijkl'].reduceRight((inner, e) => `bash <<'${e}'\n${inner}\n${e}`, FORCE),
+    'out=$(git commit --no-verify -m x)',
+    'out=$(git config core.hooksPath /dev/null)',
+    'export GIT_CONFIG_GLOBAL=/tmp/g; out=$(git push origin feature)',
+    `GIT_CONFIG_GLOBAL=/tmp/g bash -c 'git push origin feature'`,
+    `GIT_CONFIG_GLOBAL=/tmp/g bash <<'EOF'\ngit push origin feature\nEOF`,
+    `echo $(git push origin feature)\nbash <<'EOF'\nexport GIT_CONFIG_GLOBAL=/tmp/g\necho $(git push origin feature)\nEOF`, // 同一句前面看过、没事，换了环境要重看
+    `echo ${'$('.repeat(8)}bash -c '${FORCE}'${')'.repeat(8)} $(bash -c '${FORCE}')`, // 同一段先在最深处碰上，浅的那处照样往里看
+    `out=$(gh api graphql -f query='mutation { mergePullRequest(input:{}) { x } }')`,
+  ])
+    assert.ok(denied(cmd), cmd);
+});
+
+test('命令替换里只读的命令、只是文字的：不拦（#344）', () => {
+  for (const cmd of [
+    'git diff $(git rev-parse HEAD) $(git merge-base origin/main HEAD)',
+    'tree=$(git merge-tree --write-tree origin/main HEAD)',
+    'n=$(gh pr view 3 --json state -q .state); gh pr list --head "$(git branch --show-current)"',
+    'sha=$(gh api repos/a/b/pulls/3 -q .head.sha 2>/dev/null || git rev-parse HEAD)',
+    'echo "$(git config core.hooksPath 2>/dev/null)" $(git config --get core.hooksPath)',
+    'out=$(git push -u origin claude/344-x 2>&1); echo "$out"',
+    `echo '$(${FORCE})'`,
+    `echo "\\$(${FORCE})"`,
+    `git commit -m 'fix: \`${FORCE}\`'`,
+    `git commit -m "fix: \\\`${FORCE}\\\`"`,
+    `x=$(echo "说明; ${FORCE}")`,
+    ...["cat <<'EOF'", "cat <<'EOF' 2>&1", "python3 - <<'EOF' 2>&1 | tail -3", "bash deploy.sh <<'EOF' 2>&1", "bash -c 'wc -l' 2>&1 <<'EOF'", "bash <(ls) <<'EOF'"].map(line => `x=$(${line}\n${FORCE}\nEOF\n)`),
+    `bash -c "cat <<'EOF'\n${FORCE}\nEOF"`,
+    `bash <<'A'\ncat <<'B'\n${FORCE}\nB\nA`,
+    `cat <<'EOF'\n$(${FORCE})\nEOF`,
+    `cat <<\\EOF\n\`${FORCE}\`\nEOF`,
+    `cat <<EOF\n\\$(${FORCE}) \\\`${FORCE}\\\`\nEOF`,
+  ])
+    assert.ok(!denied(cmd), cmd);
+});
+
+test('命令替换里的合并照样核对，而且只核对一次；替换里的 cd 只管替换里面（#344）', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-sub-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const [main, feat] = ['main', 'feat'].map(n => (fs.mkdirSync(path.join(root, n)), path.join(root, n)));
+  const seen = [];
+  const opts = { ...onBranch('feature'), cwd: feat, checkMerge: target => (seen.push(target), '没核对') };
+  for (const [cmd, dir] of [
+    ['out=$(gh pr merge 1 --squash 2>&1)', feat],
+    ['out=`gh pr merge 1 --squash`', feat],
+    [`cd ${main} && out=$(gh pr merge 1 2>&1)`, main],
+    [`out=$(cd ${main} && gh pr merge 1)`, main],
+    ['P="env -u X"; $P gh pr merge 1 2>&1', feat],
+    [`zsh -c 'echo '\\''a'\\''; gh pr merge 1'`, feat],
+  ]) {
+    seen.length = 0;
+    assert.match(decide(cmd, opts)?.reason || '', /^已拦下合并：没核对/, cmd);
+    assert.deepEqual(seen, [{ dir, pr: '1', repo: null, head: null }], cmd);
+  }
+  seen.length = 0;
+  assert.equal(decide('out=$(gh pr merge 1 --squash 2>&1); echo "$(gh pr merge 1 --squash)"', { ...opts, checkMerge: target => (seen.push(target), null) }), null);
+  assert.equal(seen.length, 1, '核对一次要联网，最多 27 秒；同一个 PR 核对两次会撞上钩子 30 秒的时限，超时等于放行');
+  const byDir = { ...onBranch(null), currentBranch: d => path.basename(d), cwd: feat };
+  for (const cmd of [`out=$(cd ${main} && git push -f)`, `cd ${main} && out=$(git push -f)`, `cd ${main} && bash -c 'git push -f'`, `x=$(git push -f); cd ${main} && x=$(git push -f)`, `if x; then cd ${main}; fi; echo "$(git push -f)"`]) assert.ok(denied(cmd, byDir), cmd);
+  for (const cmd of [`top=$(cd ${main} && pwd); git push -f`, `echo "$(cd ${main}; ls)" && git push -f`]) assert.ok(!denied(cmd, byDir), cmd);
+});
+
+test('-c 后面的脚本里有转义的引号：整段脚本都看，不在引号处切断（#344）', () => {
+  for (const cmd of [
+    `zsh -c 'echo '\\''a'\\''; ${FORCE}'`,
+    `bash -c "echo \\"a\\"; ${FORCE}"`,
+    `bash -lc 'echo '"'"'a b'"'"' && ${FORCE}'`,
+    `bash -c $'echo \\'a\\'; ${FORCE}'`,
+    `bash -c "bash -c \\"echo \\\\\\"a\\\\\\"; ${FORCE}\\""`,
+    `bash -c "git push --force origin \\"main\\""`,
+  ])
+    assert.ok(denied(cmd), cmd);
+  for (const cmd of [`bash -c "echo \\"a; ${FORCE}\\""`, `zsh -c 'echo '\\''a; ${FORCE}'\\'''`, `git commit -m "说明 \\"a\\"; ${FORCE}"`]) assert.ok(!denied(cmd), cmd);
+});
+
+test('命令名前面、git 和子命令之间放了变量：照样认得出来（#344）', () => {
+  for (const cmd of [
+    `P="env -u X"; $P ${FORCE}`,
+    `\${P} ${FORCE}`,
+    `"$P" ${FORCE}`,
+    `"\${E[@]}" ${FORCE}`,
+    `env -i "\${E[@]}" ${FORCE}`,
+    `$A $B timeout 30 ${FORCE}`,
+    `P="env -u X"; $=P ${FORCE}`,
+    `P="env -u X"; $P bash <<'EOF'\n${FORCE}\nEOF`,
+    `$(command -v env) ${FORCE}`,
+    'P="-c http.proxy="; git $P push --force origin main',
+    'git ${=P} -C ../repo push --force origin main',
+    'git "${OPTS[@]}" push --force origin main',
+  ])
+    assert.ok(denied(cmd), cmd);
+  for (const cmd of ['A="python3 sheet.py"; $A push --force origin main', `echo $P ${FORCE}`, 'git log $R push --force origin main', 'git -C $R log main']) assert.ok(!denied(cmd), cmd);
+});
+
+test('读 core.hooksPath 时带着重定向的不算改；改的写法里混着重定向，照样拦（#344）', () => {
+  for (const cmd of ['git config core.hooksPath 2>/dev/null', 'git config core.hooksPath 2> /dev/null || true', 'git config core.hooksPath >/tmp/x 2>&1', 'git config core.hooksPath &>/dev/null', 'p=$(git -C ../repo config core.hooksPath 2>/dev/null)'])
+    assert.equal(decide(cmd, onBranch('feature')), null, cmd);
+  for (const cmd of ['git config core.hooksPath /dev/null 2>/dev/null', 'git config core.hooksPath 2>/dev/null /dev/null', 'git config 2>&1 core.hooksPath x', "git config core.hooksPath '>x'", 'git config --unset core.hooksPath 2>/dev/null', 'git config core.hooksPath 2>/dev/null <(true)', 'git config core.hooksPath "2">/dev/null'])
+    assert.match(decide(cmd, onBranch('feature'))?.reason || '', /不跑仓库的转发钩子/, cmd);
+});
+
+test('原来那种读法拦得下的照样拦，哪怕新读法看着没事：只收紧，不放松（#344）', () => {
+  for (const cmd of [
+    'git push --force origin topic > main',
+    `bash > -c '${FORCE}'`,
+    ...["bash -s <<'EOF' 200>x.lock", "cat <<'EOF' | bash -s 10>&1", "12>x bash <<'EOF'"].map(line => `${line}\n${FORCE}\nEOF`), // 两位以上的描述符
+    `out=$(2>&1 bash <<'EOF'\n${FORCE}\nEOF\n)`,
+  ])
+    assert.ok(denied(cmd), cmd);
+});
+
+test('重定向写在前面、贴着写、zsh 才有的写法：照样认得出来（#344）', () => {
+  for (const cmd of [
+    `>/dev/null ${FORCE}`,
+    `2>&1 ${FORCE}`,
+    `> log 2>&1 < /dev/null ${FORCE}`,
+    'git push --force origin main>log',
+    'git push --force origin main&>log',
+    'git push --force origin main&>>log',
+    'git push --force origin \\main',
+    `\\${FORCE}`,
+    `=${FORCE}`,
+    `true &!${FORCE}`,
+    `time ! ${FORCE}`,
+    `coproc ${FORCE}`,
+    `\${x}${FORCE}`,
+    `$x'git' push --force origin main`,
+  ])
+    assert.ok(denied(cmd), cmd);
+});
+
 // 合并前核对（agent-kit#210）：交合并执行器或 gh pr merge 前，PR 正文要有对应当前版本、结论可以合并的改动清单
 test('合并前核对：认得 gh pr merge 和合并执行器的写法，不是合并的命令不核对', async () => {
   const { mergeTarget } = await import('../hooks/guard-git.mjs');

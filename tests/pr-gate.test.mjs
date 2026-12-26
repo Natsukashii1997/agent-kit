@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { bodyProblems, prCommand } from '../hooks/pr-gate.mjs';
+import { bodyProblems, prCommand, prCommands } from '../hooks/pr-gate.mjs';
 
 const HOOK = fileURLToPath(new URL('../hooks/pr-gate.mjs', import.meta.url));
 const TEMPLATE = 'Closes #\n\n## 做了什么\n<!-- 写目的 -->\n\n## 测试\n<!-- 命令和原样结果 -->\n\n## 遗留 / 范围外发现\n\n## 要常浩定的事\n<!-- 没有就写「无」 -->\n';
@@ -104,6 +104,38 @@ test('命令拆解：带空格的标题、短参数、等号写法不会把别�
   assert.deepEqual(prCommand('gh pr create -t "加 -b 参数" -H x -b "正文"', '/').body, '正文');
   assert.equal(prCommand('GH_TOKEN=x gh pr create --title=a --body=b', '/').body, 'b');
   assert.equal(prCommand('git log | grep "gh pr create"', '/'), null);
+});
+
+test('写在命令替换里、变量后面的 gh pr create：正文照样核对，开成了照样给下一步（#344）', t => {
+  const { dir, run } = setup(t);
+  fs.mkdirSync(path.join(dir, 'sub'));
+  fs.writeFileSync(path.join(dir, 'sub', 'ok.md'), GOOD);
+  fs.writeFileSync(path.join(dir, 'ok.md'), '只有一句\n');
+  for (const c of [
+    'url=$(gh pr create --title x --body "只写一句")',
+    'url=`gh pr create --title x --fill`',
+    'echo "开好了：$(gh pr create -t x -F ok.md 2>&1 | tail -1)"',
+    'url=$(echo "$(gh pr create -t x -b 短)")',
+    "url=$(gh pr create -t x --body \"$(cat <<'EOF'\nRefs #1\nEOF\n)\" 2>&1)",
+    'out=$(gh pr edit 3 --body "改短" 2>&1)',
+    'top=$(cd sub && pwd); url=$(gh pr create -t x -F ok.md)', // 替换里的 cd 带不出来
+    'P="env -u X"; $P gh pr create -t x -b 短',
+    '>/dev/null gh pr create -t x -b 短',
+    'gh pr edit 3 --add-label a; url=$(gh pr create -t x -b 短)', // 每一条都查，不只头一条
+  ]) assert.equal(run(c)?.permissionDecision, 'deny', c);
+  for (const c of [
+    `url=$(gh pr create -t x --body "$(cat <<'EOF'\n${GOOD}EOF\n)" 2>&1)`,
+    `cat > b.md <<'EOF'\n${GOOD}EOF\nurl=$(gh pr create -t x --body-file b.md)`,
+    'url=$(cd sub && gh pr create -t x -F ok.md)',
+    'cd sub && url=$(gh pr create -t x -F ok.md)',
+    'url=$(gh pr create -t x --body "$BODY")',
+    'n=$(gh pr view 3 --json body); m=$(gh pr list)',
+    `echo '$(gh pr create --fill)'`,
+  ]) assert.equal(run(c), null, c);
+  assert.equal(prCommands('echo "$(echo "$(gh pr create -t x -b 短)")"', dir).length, 1);
+  assert.equal(prCommand('url=$(gh pr create -t x -b 短)', dir)?.body, '短');
+  const made = run('gh pr edit 3 --add-label a; url=$(gh pr create -t x -F b.md); echo "$url"', { hook_event_name: 'PostToolUse', tool_response: { stdout: 'https://github.com/me/demo/pull/7\n', stderr: '' } });
+  assert.match(made?.additionalContext || '', /merge_act\.py auto demo#7@/);
 });
 
 test('下一步只给主会话：子 agent 开的 PR 不说话；只获准开 PR 的写明到此为止', t => {
