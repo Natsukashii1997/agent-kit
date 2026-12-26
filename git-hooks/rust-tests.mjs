@@ -4,8 +4,8 @@
 // 按词法找，不解析语法：先抹掉注释、字符串、字符的内容，再认属性、数括号。
 // 边界：测试只认没有 test 就不编译的模块（含 `mod x;` 声明、开头写 #![cfg(test)] 的文件）和带 #[test] 的函数。
 // 零散的 #[cfg(test)] fn / use / const、平时也会编进去的 any(test, feature = "x")、文档注释里的示例，都算产品代码。
-// 认不出的：宏展开出来的用例；加 #[should_panic]、带值的提前返回（return Ok(());）、语句上的 cfg、断言包进 if false {}；
-// 断言原样挪进新写的 #[ignore] 用例或没人调用的函数，用例整条套进函数体、常量里（cargo 不收）；产品模块自己加编译条件、不带 #[cfg(test)] 的声明删掉；Cargo.toml 里关掉测试的设置。
+// 认不出的：#[cfg(test)] mod x; 指到的文件，名字不像测试的（support.rs、checks.rs），里面 #[test] 函数以外的辅助函数、共用断言；宏展开出来的用例；加 #[should_panic]、带值的提前返回（return Ok(());）、语句上的 cfg、断言包进 if false {}；
+// 用例挪走时关掉了、原处或旁边又新写了一条同名的；src/ 里的提前返回在用例里往前挪；断言原样挪进新写的 #[ignore] 用例或没人调用的函数，用例整条套进函数体、常量里（cargo 不收）；产品模块自己加编译条件、不带 #[cfg(test)] 的声明删掉；Cargo.toml 里关掉测试的设置。
 import path from 'node:path';
 
 // tests.rs、x_tests.rs、tests_unix.rs、x_test.rs

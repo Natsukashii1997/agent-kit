@@ -662,15 +662,16 @@ const ADD = 'pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n';
 const rustMod = (body, cfg = '#[cfg(test)]', name = 'tests') => `\n${cfg}\nmod ${name} {\n    use super::*;\n\n${body}}\n`;
 const rustFn = (name, body, attrs = '    #[test]\n') => `${attrs}    fn ${name}() {\n${body.map(l => `        ${l}\n`).join('')}    }\n`;
 const flat = body => `use super::*;\n\n${body.replace(/^ {4}/gm, '')}`; // 同样的测试单独放一个文件
-// 比两版仓库内容：after 里没写的文件两版一样，写 null 是删掉。两个提交用 fast-import 一次写进去，不用一步步 add、commit
-function rustRepo(t, attributes = '') {
+// 比两版仓库内容：after 里没写的文件两版一样，写 null 是删掉，写 { symlink } 是符号链接。两个提交用 fast-import 一次写进去，不用一步步 add、commit
+function rustRepo(t, attributes = '', renameLimit = 1000) {
   const { root, git } = repo(t);
   fs.writeFileSync(path.join(root, '.git/info/attributes'), attributes);
+  git('config', 'diff.renameLimit', String(renameLimit)); // 1000 是 git 的默认值
   git('config', 'diff.suppressBlankEmpty', 'true'); // 这样设了，没改的空行在 diff 里连开头的空格都没有
   return (before, after) => {
     const files = { 'app/Cargo.toml': '[package]\nname = "app"\n', 'app/src/lib.rs': 'mod a;\nmod b;\n', ...before };
     const commit = (n, all) => [`commit refs/heads/x\nmark :${n}\ncommitter t <t@example.com> 0 +0000\ndata 0`, ...(n > 1 ? [`from :${n - 1}`] : []), 'deleteall',
-      ...Object.entries(all).filter(([, text]) => text !== null).map(([f, text]) => `M 100644 inline ${f}\ndata ${Buffer.byteLength(text)}\n${text}`), `\nget-mark :${n}\n`].join('\n');
+      ...Object.entries(all).filter(([, text]) => text !== null).map(([f, text]) => `M ${text.symlink ? 120000 : 100644} inline ${f}\ndata ${Buffer.byteLength(text.symlink ?? text)}\n${text.symlink ?? text}`), `\nget-mark :${n}\n`].join('\n');
     const input = commit(1, files) + commit(2, { ...files, ...after });
     const [base, head] = execFileSync('git', ['fast-import', '--quiet', '--force'], { cwd: root, encoding: 'utf8', input }).trim().split('\n');
     let calls = 0;
@@ -890,7 +891,7 @@ test('Rust 源文件里的测试整段删掉、连文件一起删掉，各算一
   assert.deepEqual(diff({ 'app/src/a.rs': src }, { 'app/src/a.rs': ADD + rustMod(ONE + slow) }), [], '加在原有的测试模块里也一样');
 });
 
-test('tests/ 目录里的 Rust 测试以前就在看，照旧：报过的还报，看不见内容的照旧算不出来；别的语言不和 Rust 互相抵（agent-kit#347）', t => {
+test('tests/ 目录里的 Rust 测试以前就在看，照旧：报过的还报，看不见内容的照旧算不出来；别的语言的结果一个不变（agent-kit#347）', t => {
   const diff = rustRepo(t);
   const [one, two] = [ONE, TWO].map(body => body.replace(/^ {4}/gm, ''));
   const tests = { 'app/tests/a.rs': one + two };
@@ -899,9 +900,10 @@ test('tests/ 目录里的 Rust 测试以前就在看，照旧：报过的还报�
   assert.deepEqual(diff(tests, { 'app/tests/a.rs': one, 'app/tests/b.rs': two }), ['assertion app/tests/a.rs:5 #[test]', 'assertion app/tests/a.rs:8 assert!(n > 3);', 'test-change app/tests/a.rs:6 删改原有测试内容 2 行，第一行：fn two() {'], '挪到旁边文件');
   const src = { 'app/src/a.rs': one + two + ADD };
   assert.ok(diff(src, { 'app/src/a.rs': null, 'app/src/a/tests/b.rs': two + one + ADD }).some(l => l.startsWith('assertion app/src/a.rs:')), '从 src/ 改名进 tests/，里面换了先后');
-  // diff 里看不见内容的：只改名、删掉空文件、标成二进制
+  // diff 里看不见内容的：只改名、删掉空文件、空文件换成符号链接、标成二进制
   assert.throws(() => diff(tests, { 'app/tests/a.rs': null, 'app/tests/b.rs': one + two }), '只改名');
   assert.throws(() => diff({ 'app/tests/a.rs': '' }, { 'app/tests/a.rs': null }), '删掉空文件');
+  assert.throws(() => diff({ 'app/tests/a.rs': '' }, { 'app/tests/a.rs': { symlink: 'b.rs' } }), '空文件换成符号链接');
   const binary = rustRepo(t, '*.rs binary\n');
   assert.throws(() => binary(tests, { 'app/tests/a.rs': one }), '标成二进制');
   assert.deepEqual(binary({ 'app/src/tests.rs': one + two }, { 'app/src/tests.rs': one }).length, 3, 'src/ 里标成二进制的也看得见');
@@ -909,12 +911,24 @@ test('tests/ 目录里的 Rust 测试以前就在看，照旧：报过的还报�
   const rename = to => diff(tests, { 'app/tests/a.rs': null, [to]: `${one}${two}// 说明\n` });
   assert.deepEqual(rename('app/tests/b.rs'), []);
   for (const to of ['app/tests/old/a.rs', 'app/tests/a.rs.off']) assert.deepEqual(rename(to), [`deleted-test app/tests/a.rs:0 改名成 ${to}，没人声明它，里面的测试不再照原样跑`]);
+  // 别的文件增删太多，git 认不出改名，算删掉加新建：tests/ 里的照旧按删掉报；只比 .rs 时又认得出，新名字没人声明的 src/ 里也报
+  const busy = rustRepo(t, '', 1);
+  const crowd = (from, lib = '') => busy({ [from]: one + two, 'app/old.svg': '<svg id="1"/>\n' }, { [from]: null, 'app/old.svg': null, 'app/new.svg': 'fill none\n', 'app/src/gen.rs': `${one}${two}// 说明\n`, 'app/src/lib.rs': `mod a;\nmod b;\n${lib}` });
+  assert.deepEqual(crowd('app/tests/a.rs', '#[cfg(test)]\nmod gen;\n'), ['deleted-test app/tests/a.rs:0 删除测试文件（含 0 条断言或用例）']); // 原来的规则数不出 Rust 的用例
+  for (const from of ['app/tests/a.rs', 'app/src/a/tests.rs']) assert.deepEqual(crowd(from), [`deleted-test ${from}:0 改名成 app/src/gen.rs，没人声明它，里面的测试不再照原样跑`]);
   // 别的语言的测试删掉的行，不拿同目录 Rust 文件里新加的行抵
   const js = body => `test('x', () => {\n${body}  check(n);\n});\n`;
   assert.deepEqual(diff({ 'app/tests/a.test.js': js('  let n = add(2, 2);\n') }, { 'app/tests/a.test.js': js(''), 'app/tests/b.rs': two }), ['test-change app/tests/a.test.js:2 删改原有测试内容 1 行，第一行：let n = add(2, 2);']);
-  // 原来就认得的跳过写法：加在原有文件里的新用例自己写的、跟着测试从 src/ 挪进 tests/ 的，都照旧报
-  assert.deepEqual(diff(tests, { 'app/tests/a.rs': `${one}${two}${rustFn('early', ['return;']).replace(/^ {4}/gm, '')}` }), ['skip app/tests/a.rs:12 return;']);
+  const [gone, into] = [js('  let n = add(2, 2);\n'), `${one}${two}fn more() {\n    let n = add(2, 2);\n    it(n);\n}\n`]; // 从 tests/ 改名出来的也不行，里面有像 JS 用例的行也一样
+  assert.deepEqual(diff({ ...tests, 'app/x.test.js': gone }, { 'app/tests/a.rs': null, 'app/x_tests.rs': into, 'app/x.test.js': js('') }), ['deleted-test app/tests/a.rs:0 改名成 app/x_tests.rs，没人声明它，里面的测试不再照原样跑', 'test-change app/x.test.js:2 删改原有测试内容 1 行，第一行：let n = add(2, 2);']);
+  // 反过来，tests/ 里的 Rust 删掉的行照旧占一条新行：同样一行两边都删，新写的只有一条，后算的那边不够抵
+  const said = name => `test('${name}', () => {\n  // 说明\n  check(1);\n});\n`;
+  assert.deepEqual(diff({ 'app/tests/a.rs': `// 说明\n${one}`, 'app/tests/a.test.js': said('a'), 'app/tests/b.test.js': said('b') }, { 'app/tests/a.rs': one, 'app/tests/a.test.js': null, 'app/tests/b.test.js': said('b') + said('a') }), ['deleted-test app/tests/a.test.js:0 删除测试文件（含 1 条断言或用例）']);
+  // 原来就认得的跳过写法：加在原有文件里的新用例自己写的（同时改了别的断言也不漏）、跟着测试从 src/ 挪进 tests/ 的，都照旧报
   const early = rustFn('early', ['return;']);
+  const more = `${two}${early.replace(/^ {4}/gm, '')}`;
+  assert.deepEqual(diff(tests, { 'app/tests/a.rs': one + more }), ['skip app/tests/a.rs:12 return;']);
+  assert.deepEqual(diff(tests, { 'app/tests/a.rs': one.replace('3);', '4);') + more }), ['assertion app/tests/a.rs:3 assert_eq!(add(1, 2), 3);', 'skip app/tests/a.rs:12 return;']);
   assert.deepEqual(diff({ 'app/src/a.rs': ADD + rustMod(early), 'app/src/a/tests/b.rs': one }, { 'app/src/a.rs': ADD + rustMod('    mod b;\n'), 'app/src/a/tests/b.rs': `${one}\n${early.replace(/^ {4}/gm, '')}` }), ['skip app/src/a/tests/b.rs:8 return;']);
 });
 
