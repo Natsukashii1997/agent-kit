@@ -137,6 +137,17 @@ test('写 PR 正文：本地版本要和 PR 对上；写进去的清单合并核
   const none = quiet();
   assert.equal(pr(root, { dir, gh: () => { throw Object.assign(new Error('x'), { stderr: 'no pull requests found for branch' }); }, log: none.log }), 2);
   assert.match(none.out.join('\n'), /找不到当前分支的 PR（no pull requests found/);
+  // 本地分支名和远端不同：按本地 HEAD 找；正好一个才认（#356）
+  const me = { number: 3, body, headRefOid: head, baseRefOid: base, baseRefName: 'main' };
+  const byHead = rows => args => {
+    if (args[1] === 'view') throw Object.assign(new Error('x'), { stderr: 'no pull requests found for branch' });
+    return args[1] === 'list' ? JSON.stringify(rows) : gh(args);
+  };
+  edits.length = 0;
+  assert.equal(pr(root, { dir, gh: byHead([{ ...me, number: 9, headRefOid: 'c'.repeat(40) }, me]), log: quiet().log }), 0);
+  assert.deepEqual(edits, ['3']);
+  for (const rows of [[], [me, { ...me, number: 4 }]]) assert.equal(pr(root, { dir, gh: byHead(rows), log: quiet().log }), 2);
+  assert.deepEqual(edits, ['3']);
 });
 
 test('命令行：不认识的子命令和参数直接报错；送审提示词写明只读', t => {

@@ -202,10 +202,17 @@ export function report(root, { dir = guardDir(), log = console } = {}) {
 
 // 把清单写进当前分支 PR 的正文。gh 可以换成桩（测试用）
 export function pr(root, { dir = guardDir(), log = console, gh = defaultGh(root) } = {}) {
-  let p;
-  try { p = JSON.parse(gh(['pr', 'view', '--json', 'number,body,headRefOid,baseRefOid,baseRefName'])); } catch (err) { return fail(log, `找不到当前分支的 PR（${String(err.stderr || err.message).trim().split('\n')[0]}）：先开 PR 再跑`); }
   const git = gitIn(root);
   const local = git('rev-parse', 'HEAD').trim();
+  const fields = 'number,body,headRefOid,baseRefOid,baseRefName';
+  let p;
+  try { p = JSON.parse(gh(['pr', 'view', '--json', fields])); } catch (err) {
+    // 本地分支名和远端不一样时，gh 按分支名找不到：改按本地 HEAD 认，只认正好一个开着的 PR（#356）
+    let same = [];
+    try { same = JSON.parse(gh(['pr', 'list', '--state', 'open', '--limit', '100', '--json', fields])).filter(x => x.headRefOid === local); } catch {}
+    if (same.length !== 1) return fail(log, `找不到当前分支的 PR（${String(err.stderr || err.message).trim().split('\n')[0]}）：先开 PR 再跑`);
+    [p] = same;
+  }
   if (local !== p.headRefOid) return fail(log, `本地 HEAD ${local.slice(0, 7)} 和 PR 的 ${String(p.headRefOid).slice(0, 7)} 不一致：先推送（或拉齐）再跑`);
   // 基线按 PR 自己的 baseRefOid 算（不按本地 origin/<分支名>：fork 的 origin 不是 PR 的目标仓库，本地引用也可能是旧的）
   const has = oid => { try { git('cat-file', '-e', `${oid}^{commit}`); return true; } catch { return false; } };
