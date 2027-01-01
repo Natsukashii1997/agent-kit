@@ -440,6 +440,7 @@ export function repoDir(full, dir) {
 // 核对和合并之间 PR 可能又被推了新提交：合并命令必须锁定核对的那个完整版本，GitHub 只在 PR 仍是这个版本时才合（#214 审查 P1-10）
 export function lockReason(head, current) {
   if (!head) return '合并命令没有锁定版本，核对完到真正合并之间 PR 可能又被推了新提交。gh pr merge 加 --match-head-commit <完整 SHA>；gh api 合并接口加 -f sha=<完整 SHA>；合并执行器写成 <仓库>#<号>@<完整 SHA>';
+  if (/[$`]/.test(head)) return `合并命令的版本写成了 ${head}：钩子在命令执行前只看得到字面，看不到变量和子命令的值。把 PR 当前版本原样写进命令再跑：${current}`;
   if (!/^[0-9a-f]{40}$/.test(head)) return `合并命令锁定的版本 ${head} 不是完整的 40 位 SHA，写完整的 PR 当前版本 ${current}`;
   if (head !== current) return `合并命令锁定的版本 ${head.slice(0, 7)} 不是 PR 当前版本 ${String(current).slice(0, 7)}：PR 又有了新提交，按新版本重新核对、生成改动清单后再合`;
   return null;
@@ -451,6 +452,7 @@ export function lockReason(head, current) {
 // 读不到、找不到本地仓库、到点没算完都拦下，合并宁可拦错
 export const NET_BUDGET = 20000;
 export const TOTAL_BUDGET = 27000;
+const NET_ERROR = /\bEOF\b|timed? ?out|ETIMEDOUT|connection (?:reset|refused)|TLS handshake|no such host|network is unreachable|dial tcp/i;
 const CHANGE_GUARD = fileURLToPath(new URL('../git-hooks/change-guard.mjs', import.meta.url));
 export function runMergeCheck(dir, pr, netDeadline, hardDeadline) {
   const left = hardDeadline - Date.now();
@@ -472,19 +474,27 @@ export function defaultCheckMerge({ dir, repo, pr, head }) {
     if (left < 500) throw new Error('联网时间预算用完');
     return execFileSync('gh', args, { cwd: dir || '.', encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: left });
   };
+  // 断网再读一次，仍在同一份时间预算里；别的报错（没这个 PR、没权限）不重试
+  const read = args => {
+    try { return gh(args); } catch (err) {
+      if (!NET_ERROR.test(String(err.stderr || err.message))) throw err;
+      return gh(args);
+    }
+  };
   let full = repo;
   let p;
   try {
-    if (repo && !repo.includes('/')) full = JSON.parse(gh(['repo', 'view', repo, '--json', 'nameWithOwner'])).nameWithOwner;
-    p = JSON.parse(gh(['pr', 'view', ...(pr ? [pr] : []), '--json', 'number,body,headRefOid,baseRefOid,baseRefName,url', ...(full ? ['--repo', full] : [])]));
+    if (repo && !repo.includes('/')) full = JSON.parse(read(['repo', 'view', repo, '--json', 'nameWithOwner'])).nameWithOwner;
+    p = JSON.parse(read(['pr', 'view', ...(pr ? [pr] : []), '--json', 'number,body,headRefOid,baseRefOid,baseRefName,url', ...(full ? ['--repo', full] : [])]));
   } catch (err) {
+    logEvent({ event: 'merge-denied', repo: full || path.basename(dir || '.'), pr: Number(pr) || undefined, reason: '读不到 PR' });
     return `读不到要合并的 PR（${String(err.stderr || err.message).trim().split('\n')[0]}），没法核对改动。确认 gh 能用、PR 号对，再交合并`;
   }
   full = full || (String(p.url).match(/github\.com\/([^/]+\/[^/]+)\/pull\//) || [])[1];
   const local = full && repoDir(full, dir);
   const pre = lockReason(head, p.headRefOid) || (!local ? `本机找不到 ${full || '这个 PR 的仓库'} 的目录（当前目录不是它，项目名册里也没有），没法核对改动。到那个仓库的目录里再合并` : null);
   if (pre) {
-    logEvent({ event: 'merge-denied', repo: full || path.basename(dir || '.'), pr: p.number, head: p.headRefOid });
+    logEvent({ event: 'merge-denied', repo: full || path.basename(dir || '.'), pr: p.number, head: p.headRefOid, reason: pre.slice(0, 200) });
     return pre;
   }
   return runMergeCheck(local, { ...p, repo: full }, deadline, start + TOTAL_BUDGET); // 子进程自己记 merge-checked / merge-denied

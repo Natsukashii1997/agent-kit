@@ -607,6 +607,11 @@ test('合并要锁定核对的那个完整版本：没锁、锁短 SHA、锁的�
   const cur = 'a'.repeat(40);
   assert.match(lockReason(null, cur), /没有锁定版本.*--match-head-commit.*-f sha=.*@<完整 SHA>/);
   assert.match(lockReason('aaaaaaa', cur), /不是完整的 40 位 SHA/);
+  for (const v of ['$H', '"${SHA}"', '$(git rev-parse HEAD)', '`git rev-parse HEAD`']) {
+    const said = lockReason(v, cur);
+    assert.match(said, /看不到变量和子命令的值/, v);
+    assert.ok(said.includes(cur), `${v}：给出能照抄的完整版本`);
+  }
   assert.match(lockReason('b'.repeat(40), cur), /不是 PR 当前版本 aaaaaaa：PR 又有了新提交/);
   assert.equal(lockReason(cur, cur), null);
 });
@@ -781,6 +786,11 @@ test('合并前核对真跑 gh：在本地仓库按 PR 真实版本重算，正�
   fs.writeFileSync(path.join(dir, 'gh'), `#!/usr/bin/env node
 const a = process.argv.slice(2);
 if (a[0] === 'repo') { console.log(JSON.stringify({ nameWithOwner: 'Owner/' + a[2] })); process.exit(0); }
+const fs = require('fs');
+const net = ${JSON.stringify(path.join(dir, 'net'))}; // 里面写还要断几次网；calls 记读了几次 PR
+fs.appendFileSync(net + '-calls', a[2] + '\\n');
+const left = fs.existsSync(net) ? Number(fs.readFileSync(net, 'utf8')) : 0;
+if (left > 0) { fs.writeFileSync(net, String(left - 1)); console.error('Post "https://api.github.com/graphql": EOF'); process.exit(1); }
 const prs = JSON.parse(require('fs').readFileSync(${JSON.stringify(path.join(dir, 'prs.json'))}, 'utf8'));
 const r = a[a.indexOf('--repo') + 1];
 const p = r === 'Owner/zzz' ? prs[1] : prs[a[2]];
@@ -806,6 +816,19 @@ console.log(JSON.stringify({ ...p, url: 'https://github.com/' + r + '/pull/' + p
   fs.writeFileSync(path.join(dir, 'roster.json'), JSON.stringify({ projects: [{ id: 'kit', github: 'Owner/kit', path: repo }] }));
   process.env.AGENT_KIT_ROSTER = path.join(dir, 'roster.json');
   assert.equal(check(1, 'kit', dir), null);
-  const events = fs.readFileSync(path.join(state, 'change-guard', 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-  assert.deepEqual(events.map(e => `${e.event} ${e.repo}#${e.pr}`), ['merge-checked Owner/kit#1', 'merge-denied Owner/kit#1', 'merge-denied Owner/kit#1', 'merge-denied Owner/kit#2', 'merge-denied Owner/kit#3', 'merge-denied Owner/kit#6', 'merge-checked Owner/kit#4', 'merge-denied Owner/zzz#1', 'merge-checked Owner/kit#1']);
+  // 断一次网再读一次就好；一直断就拦下；不是断网的不重试（#356）
+  const reads = fn => { fs.rmSync(path.join(dir, 'net-calls'), { force: true }); const out = fn(); return [out, fs.readFileSync(path.join(dir, 'net-calls'), 'utf8').trim().split('\n').length]; };
+  fs.writeFileSync(path.join(dir, 'net'), '1');
+  assert.deepEqual(reads(() => check(4)), [null, 2]);
+  fs.writeFileSync(path.join(dir, 'net'), '2');
+  const [cut, times] = reads(() => check(4));
+  assert.match(cut, /读不到要合并的 PR（Post .*EOF/);
+  assert.equal(times, 2);
+  assert.equal(reads(() => check(5))[1], 1);
+  const all = fs.readFileSync(path.join(state, 'change-guard', 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.ok(all.filter(e => e.event === 'merge-denied').every(e => e.reason), '拒绝都记原因（#356）');
+  assert.ok(all.filter(e => e.event === 'merge-checked').every(e => !('reason' in e)));
+  const events = all.filter(e => e.reason !== '读不到 PR');
+  assert.deepEqual(all.filter(e => e.reason === '读不到 PR').map(e => `${e.repo}#${e.pr}`), ['Owner/kit#5', 'Owner/kit#4', 'Owner/kit#5']);
+  assert.deepEqual(events.map(e => `${e.event} ${e.repo}#${e.pr}`), ['merge-checked Owner/kit#1', 'merge-denied Owner/kit#1', 'merge-denied Owner/kit#1', 'merge-denied Owner/kit#2', 'merge-denied Owner/kit#3', 'merge-denied Owner/kit#6', 'merge-checked Owner/kit#4', 'merge-denied Owner/zzz#1', 'merge-checked Owner/kit#1', 'merge-checked Owner/kit#4']);
 });

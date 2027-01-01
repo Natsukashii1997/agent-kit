@@ -929,7 +929,7 @@ if (isEntry(import.meta.url)) {
     if (cmd !== 'merge-check' || flag !== '--dir' || !dir || (extra.length && deadline === undefined)) throw new Error('用法：node change-guard.mjs merge-check --dir <本地仓库目录> [--deadline <联网截止的毫秒时间戳>] < PR.json');
     const p = JSON.parse(fs.readFileSync(0, 'utf8'));
     const reason = mergeCheck({ dir, pr: p, ...(deadline ? { deadline } : {}) });
-    logEvent({ event: reason ? 'merge-denied' : 'merge-checked', via: 'merge-check', repo: p.repo, pr: p.number, head: p.headRefOid });
+    logEvent({ event: reason ? 'merge-denied' : 'merge-checked', via: 'merge-check', repo: p.repo, pr: p.number, head: p.headRefOid, ...(reason ? { reason: reason.slice(0, 200) } : {}) });
     if (reason) process.stdout.write(`${reason}\n`);
     code = reason ? 1 : 0;
   } catch (err) {
