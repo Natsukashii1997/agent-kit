@@ -202,7 +202,8 @@ export function mergeTarget(tokens) {
   const at = tokens.findIndex(t => path.basename(t) === 'merge_act.py');
   const runs = at >= 0 && tokens.slice(0, at).every((t, i) => /^python[\d.]*$/.test(path.basename(t)) || (t === 'uv' && i === 0) || (t === 'run' && tokens[i - 1] === 'uv') || t.startsWith('-'));
   if (runs && tokens[at + 1] === 'auto') {
-    const m = String(tokens[at + 2] ?? '').match(/^([^#\s]+)#(\d+)(?:@(\w+))?$/);
+    // 参数前后都能写（auto --wait 60 仓库#号@版本）；版本写成变量的也认出来，交给 lockReason 说清怎么改（#357 审查 P2-05）
+    const m = tokens.slice(at + 2).map(t => t.match(/^([^#\s]+)#(\d+)(?:@(.+))?$/)).find(Boolean);
     if (m) return { repo: m[1], pr: m[2], head: m[3] ?? null };
   }
   return null;
@@ -440,7 +441,7 @@ export function repoDir(full, dir) {
 // 核对和合并之间 PR 可能又被推了新提交：合并命令必须锁定核对的那个完整版本，GitHub 只在 PR 仍是这个版本时才合（#214 审查 P1-10）
 export function lockReason(head, current) {
   if (!head) return '合并命令没有锁定版本，核对完到真正合并之间 PR 可能又被推了新提交。gh pr merge 加 --match-head-commit <完整 SHA>；gh api 合并接口加 -f sha=<完整 SHA>；合并执行器写成 <仓库>#<号>@<完整 SHA>';
-  if (/[$`]/.test(head)) return `合并命令的版本写成了 ${head}：钩子在命令执行前只看得到字面，看不到变量和子命令的值。把 PR 当前版本原样写进命令再跑：${current}`;
+  if (/[$`]/.test(head)) return `合并命令的版本写成了 ${head}：钩子在命令执行前只看得到字面，看不到变量和子命令的值。先确认审查通过的就是 PR 当前版本，再把它原样写进命令：${current}`;
   if (!/^[0-9a-f]{40}$/.test(head)) return `合并命令锁定的版本 ${head} 不是完整的 40 位 SHA，写完整的 PR 当前版本 ${current}`;
   if (head !== current) return `合并命令锁定的版本 ${head.slice(0, 7)} 不是 PR 当前版本 ${String(current).slice(0, 7)}：PR 又有了新提交，按新版本重新核对、生成改动清单后再合`;
   return null;
@@ -466,8 +467,8 @@ export function runMergeCheck(dir, pr, netDeadline, hardDeadline) {
     return `合并前核对出错（${String(err.stderr || err.message).trim().split('\n')[0]}），这次不放行`;
   }
 }
-export function defaultCheckMerge({ dir, repo, pr, head }) {
-  const start = Date.now();
+// start 是整个钩子开始的时刻：一条命令里合几个 PR 也共用一份预算，各算各的会超过 hook 总超时（#357 审查 P2-01）
+export function defaultCheckMerge({ dir, repo, pr, head }, start = Date.now()) {
   const deadline = start + NET_BUDGET;
   const gh = args => {
     const left = Math.min(8000, deadline - Date.now());
@@ -514,10 +515,11 @@ export function hookOutput(result) {
 
 if (isEntry(import.meta.url)) {
   try {
+    const started = Date.now();
     const input = parseJson(readStdin()) || {};
     const command = input.tool_input?.command;
     if (typeof command === 'string') {
-      const out = hookOutput(decide(command, { cwd: input.cwd }));
+      const out = hookOutput(decide(command, { cwd: input.cwd, checkMerge: o => defaultCheckMerge(o, started) }));
       if (out) process.stdout.write(out);
     }
   } catch (err) {

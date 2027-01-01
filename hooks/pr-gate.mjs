@@ -138,8 +138,8 @@ function checkOne(cmd, templates) {
 
 export const nextSteps = (repo, pr) => `PR 开好了：${repo}#${pr}。这次任务写明只让开 PR、不让合并或装机的，到这里为止。其余的接着往下做，不用再问：
 1. 派没参与写代码的子 agent 审查。看什么、怎么收尾由审查闸写进简报，未决 P0/P1 清零就停。
-2. 有代码或测试改动的，提交推完后跑 node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs pr 写改动清单；等 CI 全过。
-3. 交合并：/usr/bin/python3 ~/.hermes/scripts/merge_act.py auto ${repo}#${pr}@<完整 HEAD>，照它的输出办；说结果不明的不重试，原样告诉常浩。
+2. 有代码或测试改动的，提交推完后跑 node ~/Documents/ChatGPT/个人/work/agent-kit/tools/change-review.mjs pr 写改动清单。
+3. 交合并：/usr/bin/python3 ~/.hermes/scripts/merge_act.py auto ${repo}#${pr}@<完整 HEAD> --wait，放后台跑，它等 CI 过了当场合；照它的输出办，说结果不明的不重试，原样告诉常浩。
 4. 合上后主目录 git pull --ff-only，要装机、发布的做完，在真环境核实；出错先退回上一版再报告。
 先停下请常浩回「合并」的：这个改动、合并或装机之后会自动发生的事里，有删数据、停服、花钱、给别人发消息、新建或轮换密钥、改权限（含转公开）、写真实业务数据；或者还有等他定的事。`;
 

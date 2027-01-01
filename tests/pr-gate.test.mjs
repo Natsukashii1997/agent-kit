@@ -70,7 +70,7 @@ test('PR 开成之后给出下一步：审查、改动清单、交合并的命�
   const { run } = setup(t);
   const after = stdout => run('gh pr create --title x --body-file b.md', { hook_event_name: 'PostToolUse', tool_response: { stdout, stderr: '' } });
   const text = after('https://github.com/me/demo/pull/7\n').additionalContext;
-  assert.match(text, /merge_act\.py auto demo#7@<完整 HEAD>/);
+  assert.match(text, /merge_act\.py auto demo#7@<完整 HEAD> --wait，放后台跑/);
   for (const x of ['change-review.mjs pr', '未决 P0/P1 清零就停', 'git pull --ff-only', '删数据', '改权限', '写真实业务数据']) assert.ok(text.includes(x), x);
   assert.equal(after('error: no commits'), null);
   assert.equal(run('gh pr edit 7 --body-file b.md', { hook_event_name: 'PostToolUse', tool_response: { stdout: 'https://github.com/me/demo/pull/7' } }), null);

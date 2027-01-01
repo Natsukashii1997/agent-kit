@@ -576,6 +576,9 @@ test('合并前核对：认得 gh pr merge 和合并执行器的写法，不是�
   // 审查 #214 P1-08：解释器参数、uv run、gh api 调合并接口都认
   assert.deepEqual(t('python3 -B -u /x/merge_act.py auto kit#7@ab12'), { repo: 'kit', pr: '7', head: 'ab12' });
   assert.deepEqual(t('uv run --quiet python3 merge_act.py auto kit#8'), { repo: 'kit', pr: '8', head: null });
+  assert.deepEqual(t('python3 merge_act.py auto --wait 60 kit#8@ab12'), { repo: 'kit', pr: '8', head: 'ab12' });
+  assert.deepEqual(t('python3 merge_act.py auto kit#8@$H --wait'), { repo: 'kit', pr: '8', head: '$H' }); // 变量也要认出来是合并，交给版本检查说清怎么改
+  assert.deepEqual(t('python3 merge_act.py auto "kit#8@$(git rev-parse HEAD)"'), { repo: 'kit', pr: '8', head: '$(git rev-parse HEAD)' });
   assert.deepEqual(t('gh api -X PUT repos/Owner/kit/pulls/9/merge -f merge_method=squash'), { repo: 'Owner/kit', pr: '9', head: null });
   assert.deepEqual(t('gh api --method=PUT /repos/Owner/kit/pulls/10/merge -f sha=abc --raw-field=x=1'), { repo: 'Owner/kit', pr: '10', head: 'abc' });
   // 第 2 轮 P1-08：GraphQL 合并接口认不出 PR，一律拦
@@ -825,10 +828,15 @@ console.log(JSON.stringify({ ...p, url: 'https://github.com/' + r + '/pull/' + p
   assert.match(cut, /读不到要合并的 PR（Post .*EOF/);
   assert.equal(times, 2);
   assert.equal(reads(() => check(5))[1], 1);
+  // 一条命令合几个 PR 共用一份预算：预算已经用完的，直接拦下、不再联网（#357 审查 P2-01）
+  const late = () => defaultCheckMerge({ dir: repo, repo: 'Owner/kit', pr: '4', head: prs[4].headRefOid }, Date.now() - 60000);
+  fs.writeFileSync(path.join(dir, 'net-calls'), 'x\n');
+  assert.match(late(), /联网时间预算用完/);
+  assert.equal(fs.readFileSync(path.join(dir, 'net-calls'), 'utf8'), 'x\n');
   const all = fs.readFileSync(path.join(state, 'change-guard', 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
   assert.ok(all.filter(e => e.event === 'merge-denied').every(e => e.reason), '拒绝都记原因（#356）');
   assert.ok(all.filter(e => e.event === 'merge-checked').every(e => !('reason' in e)));
   const events = all.filter(e => e.reason !== '读不到 PR');
-  assert.deepEqual(all.filter(e => e.reason === '读不到 PR').map(e => `${e.repo}#${e.pr}`), ['Owner/kit#5', 'Owner/kit#4', 'Owner/kit#5']);
+  assert.deepEqual(all.filter(e => e.reason === '读不到 PR').map(e => `${e.repo}#${e.pr}`), ['Owner/kit#5', 'Owner/kit#4', 'Owner/kit#5', 'Owner/kit#4']);
   assert.deepEqual(events.map(e => `${e.event} ${e.repo}#${e.pr}`), ['merge-checked Owner/kit#1', 'merge-denied Owner/kit#1', 'merge-denied Owner/kit#1', 'merge-denied Owner/kit#2', 'merge-denied Owner/kit#3', 'merge-denied Owner/kit#6', 'merge-checked Owner/kit#4', 'merge-denied Owner/zzz#1', 'merge-checked Owner/kit#1', 'merge-checked Owner/kit#4']);
 });
