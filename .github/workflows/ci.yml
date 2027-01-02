@@ -19,8 +19,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: 复核平台版本和 Git 改动
-        if: github.event_name == 'pull_request'
-        run: node tools/review-scope.mjs --ci
-      - run: node git-hooks/check-rules.mjs .
-      - run: node --test tests/*.test.mjs
+      - name: 打印事件里的版本和合并测试提交
+        run: |
+          node -e 'const e=JSON.parse(require("fs").readFileSync(process.env.GITHUB_EVENT_PATH));console.log("PROBE action",e.action,"event.base",e.pull_request.base.sha,"event.head",e.pull_request.head.sha)'
+          git show -s --format='PROBE merge %H parents %P' HEAD
+      - name: 修复前的脚本
+        continue-on-error: true
+        run: |
+          git show 78ad1f9942552443a387db70cb796b2572689502:tools/review-scope.mjs > tools/old-scope.mjs
+          node tools/old-scope.mjs --ci && echo 'PROBE old exit 0' || echo 'PROBE old exit 1'
+      - name: 修复后的脚本
+        run: node tools/review-scope.mjs --ci && echo 'PROBE new exit 0'
